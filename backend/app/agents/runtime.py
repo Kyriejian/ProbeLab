@@ -23,7 +23,7 @@ from .privacy import is_local_url
 from ..files.workspace_fs import resolve_safe_path
 from .paper_studio import build_latex_skeleton, get_venue
 from .pipelines import get_workflow_mode
-from . import cli_agents, council, discovery, exploration, parallel, pacing, stages
+from . import cli_agents, council, discovery, exploration, parallel, pacing, project_hub, stages
 from .tools import ToolExecutor, is_destructive_command, tool_definitions
 
 
@@ -87,6 +87,12 @@ def _build_base_system_prompt(
             ref_hint = f"\n参考目录（可用 read_file 读取参考文档）：`{sk['directory']}`" if sk.get("directory") else ""
             skill_texts.append(f"### 已装载技能 `/{sk['slug']}` ({sk['name']}){ref_hint}\n{sk['body']}")
         sections.append("## 本轮已装载科研技能指令\n\n" + "\n\n---\n\n".join(skill_texts))
+    try:
+        kb_ctx = project_hub.build_knowledge_context(conv.get("project_id") or "default", target="chat", max_chars=2200)
+        if kb_ctx:
+            sections.append(kb_ctx)
+    except Exception:
+        pass
     return "\n\n".join(sections)
 
 
@@ -631,14 +637,20 @@ async def _run_background_turn(
                     cli_part["output"] = "".join(streamed_buf)[-12000:]
                     event_bus.upsert_part(conversation_id, dict(cli_part))
 
-            # Include compact prior conversation context if follow-up turn
+            # Include compact prior conversation context + project Knowledge Metabolism if follow-up turn
             recent_ctx = ""
+            try:
+                kb_cli = project_hub.build_knowledge_context(conv.get("project_id") or "default", target="chat", max_chars=1600)
+                if kb_cli:
+                    recent_ctx += kb_cli + "\n\n"
+            except Exception:
+                pass
             if len(chat_messages) > 1:
                 recent_lines = [
                     f"{'用户' if m.get('role') == 'user' else '助手'}：{str(m.get('content') or '')[:420]}"
                     for m in chat_messages[:-1][-6:]
                 ]
-                recent_ctx = "【对话前序上下文】\n" + "\n".join(recent_lines) + "\n\n【本轮科研指令】\n"
+                recent_ctx += "【对话前序上下文】\n" + "\n".join(recent_lines) + "\n\n【本轮科研指令】\n"
             cli_prompt = recent_ctx + prompt_with_attachments
 
             res = await cli_agents.run_cli_agent(
@@ -705,6 +717,16 @@ async def _run_background_turn(
                 },
             )
             storage.update_conversation(conversation_id, status="idle", running_since=None)
+            try:
+                project_hub.metabolize_conversation_turn(
+                    project_id=conv.get("project_id") or "default",
+                    conversation_id=conversation_id,
+                    conversation_title=conv.get("title") or "CLI 任务",
+                    parts=list(run_state.parts),
+                    assistant_text=final_text,
+                )
+            except Exception:
+                pass
             event_bus.finish_run(conversation_id, status=status, message=saved)
             return
 
@@ -827,6 +849,17 @@ async def _run_background_turn(
             metadata={"status": status, "model": run_state.model, "artifacts": executor.created_artifacts, "skills": [s["slug"] for s in skill_blocks]},
         )
         storage.update_conversation(conversation_id, status=status if status in {"paused", "partial"} else "idle", running_since=None)
+        if not mode_params.get("unattended"):
+            try:
+                project_hub.metabolize_conversation_turn(
+                    project_id=conv.get("project_id") or "default",
+                    conversation_id=conversation_id,
+                    conversation_title=conv.get("title") or "科研任务",
+                    parts=list(run_state.parts),
+                    assistant_text=final_text,
+                )
+            except Exception:
+                pass
         if run_state.progress.get("candidate_id"):
             try:
                 exploration.propose_followup(conv["project_id"], run_state.progress)

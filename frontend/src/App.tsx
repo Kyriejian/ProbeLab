@@ -16,6 +16,7 @@ import {
   FileText,
   FlaskConical,
   Folder,
+  FolderKanban,
   FolderOpen,
   GitBranch,
   GraduationCap,
@@ -59,6 +60,7 @@ import { SplashIntro } from './components/SplashIntro';
 import { BrainstormStudio } from './pages/BrainstormStudio';
 import { ImageStudio } from './pages/ImageStudio';
 import { PaperStudio } from './pages/PaperStudio';
+import { ProjectHub } from './pages/ProjectHub';
 import { SkillsLab } from './pages/SkillsLab';
 import {
   DEFAULT_APPEARANCE,
@@ -165,6 +167,7 @@ export default function App() {
   const [checks, setChecks] = useState<string[]>([]);
   const [loopOptions, setLoopOptions] = useState(initialOptions);
   const [venues, setVenues] = useState<VenueItem[]>([]);
+  const [allVenues, setAllVenues] = useState<VenueItem[]>([]);
 
   // Projects & Conversations
   const [projects, setProjects] = useState<ProjectItem[]>([]);
@@ -392,6 +395,7 @@ export default function App() {
           return next;
         });
         setSkillsCatalog(skRes.skills);
+        setAllVenues(vRes.venues);
         setVenues(vRes.venues.filter((v) => v.days_left !== null && v.days_left !== undefined));
       })
       .catch(() => {});
@@ -875,7 +879,7 @@ export default function App() {
     }
   };
 
-  const handleCreateProject = async () => {
+  const handleCreateProject = async (stayInView = false) => {
     const name = window.prompt('输入新科研项目名称：');
     if (!name?.trim()) return;
     try {
@@ -883,7 +887,7 @@ export default function App() {
       setProjects((p) => [...p, res.project]);
       setExpandedProjects((e) => ({ ...e, [res.project.id]: true }));
       setActiveProjectId(res.project.id);
-      startNewTask();
+      if (!stayInView) startNewTask();
       showToast(`已创建项目「${res.project.name}」`);
     } catch (err: any) {
       showToast(err.message || '创建项目失败');
@@ -1002,15 +1006,17 @@ export default function App() {
   }, [slashQuery]);
 
   const headerTitle =
-    view === 'brainstorm'
-      ? '头脑风暴'
-      : view === 'paper'
-        ? '论文工坊'
-        : view === 'images'
-          ? '科研绘图'
-          : view === 'skills'
-            ? '技能中心'
-            : activeConv?.title || (view === 'auto_discovery' ? '自主探索' : '新会话');
+    view === 'projects'
+      ? '项目总控'
+      : view === 'brainstorm'
+        ? '头脑风暴'
+        : view === 'paper'
+          ? '论文工坊'
+          : view === 'images'
+            ? '科研绘图'
+            : view === 'skills'
+              ? '技能中心'
+              : activeConv?.title || (view === 'auto_discovery' ? '自主探索' : '新会话');
 
   const canSubmit = !disabled && (Boolean(inputText.trim()) || (workflowMode === 'reproduce_paper' && Boolean(paperUrlInput.trim())));
 
@@ -1836,6 +1842,20 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => switchWorkspace('projects')}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
+              style={{
+                color: view === 'projects' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                backgroundColor: view === 'projects' ? 'var(--dl-hover)' : undefined,
+                fontWeight: view === 'projects' ? 500 : 400,
+              }}
+            >
+              <FolderKanban className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+              <span>项目总控</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => switchWorkspace('brainstorm')}
               className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
               style={{
@@ -1946,7 +1966,7 @@ export default function App() {
               )}
               <button
                 type="button"
-                onClick={handleCreateProject}
+                onClick={() => void handleCreateProject(false)}
                 className="p-1 rounded-md hover:bg-[var(--dl-hover)] transition"
                 style={{ color: 'var(--dl-text-muted)' }}
                 title="新建科研项目"
@@ -2316,7 +2336,37 @@ export default function App() {
 
         {/* Workspace Body */}
         <div ref={workspaceRef} className="flex-1 min-h-0 flex overflow-hidden relative">
-          {view === 'brainstorm' ? (
+          {view === 'projects' ? (
+            <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
+              <ProjectHub
+                projects={projects}
+                activeProjectId={activeProjectId}
+                venues={allVenues}
+                config={config}
+                onSelectProject={(pid) => setActiveProjectId(pid)}
+                onCreateProject={() => void handleCreateProject(true)}
+                onNavigateView={(nextView) => switchWorkspace(nextView)}
+                onOpenConversation={(cid) => void openConversation(cid)}
+                onSendToBrainstorm={(topic) => {
+                  setBrainstormSeed(topic);
+                  setView('brainstorm');
+                  showToast('已将项目目标/知识卡带入头脑风暴工作台');
+                }}
+                onSendToPaper={(seed) => {
+                  setPaperSeed(seed);
+                  setView('paper');
+                  showToast('已将项目结论带入论文工坊 2.0');
+                }}
+                onStartLiteratureSearch={(q) => {
+                  startNewTask('focused', 'auto_pilot');
+                  setInputText(q ? `/search ${q}` : '/search ');
+                  showToast('已就绪公开文献检索指令，按回车立即搜索');
+                  window.setTimeout(() => textareaRef.current?.focus(), 60);
+                }}
+                onShowToast={showToast}
+              />
+            </div>
+          ) : view === 'brainstorm' ? (
             <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
               <BrainstormStudio
                 projectId={activeProjectId}
@@ -2496,6 +2546,13 @@ export default function App() {
                               >
                                 <span>专注科研</span>
                                 {view === 'focused' && <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => switchWorkspace('projects')}
+                                className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)]"
+                              >
+                                <FolderKanban className="h-3.5 w-3.5" /> 项目总控与知识代谢
                               </button>
                               <button
                                 type="button"

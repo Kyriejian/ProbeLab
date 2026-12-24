@@ -1,4 +1,4 @@
-export type AppView = 'auto_discovery' | 'brainstorm' | 'focused' | 'paper' | 'images' | 'skills';
+export type AppView = 'auto_discovery' | 'projects' | 'brainstorm' | 'focused' | 'paper' | 'images' | 'skills';
 
 export interface WorkflowControl {
   key: string;
@@ -969,4 +969,107 @@ export interface BrainstormSession {
   document_md: string;
   created_at: number;
   updated_at: number;
+}
+
+// ---- Round 4: Project-Level Research Pipeline & Continuous Knowledge Metabolism ----
+
+export type KnowledgeCardType =
+  | 'verified_finding'
+  | 'literature_evidence'
+  | 'failure_lesson'
+  | 'method_decision';
+
+export type KnowledgeCardStatus = 'active' | 'superseded' | 'deprecated';
+
+export type PipelineStageStatus = 'not_started' | 'in_progress' | 'completed' | 'blocked';
+
+export interface KnowledgeCard {
+  id: string;
+  project_id: string;
+  card_type: KnowledgeCardType;
+  title: string;
+  summary: string;
+  evidence: string;
+  avoid_rule: string;
+  doi_or_ref: string;
+  source_type: string;
+  source_id: string;
+  source_label: string;
+  confidence: number;
+  status: KnowledgeCardStatus;
+  pinned: boolean;
+  tags: string[];
+  metrics: number[];
+  fingerprint: string;
+  superseded_by: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface PipelineStageArtifact {
+  id: string;
+  title: string;
+  meta: string;
+  kind: 'brainstorm' | 'knowledge' | 'conversation' | 'figure' | 'paper' | 'check';
+  paper_id?: string;
+}
+
+export interface PipelineStage {
+  id: 'ideation' | 'literature' | 'experiments' | 'figures' | 'manuscript' | 'submission';
+  order: string;
+  title: string;
+  subtitle: string;
+  target_view: AppView;
+  auto_status: PipelineStageStatus;
+  manual_status: string;
+  status: PipelineStageStatus;
+  note: string;
+  metric_label: string;
+  summary: string;
+  artifacts: PipelineStageArtifact[];
+}
+
+export interface SubmissionCheckItem {
+  id: string;
+  title: string;
+  detail: string;
+  auto_verified: boolean;
+  checked: boolean;
+  note: string;
+}
+
+export interface ProjectKnowledgeSummary {
+  active_total: number;
+  archived_total: number;
+  verified_finding: number;
+  literature_evidence: number;
+  failure_lesson: number;
+  method_decision: number;
+  pinned: number;
+}
+
+export interface ProjectPipelineState {
+  project: ProjectItem;
+  goal: string;
+  target_venue_id: string;
+  target_venue: VenueItem | null;
+  auto_inject_knowledge: boolean;
+  last_metabolized_at: number;
+  overall_progress: number;
+  stages: PipelineStage[];
+  checklist: SubmissionCheckItem[];
+  knowledge_summary: ProjectKnowledgeSummary;
+  knowledge_cards: KnowledgeCard[];
+}
+
+export interface KnowledgeMetabolizeStats {
+  project_id?: string;
+  created: number;
+  updated: number;
+  total_active?: number;
+  distilled_mode?: 'llm_hybrid' | 'deterministic_only' | 'deterministic_fallback';
+  model?: string;
+  new_syntheses?: number;
+  superseded_ids?: string[];
+  note?: string;
 }

@@ -6,6 +6,7 @@ import {
   Compass,
   FileText,
   FlaskConical,
+  FolderKanban,
   Image as ImageIcon,
   Lightbulb,
   Plus,
@@ -72,6 +73,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         hint: '回到极简主场开始新对话',
         icon: <Plus className="h-4 w-4" />,
         run: () => onNewSession('focused', 'auto_pilot'),
+      },
+      {
+        id: 'projects',
+        label: '项目总控台 (Project Pipeline & 知识代谢)',
+        hint: '6 阶段科研进度看板、投稿合规清单与跨会话持续知识代谢',
+        icon: <FolderKanban className="h-4 w-4" />,
+        run: () => onNavigate('projects'),
       },
       {
         id: 'brainstorm',

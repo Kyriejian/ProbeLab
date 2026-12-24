@@ -1100,6 +1100,274 @@ def test_round3_paper_studio_2_figures_vision_audit_and_bibtex(tmp_path: Path, m
             )
 
 
+def test_round4_project_pipeline_and_knowledge_metabolism(monkeypatch):
+    """Round 4: Scientify x Novix 6-stage Project Pipeline & Continuous Knowledge Metabolism."""
+    import io
+    import json
+    import shutil
+    from PIL import Image
+    from app import storage
+    from app.agents import paper_audit, project_hub
+    from app.agents.llm_client import LLMResponse
+
+    with TestClient(app) as client:
+        orig_cfg = client.get("/api/config").json()["config"]
+        pid = None
+        bs_id = None
+        cid = None
+        paper_id = None
+        proj_cwd = None
+        try:
+            # 1. Create an isolated project for clean testing
+            proj_res = client.post("/api/projects", json={"name": "R4 Epistemic Pipeline Lab"})
+            assert proj_res.status_code == 200
+            proj = proj_res.json()["project"]
+            pid = proj["id"]
+            proj_cwd = Path(proj["cwd"])
+
+            # 2. Seed Brainstorm (locked hypothesis + critique), Conversation (failed + succeeded tool + literature), and Paper Figure+CSV
+            bs_res = client.post(
+                "/api/brainstorm",
+                json={"project_id": pid, "topic": "Catalyst equivariance scaling", "discipline": "Chemistry", "ground_literature": False},
+            )
+            assert bs_res.status_code == 200
+            bs = bs_res.json()["session"]
+            bs_id = bs["id"]
+            first_dir_id = bs["directions"][0]["id"]
+            sel_res = client.post(f"/api/brainstorm/{bs_id}/select", json={"direction_id": first_dir_id})
+            assert sel_res.status_code == 200
+
+            conv_res = client.post(
+                "/api/conversations",
+                json={"title": "DFT Stability Benchmark", "project_id": pid, "workspace_mode": "focused"},
+            )
+            assert conv_res.status_code == 200
+            cid = conv_res.json()["conversation"]["id"]
+            parts = [
+                {
+                    "id": "t_fail",
+                    "type": "tool",
+                    "name": "run_python",
+                    "input": {"code": "import non_existent_dft"},
+                    "output": "Traceback (most recent call last):\nModuleNotFoundError: No module named 'non_existent_dft'",
+                    "error": True,
+                },
+                {
+                    "id": "t_ok",
+                    "type": "tool",
+                    "name": "run_python",
+                    "input": {"code": "print('MAE=0.0312 eV, R2=0.9642')"},
+                    "output": "MAE=0.0312 eV, R2=0.9642\nExit code: 0",
+                    "error": False,
+                },
+                {
+                    "id": "t_lit",
+                    "type": "sources",
+                    "result": {
+                        "papers": [
+                            {
+                                "title": "Equivariant Graph Neural Networks for Catalysis",
+                                "authors": ["Alice Zhang", "Bob Li"],
+                                "year": 2024,
+                                "venue": "Nature Catalysis",
+                                "doi": "10.1038/s41929-024-00001-x",
+                                "abstract": "Equivariant message passing cuts adsorption energy MAE by 32%.",
+                            }
+                        ]
+                    },
+                },
+            ]
+            storage.add_message(cid, "assistant", "Completed initial DFT run.", parts=parts)
+            turn_stats = project_hub.metabolize_conversation_turn(
+                project_id=pid,
+                conversation_id=cid,
+                conversation_title="DFT Stability Benchmark",
+                parts=parts,
+            )
+            assert turn_stats["created"] == 3
+
+            p_res = client.post(
+                "/api/papers",
+                json={"project_id": pid, "title": "Equivariant Catalysis", "venue_id": "neurips_2026"},
+            )
+            assert p_res.status_code == 200
+            paper_id = p_res.json()["paper"]["id"]
+            buf = io.BytesIO()
+            Image.new("RGB", (600, 400), color=(22, 90, 180)).save(buf, format="PNG")
+            fig_up = client.post(
+                f"/api/papers/{paper_id}/figures",
+                files={"file": ("scaling.png", buf.getvalue(), "image/png")},
+                data={"title": "Scaling Curve", "caption": "MAE drops to 0.0312 eV."},
+            )
+            assert fig_up.status_code == 200
+            fig_id = fig_up.json()["figure"]["id"]
+            csv_up = client.post(
+                f"/api/papers/{paper_id}/figures/{fig_id}/data",
+                files={"file": ("mae.csv", b"Model,MAE,R2\nBaseline,0.052,0.912\nEquivNet,0.0312,0.9642\n", "text/csv")},
+            )
+            assert csv_up.status_code == 200
+
+            # 3. Full deterministic metabolism across all project artifacts + idempotent dedup check
+            met1 = client.post(f"/api/projects/{pid}/knowledge/metabolize")
+            assert met1.status_code == 200
+            s1 = met1.json()["stats"]
+            assert s1["total_active"] >= 4
+            assert (proj_cwd / "knowledge_metabolism.md").is_file()
+
+            met2 = client.post(f"/api/projects/{pid}/knowledge/metabolize")
+            assert met2.status_code == 200
+            assert met2.json()["stats"]["created"] == 0, "Repeat metabolism must deduplicate via SHA-256 fingerprint"
+
+            # Verify all 4 card types exist
+            k_all = client.get(f"/api/projects/{pid}/knowledge").json()["cards"]
+            ctypes = {c["card_type"] for c in k_all}
+            assert {"method_decision", "verified_finding", "failure_lesson", "literature_evidence"}.issubset(ctypes)
+            fail_card = next(c for c in k_all if c["card_type"] == "failure_lesson")
+            assert fail_card["avoid_rule"], "Failure lesson must carry a negative constraint avoid_rule"
+
+            # 4. Inspect 6-stage Pipeline state + Submission Checklist auto-checks
+            pipe_res = client.get(f"/api/projects/{pid}/pipeline")
+            assert pipe_res.status_code == 200
+            pipe = pipe_res.json()["pipeline"]
+            assert [s["id"] for s in pipe["stages"]] == [
+                "ideation",
+                "literature",
+                "experiments",
+                "figures",
+                "manuscript",
+                "submission",
+            ]
+            assert pipe["overall_progress"] > 0
+            stage_map = {s["id"]: s for s in pipe["stages"]}
+            assert stage_map["ideation"]["status"] == "completed"
+            assert stage_map["figures"]["status"] == "completed"
+            anon_item = next(c for c in pipe["checklist"] if c["id"] == "anon_check")
+            assert anon_item["auto_verified"] is True
+
+            # 5. Persist goal, venue, manual stage override, checklist tick, and auto_inject toggle
+            patch_pipe = client.patch(
+                f"/api/projects/{pid}/pipeline",
+                json={
+                    "goal": "Achieve <0.03 eV adsorption MAE and submit to NeurIPS",
+                    "target_venue_id": "neurips_2026",
+                    "stage_overrides": {"experiments": {"status": "completed", "note": "5-seed validation done"}},
+                    "checklist": [{"id": "privacy_sanitized", "checked": True, "note": "Verified"}],
+                    "auto_inject_knowledge": False,
+                },
+            )
+            assert patch_pipe.status_code == 200
+            p_upd = patch_pipe.json()["pipeline"]
+            assert p_upd["goal"] == "Achieve <0.03 eV adsorption MAE and submit to NeurIPS"
+            assert p_upd["auto_inject_knowledge"] is False
+            assert next(s for s in p_upd["stages"] if s["id"] == "experiments")["status"] == "completed"
+            assert next(c for c in p_upd["checklist"] if c["id"] == "privacy_sanitized")["checked"] is True
+            assert project_hub.build_knowledge_context(pid, target="chat") == ""
+
+            # Re-enable auto_inject and check cross-session prompt injection + Paper Audit ground-truth integration
+            client.patch(f"/api/projects/{pid}/pipeline", json={"auto_inject_knowledge": True})
+            manual_card = client.post(
+                f"/api/projects/{pid}/knowledge",
+                json={
+                    "card_type": "verified_finding",
+                    "title": "Cross-batch Catalyst Generalization",
+                    "summary": "Held-out OOD benchmark reaches 97.83% accuracy across 4 catalyst families.",
+                    "pinned": True,
+                    "confidence": 0.95,
+                },
+            )
+            assert manual_card.status_code == 200
+            pinned_id = manual_card.json()["card"]["id"]
+
+            ctx_bs = project_hub.build_knowledge_context(pid, target="brainstorm")
+            assert "Cross-batch Catalyst Generalization" in ctx_bs
+            assert "避坑" in ctx_bs
+
+            paper_obj = storage.get_paper_project(paper_id)
+            assert paper_obj is not None
+            _, gt_floats = paper_audit._collect_ground_truth_numbers(paper_obj, paper_obj.get("figures") or [])
+            assert any(abs(n - 97.83) < 1e-3 for n in gt_floats), f"Paper audit should trust active finding metrics: {gt_floats}"
+
+            # 6. Privacy Shield local_only blocks cloud LLM distillation (403); shield + mocked LLM synthesizes & supersedes
+            client.put(
+                "/api/config",
+                json={
+                    "chat": {"base_url": "https://api.openai.com/v1", "api_key": "sk-test-dummy", "model": "gpt-4o"},
+                    "privacy": {"mode": "local_only"},
+                },
+            )
+            blocked = client.post(f"/api/projects/{pid}/knowledge/distill", json={})
+            assert blocked.status_code == 403
+
+            client.put(
+                "/api/config",
+                json={
+                    "chat": {"base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5"},
+                    "privacy": {"mode": "shield"},
+                },
+            )
+            unpinned_card = next(c for c in k_all if not c.get("pinned") and c["id"] != pinned_id)
+
+            async def fake_distill_llm(*, cfg, messages, tools=None, stream=False, max_tokens=1600, **kw):
+                return LLMResponse(
+                    text=json.dumps(
+                        {
+                            "syntheses": [
+                                {
+                                    "card_type": "verified_finding",
+                                    "title": "Synthesized Equivariant Catalysis Conclusion",
+                                    "summary": "Equivariant GNN reduces MAE to 0.0312 eV with 97.83% OOD accuracy.",
+                                    "avoid_rule": "",
+                                    "confidence": 0.93,
+                                    "tags": ["synthesis"],
+                                }
+                            ],
+                            "superseded_ids": [unpinned_card["id"], pinned_id],
+                            "brief": "Merged redundant findings and preserved pinned conclusions.",
+                        }
+                    )
+                )
+
+            monkeypatch.setattr(project_hub, "complete_chat", fake_distill_llm)
+            distill_res = client.post(f"/api/projects/{pid}/knowledge/distill", json={})
+            assert distill_res.status_code == 200
+            d_stats = distill_res.json()["stats"]
+            assert d_stats["distilled_mode"] == "llm_hybrid", f"Unexpected distill stats: {d_stats}"
+            assert d_stats["new_syntheses"] == 1
+            assert unpinned_card["id"] in d_stats["superseded_ids"]
+            assert pinned_id not in d_stats["superseded_ids"]
+            # Pinned card must NEVER be auto-superseded, while unpinned card IS superseded!
+            assert storage.get_knowledge_card(unpinned_card["id"])["status"] == "superseded"
+            assert storage.get_knowledge_card(pinned_id)["status"] == "active"
+
+            # 7. Export Markdown knowledge ledger
+            ledger = client.get(f"/api/projects/{pid}/knowledge/ledger")
+            assert ledger.status_code == 200
+            assert "ProbeLab Project Knowledge Metabolism Ledger" in ledger.text
+            assert "Synthesized Equivariant Catalysis Conclusion" in ledger.text
+        finally:
+            if paper_id:
+                client.delete(f"/api/papers/{paper_id}")
+            if bs_id:
+                client.delete(f"/api/brainstorm/{bs_id}")
+            if cid:
+                client.post("/api/conversations/batch-delete", json={"ids": [cid]})
+            if pid:
+                with storage.get_conn() as conn:
+                    conn.execute("DELETE FROM knowledge_cards WHERE project_id=?", (pid,))
+                    conn.execute("DELETE FROM project_pipelines WHERE project_id=?", (pid,))
+                    conn.execute("DELETE FROM projects WHERE id=?", (pid,))
+            if proj_cwd and proj_cwd.exists():
+                shutil.rmtree(proj_cwd, ignore_errors=True)
+            client.put(
+                "/api/config",
+                json={
+                    "chat": {"base_url": orig_cfg["chat"]["base_url"], "model": orig_cfg["chat"]["model"]},
+                    "privacy": {"mode": orig_cfg["privacy"]["mode"]},
+                },
+            )
+
+
+
 
 
 

@@ -373,8 +373,10 @@ def _fallback_directions(topic: str, discipline: str, lens: str, papers: list[di
 
 
 async def _llm_generate_directions(
-    topic: str, discipline: str, lens: str, papers: list[dict[str, Any]]
+    topic: str, discipline: str, lens: str, papers: list[dict[str, Any]], project_id: str = "default"
 ) -> list[dict[str, Any]] | None:
+    from . import project_hub
+
     cfg = load_config().chat
     if not cfg.api_key.strip():
         return None
@@ -383,6 +385,7 @@ async def _llm_generate_directions(
         f"[{p['number']}] {p['title']} ({p.get('year') or ''}, {p.get('venue') or ''}) {p.get('abstract', '')[:220]}"
         for p in papers[:6]
     ) or "（无外部检索题录，请基于学科常识分析，并明确标注需后续查新验证。）"
+    kb_ctx = project_hub.build_knowledge_context(project_id, target="brainstorm", max_chars=1600)
 
     prompt = (
         "你是 ProbeLab 科研头脑风暴主理人（融合 TapNow 方向卡片架构与 Google AI Co-Scientist 假说生成与审稿机制）。\n"
@@ -390,7 +393,8 @@ async def _llm_generate_directions(
         f"研究议题：{topic}\n"
         f"学科领域：{discipline}\n"
         f"发散视角：{lens_name}（{lens_desc}）\n"
-        f"已检索公开文献参考（严禁编造未出现的文献编号）：\n{lit_context}\n\n"
+        + (f"{kb_ctx}\n\n" if kb_ctx else "")
+        + f"已检索公开文献参考（严禁编造未出现的文献编号）：\n{lit_context}\n\n"
         "请严格返回 JSON 数组（不要任何额外解释文本），数组包含 4 个对象，每个对象包含字段：\n"
         '{"title":"精炼中文标题(<=26字)","angle":"切入视角标签(<=10字)","hypothesis":"可证伪的核心科学假说(60-120字)",'
         '"method":"具体实验/计算验证方案与对照指标(60-120字)","literature_gap":"与现有工作的关键差异与研究缺口(40-90字)",'
@@ -447,7 +451,7 @@ async def create_session(req: CreateBrainstormReq) -> tuple[dict[str, Any], bool
         raise ValueError("找不到指定的科研项目。")
 
     papers = await _fetch_grounding_papers(topic, limit=6) if req.ground_literature else []
-    llm_dirs = await _llm_generate_directions(topic, req.discipline, req.lens, papers)
+    llm_dirs = await _llm_generate_directions(topic, req.discipline, req.lens, papers, project_id=req.project_id)
     used_model = llm_dirs is not None
     directions = llm_dirs or _fallback_directions(topic, req.discipline, req.lens, papers)
 

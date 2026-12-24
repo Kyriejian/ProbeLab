@@ -19,7 +19,7 @@ from .agents.llm_client import list_models, test_connection
 from .agents.paper_studio import DISCIPLINES, list_venues
 from .agents.pipelines import CASE_GALLERY, NOVIX_FIVE_AGENTS, WORKFLOW_MODES
 from .agents.runtime import execute_conversation_turn, resume_research
-from .agents import background, brainstorm, cli_agents, council, discovery, exploration, literature, paper_audit, paper_studio, privacy
+from .agents import background, brainstorm, cli_agents, council, discovery, exploration, literature, paper_audit, paper_studio, privacy, project_hub
 from .agents.tools import ToolExecutor
 from .config import (
     APP_ROOT,
@@ -1708,6 +1708,138 @@ def api_handoff_paper_conversation(paper_id: str) -> dict[str, Any]:
     copied = paper_studio.sync_paper_to_conversation(paper, Path(conv["cwd"]))
     updated_paper = storage.get_paper_project(paper_id) or paper
     return {"conversation": conv, "paper": _enrich_paper(updated_paper), "copied_files": copied}
+
+
+# ---- Round 4: Scientify x Novix Project Pipeline & Continuous Knowledge Metabolism ----
+
+class UpdatePipelineReq(BaseModel):
+    goal: str | None = None
+    target_venue_id: str | None = None
+    auto_inject_knowledge: bool | None = None
+    stage_overrides: dict[str, Any] | None = None
+    checklist: list[dict[str, Any]] | None = None
+
+
+class CreateKnowledgeCardReq(BaseModel):
+    card_type: str = "verified_finding"
+    title: str = Field(..., min_length=1, max_length=220)
+    summary: str = ""
+    evidence: str = ""
+    avoid_rule: str = ""
+    doi_or_ref: str = ""
+    confidence: float = 0.85
+    pinned: bool = False
+    tags: list[str] = Field(default_factory=list)
+    metrics: list[float] = Field(default_factory=list)
+
+
+class UpdateKnowledgeCardReq(BaseModel):
+    card_type: str | None = None
+    title: str | None = None
+    summary: str | None = None
+    evidence: str | None = None
+    avoid_rule: str | None = None
+    doi_or_ref: str | None = None
+    confidence: float | None = None
+    status: str | None = None
+    pinned: bool | None = None
+    tags: list[str] | None = None
+
+
+class DistillKnowledgeReq(BaseModel):
+    model_profile_id: str = ""
+
+
+@app.get("/api/projects/{project_id}/pipeline")
+def api_get_project_pipeline(project_id: str) -> dict[str, Any]:
+    return {"pipeline": project_hub.compute_project_pipeline(project_id)}
+
+
+@app.patch("/api/projects/{project_id}/pipeline")
+def api_update_project_pipeline(project_id: str, req: UpdatePipelineReq) -> dict[str, Any]:
+    payload = {k: v for k, v in req.model_dump().items() if v is not None}
+    storage.update_project_pipeline_record(project_id, **payload)
+    project_hub.sync_project_knowledge_ledger(project_id)
+    return {"pipeline": project_hub.compute_project_pipeline(project_id)}
+
+
+@app.get("/api/projects/{project_id}/knowledge")
+def api_list_project_knowledge(
+    project_id: str,
+    card_type: str = "all",
+    status: str = "active",
+    query: str = "",
+) -> dict[str, Any]:
+    cards = storage.list_knowledge_cards(project_id, card_type=card_type, status=status, query=query)
+    return {"cards": cards, "count": len(cards)}
+
+
+@app.post("/api/projects/{project_id}/knowledge")
+def api_create_project_knowledge(project_id: str, req: CreateKnowledgeCardReq) -> dict[str, Any]:
+    metrics = list(req.metrics) or project_hub._extract_metrics_from_text(f"{req.title} {req.summary} {req.evidence}")
+    card, _ = storage.upsert_knowledge_card(
+        project_id=project_id,
+        card_type=req.card_type,
+        title=req.title,
+        summary=req.summary,
+        evidence=req.evidence,
+        avoid_rule=req.avoid_rule,
+        doi_or_ref=req.doi_or_ref,
+        source_type="manual",
+        source_id=project_id,
+        source_label="研究员手动沉淀",
+        confidence=req.confidence,
+        pinned=req.pinned,
+        tags=req.tags,
+        metrics=metrics,
+    )
+    project_hub.sync_project_knowledge_ledger(project_id)
+    return {"card": card, "pipeline": project_hub.compute_project_pipeline(project_id)}
+
+
+@app.patch("/api/projects/{project_id}/knowledge/{card_id}")
+def api_update_project_knowledge(project_id: str, card_id: str, req: UpdateKnowledgeCardReq) -> dict[str, Any]:
+    existing = storage.get_knowledge_card(card_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="找不到该知识卡片。")
+    payload = {k: v for k, v in req.model_dump().items() if v is not None}
+    updated = storage.update_knowledge_card(card_id, **payload)
+    project_hub.sync_project_knowledge_ledger(existing["project_id"])
+    return {"card": updated, "pipeline": project_hub.compute_project_pipeline(project_id)}
+
+
+@app.delete("/api/projects/{project_id}/knowledge/{card_id}")
+def api_delete_project_knowledge(project_id: str, card_id: str) -> dict[str, Any]:
+    existing = storage.get_knowledge_card(card_id)
+    deleted = storage.delete_knowledge_card(card_id)
+    if existing:
+        project_hub.sync_project_knowledge_ledger(existing["project_id"])
+    return {"deleted": deleted, "pipeline": project_hub.compute_project_pipeline(project_id)}
+
+
+@app.post("/api/projects/{project_id}/knowledge/metabolize")
+def api_metabolize_project(project_id: str) -> dict[str, Any]:
+    stats = project_hub.metabolize_project_artifacts(project_id)
+    return {"stats": stats, "pipeline": project_hub.compute_project_pipeline(project_id)}
+
+
+@app.post("/api/projects/{project_id}/knowledge/distill")
+async def api_distill_project_knowledge(project_id: str, req: DistillKnowledgeReq) -> dict[str, Any]:
+    try:
+        stats = await project_hub.distill_project_knowledge(project_id, model_profile_id=req.model_profile_id)
+    except privacy.PrivacyBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    return {"stats": stats, "pipeline": project_hub.compute_project_pipeline(project_id)}
+
+
+@app.get("/api/projects/{project_id}/knowledge/ledger")
+def api_export_knowledge_ledger(project_id: str) -> Response:
+    md = project_hub.render_knowledge_ledger_md(project_id)
+    return Response(
+        content=md.encode("utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="knowledge_metabolism_{project_id}.md"'},
+    )
 
 
 # ---- Scientific Brainstorm Studio (TapNow x AI Co-Scientist) ----

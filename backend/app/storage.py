@@ -184,6 +184,42 @@ def init_db() -> None:
             );
 
             CREATE INDEX IF NOT EXISTS idx_paper_figures_paper ON paper_figures(paper_id, order_index);
+
+            CREATE TABLE IF NOT EXISTS project_pipelines (
+                project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+                goal TEXT NOT NULL DEFAULT '',
+                target_venue_id TEXT NOT NULL DEFAULT '',
+                auto_inject_knowledge INTEGER NOT NULL DEFAULT 1,
+                stage_overrides_json TEXT NOT NULL DEFAULT '{}',
+                checklist_json TEXT NOT NULL DEFAULT '[]',
+                last_metabolized_at REAL NOT NULL DEFAULT 0,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS knowledge_cards (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL DEFAULT 'default',
+                card_type TEXT NOT NULL DEFAULT 'verified_finding',
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                evidence TEXT NOT NULL DEFAULT '',
+                avoid_rule TEXT NOT NULL DEFAULT '',
+                doi_or_ref TEXT NOT NULL DEFAULT '',
+                source_type TEXT NOT NULL DEFAULT 'manual',
+                source_id TEXT NOT NULL DEFAULT '',
+                source_label TEXT NOT NULL DEFAULT '',
+                confidence REAL NOT NULL DEFAULT 0.8,
+                status TEXT NOT NULL DEFAULT 'active',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                metrics_json TEXT NOT NULL DEFAULT '[]',
+                fingerprint TEXT NOT NULL DEFAULT '',
+                superseded_by TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_knowledge_project ON knowledge_cards(project_id, status, pinned, updated_at);
             """
         )
         # Ensure default project exists
@@ -901,3 +937,245 @@ def reorder_paper_figures(paper_id: str, ordered_ids: list[str]) -> list[dict[st
             )
         conn.execute("UPDATE paper_projects SET updated_at = ? WHERE id = ?", (now, paper_id))
     return list_paper_figures(paper_id)
+
+
+# ---- Round 4: Project Pipeline & Continuous Knowledge Metabolism ----
+
+def _pipeline_dict(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    d["auto_inject_knowledge"] = bool(d.get("auto_inject_knowledge", 1))
+    d["stage_overrides"] = json.loads(d.pop("stage_overrides_json", "{}") or "{}")
+    d["checklist"] = json.loads(d.pop("checklist_json", "[]") or "[]")
+    return d
+
+
+def _knowledge_dict(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    d["pinned"] = bool(d.get("pinned", 0))
+    d["tags"] = json.loads(d.pop("tags_json", "[]") or "[]")
+    d["metrics"] = json.loads(d.pop("metrics_json", "[]") or "[]")
+    return d
+
+
+def get_project_pipeline_record(project_id: str) -> dict[str, Any]:
+    pid = project_id if project_id and project_id != "all" else "default"
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM project_pipelines WHERE project_id = ?", (pid,)).fetchone()
+        if row:
+            return _pipeline_dict(row)
+        now = _now()
+        proj = conn.execute("SELECT id, description FROM projects WHERE id = ?", (pid,)).fetchone()
+        if not proj:
+            pid = "default"
+            row2 = conn.execute("SELECT * FROM project_pipelines WHERE project_id = ?", (pid,)).fetchone()
+            if row2:
+                return _pipeline_dict(row2)
+        goal = (proj["description"] if proj else "") or ""
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO project_pipelines
+            (project_id, goal, target_venue_id, auto_inject_knowledge, stage_overrides_json, checklist_json, last_metabolized_at, updated_at)
+            VALUES (?, ?, '', 1, '{}', '[]', 0, ?)
+            """,
+            (pid, goal, now),
+        )
+        created = conn.execute("SELECT * FROM project_pipelines WHERE project_id = ?", (pid,)).fetchone()
+        return _pipeline_dict(created)
+
+
+def update_project_pipeline_record(project_id: str, **fields: Any) -> dict[str, Any]:
+    rec = get_project_pipeline_record(project_id)
+    pid = rec["project_id"]
+    allowed = {"goal", "target_venue_id", "auto_inject_knowledge", "stage_overrides", "checklist", "last_metabolized_at"}
+    updates: list[str] = []
+    params: list[Any] = []
+    for k, v in fields.items():
+        if k not in allowed:
+            continue
+        if k in {"stage_overrides", "checklist"}:
+            updates.append(f"{k}_json = ?")
+            params.append(json.dumps(v if v is not None else ({} if k == "stage_overrides" else []), ensure_ascii=False))
+        elif k == "auto_inject_knowledge":
+            updates.append("auto_inject_knowledge = ?")
+            params.append(1 if v else 0)
+        else:
+            updates.append(f"{k} = ?")
+            params.append(v)
+    if not updates:
+        return rec
+    updates.append("updated_at = ?")
+    params.append(_now())
+    params.append(pid)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE project_pipelines SET {', '.join(updates)} WHERE project_id = ?", params)
+        row = conn.execute("SELECT * FROM project_pipelines WHERE project_id = ?", (pid,)).fetchone()
+        return _pipeline_dict(row)
+
+
+def list_knowledge_cards(
+    project_id: str = "default",
+    *,
+    card_type: str | None = None,
+    status: str | None = None,
+    query: str = "",
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    pid = project_id if project_id and project_id != "all" else None
+    clauses: list[str] = []
+    params: list[Any] = []
+    if pid:
+        clauses.append("project_id = ?")
+        params.append(pid)
+    if card_type and card_type != "all":
+        clauses.append("card_type = ?")
+        params.append(card_type)
+    if status and status != "all":
+        clauses.append("status = ?")
+        params.append(status)
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    params.append(max(1, min(500, int(limit))))
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM knowledge_cards {where} ORDER BY pinned DESC, confidence DESC, updated_at DESC LIMIT ?",
+            params,
+        ).fetchall()
+    items = [_knowledge_dict(r) for r in rows]
+    q = (query or "").strip().lower()
+    if q:
+        items = [
+            it
+            for it in items
+            if q in f"{it['title']} {it['summary']} {it['evidence']} {it['avoid_rule']} {it['doi_or_ref']} {' '.join(it['tags'])}".lower()
+        ]
+    return items
+
+
+def get_knowledge_card(card_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM knowledge_cards WHERE id = ?", (card_id,)).fetchone()
+        return _knowledge_dict(row) if row else None
+
+
+def upsert_knowledge_card(
+    *,
+    project_id: str,
+    card_type: str,
+    title: str,
+    summary: str = "",
+    evidence: str = "",
+    avoid_rule: str = "",
+    doi_or_ref: str = "",
+    source_type: str = "manual",
+    source_id: str = "",
+    source_label: str = "",
+    confidence: float = 0.8,
+    status: str = "active",
+    pinned: bool = False,
+    tags: list[str] | None = None,
+    metrics: list[float] | None = None,
+    fingerprint: str = "",
+) -> tuple[dict[str, Any], bool]:
+    """Insert a knowledge card or update/deduplicate when matching fingerprint exists. Returns (card, created)."""
+    pid = project_id if project_id and project_id != "all" else "default"
+    ctype = card_type if card_type in {"verified_finding", "literature_evidence", "failure_lesson", "method_decision"} else "verified_finding"
+    st = status if status in {"active", "superseded", "deprecated"} else "active"
+    conf = max(0.05, min(1.0, float(confidence)))
+    now = _now()
+    with get_conn() as conn:
+        if fingerprint:
+            existing = conn.execute(
+                "SELECT * FROM knowledge_cards WHERE project_id = ? AND fingerprint = ?",
+                (pid, fingerprint),
+            ).fetchone()
+            if existing:
+                # Refresh evidence/confidence on existing non-deprecated card without overwriting user edits/pin
+                cur = _knowledge_dict(existing)
+                merged_conf = max(float(cur["confidence"]), conf)
+                conn.execute(
+                    "UPDATE knowledge_cards SET confidence = ?, updated_at = ? WHERE id = ?",
+                    (merged_conf, now, cur["id"]),
+                )
+                refreshed = conn.execute("SELECT * FROM knowledge_cards WHERE id = ?", (cur["id"],)).fetchone()
+                return _knowledge_dict(refreshed), False
+        cid = "kc_" + uuid.uuid4().hex[:10]
+        conn.execute(
+            """
+            INSERT INTO knowledge_cards
+            (id, project_id, card_type, title, summary, evidence, avoid_rule, doi_or_ref,
+             source_type, source_id, source_label, confidence, status, pinned,
+             tags_json, metrics_json, fingerprint, superseded_by, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+            """,
+            (
+                cid,
+                pid,
+                ctype,
+                title.strip()[:220],
+                summary.strip()[:1600],
+                evidence.strip()[:1600],
+                avoid_rule.strip()[:600],
+                doi_or_ref.strip()[:240],
+                source_type,
+                source_id,
+                source_label[:160],
+                conf,
+                st,
+                1 if pinned else 0,
+                json.dumps(tags or [], ensure_ascii=False),
+                json.dumps(metrics or [], ensure_ascii=False),
+                fingerprint,
+                now,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM knowledge_cards WHERE id = ?", (cid,)).fetchone()
+        return _knowledge_dict(row), True
+
+
+def update_knowledge_card(card_id: str, **fields: Any) -> dict[str, Any] | None:
+    allowed = {
+        "card_type",
+        "title",
+        "summary",
+        "evidence",
+        "avoid_rule",
+        "doi_or_ref",
+        "confidence",
+        "status",
+        "pinned",
+        "tags",
+        "metrics",
+        "superseded_by",
+    }
+    updates: list[str] = []
+    params: list[Any] = []
+    for k, v in fields.items():
+        if k not in allowed:
+            continue
+        if k in {"tags", "metrics"}:
+            updates.append(f"{k}_json = ?")
+            params.append(json.dumps(v or [], ensure_ascii=False))
+        elif k == "pinned":
+            updates.append("pinned = ?")
+            params.append(1 if v else 0)
+        elif k == "confidence":
+            updates.append("confidence = ?")
+            params.append(max(0.05, min(1.0, float(v))))
+        else:
+            updates.append(f"{k} = ?")
+            params.append(v)
+    if not updates:
+        return get_knowledge_card(card_id)
+    updates.append("updated_at = ?")
+    params.append(_now())
+    params.append(card_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE knowledge_cards SET {', '.join(updates)} WHERE id = ?", params)
+        row = conn.execute("SELECT * FROM knowledge_cards WHERE id = ?", (card_id,)).fetchone()
+        return _knowledge_dict(row) if row else None
+
+
+def delete_knowledge_card(card_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM knowledge_cards WHERE id = ?", (card_id,))
+        return cur.rowcount > 0

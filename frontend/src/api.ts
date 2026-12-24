@@ -15,6 +15,10 @@ import type {
   HealthResponse,
   ImageJob,
   ImageTemplate,
+  KnowledgeCard,
+  KnowledgeCardStatus,
+  KnowledgeCardType,
+  KnowledgeMetabolizeStats,
   MessageItem,
   MetaResponse,
   PaperBibSearchHit,
@@ -30,6 +34,7 @@ import type {
   PrivacyPreviewResult,
   PrivacySettings,
   ProjectItem,
+  ProjectPipelineState,
   PublicConfig,
   SeedSampleItem,
   SkillImportPreview,
@@ -700,4 +705,112 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
+
+  // ---- Round 4: Project Pipeline & Continuous Knowledge Metabolism ----
+  getProjectPipeline: (projectId: string) =>
+    req<{ pipeline: ProjectPipelineState }>(`/api/projects/${encodeURIComponent(projectId)}/pipeline`),
+
+  updateProjectPipeline: (
+    projectId: string,
+    payload: Partial<{
+      goal: string;
+      target_venue_id: string;
+      auto_inject_knowledge: boolean;
+      stage_overrides: Record<string, { status?: string; note?: string }>;
+      checklist: { id: string; checked: boolean; note?: string }[];
+    }>,
+  ) =>
+    req<{ pipeline: ProjectPipelineState }>(`/api/projects/${encodeURIComponent(projectId)}/pipeline`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  listProjectKnowledge: (
+    projectId: string,
+    params?: { card_type?: KnowledgeCardType | 'all'; status?: KnowledgeCardStatus | 'all'; query?: string },
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.card_type) qs.set('card_type', params.card_type);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.query) qs.set('query', params.query);
+    const tail = qs.toString() ? `?${qs.toString()}` : '';
+    return req<{ cards: KnowledgeCard[]; count: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/knowledge${tail}`,
+    );
+  },
+
+  createProjectKnowledge: (
+    projectId: string,
+    payload: {
+      card_type: KnowledgeCardType;
+      title: string;
+      summary?: string;
+      evidence?: string;
+      avoid_rule?: string;
+      doi_or_ref?: string;
+      confidence?: number;
+      pinned?: boolean;
+      tags?: string[];
+      metrics?: number[];
+    },
+  ) =>
+    req<{ card: KnowledgeCard; pipeline: ProjectPipelineState }>(
+      `/api/projects/${encodeURIComponent(projectId)}/knowledge`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  updateProjectKnowledge: (
+    projectId: string,
+    cardId: string,
+    payload: Partial<{
+      card_type: KnowledgeCardType;
+      title: string;
+      summary: string;
+      evidence: string;
+      avoid_rule: string;
+      doi_or_ref: string;
+      confidence: number;
+      status: KnowledgeCardStatus;
+      pinned: boolean;
+      tags: string[];
+    }>,
+  ) =>
+    req<{ card: KnowledgeCard; pipeline: ProjectPipelineState }>(
+      `/api/projects/${encodeURIComponent(projectId)}/knowledge/${encodeURIComponent(cardId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deleteProjectKnowledge: (projectId: string, cardId: string) =>
+    req<{ deleted: boolean; pipeline: ProjectPipelineState }>(
+      `/api/projects/${encodeURIComponent(projectId)}/knowledge/${encodeURIComponent(cardId)}`,
+      { method: 'DELETE' },
+    ),
+
+  metabolizeProject: (projectId: string) =>
+    req<{ stats: KnowledgeMetabolizeStats; pipeline: ProjectPipelineState }>(
+      `/api/projects/${encodeURIComponent(projectId)}/knowledge/metabolize`,
+      { method: 'POST' },
+    ),
+
+  distillProjectKnowledge: (projectId: string, modelProfileId = '') =>
+    req<{ stats: KnowledgeMetabolizeStats; pipeline: ProjectPipelineState }>(
+      `/api/projects/${encodeURIComponent(projectId)}/knowledge/distill`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model_profile_id: modelProfileId }),
+      },
+    ),
+
+  projectKnowledgeLedgerUrl: (projectId: string) =>
+    `/api/projects/${encodeURIComponent(projectId)}/knowledge/ledger`,
 };

@@ -1,0 +1,872 @@
+"""Round 4: Scientify x Novix Project-Level Research Pipeline & Continuous Knowledge Metabolism.
+
+Unifies Brainstorm Studio, Literature Reviews, Experimental/CLI Runs, Figure Assets,
+Paper Studio 2.0, and Submission Checklists into a single project lifecycle engine
+with automatic cross-session epistemic memory (verified findings, literature cards,
+failure lessons / negative constraints, and method decisions)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+from .. import storage
+from ..config import load_config, resolve_model_profile
+from .llm_client import complete_chat
+from .privacy import PrivacyBlockedError, is_local_url
+
+PIPELINE_STAGES: list[dict[str, str]] = [
+    {
+        "id": "ideation",
+        "order": "1",
+        "title": "选题头脑风暴",
+        "subtitle": "假说发散、审稿对抗与研究方向锁定",
+        "target_view": "brainstorm",
+    },
+    {
+        "id": "literature",
+        "order": "2",
+        "title": "文献综述",
+        "subtitle": "公开数据库检索、文献证据卡与引文核验",
+        "target_view": "focused",
+    },
+    {
+        "id": "experiments",
+        "order": "3",
+        "title": "计算 / 实验验证",
+        "subtitle": "Python / 终端 / CLI 智能体实验与失败教训沉淀",
+        "target_view": "auto_discovery",
+    },
+    {
+        "id": "figures",
+        "order": "4",
+        "title": "数据图资产",
+        "subtitle": "实验数据图入库、原始 CSV 真相绑定与视觉读图",
+        "target_view": "paper",
+    },
+    {
+        "id": "manuscript",
+        "order": "5",
+        "title": "论文定稿",
+        "subtitle": "图文联合 LaTeX 起草、独立审稿与数值一致核查",
+        "target_view": "paper",
+    },
+    {
+        "id": "submission",
+        "order": "6",
+        "title": "投稿清单",
+        "subtitle": "双栏格式、BibTeX 零虚构、伦理局限与投稿包导出",
+        "target_view": "paper",
+    },
+]
+
+DEFAULT_SUBMISSION_CHECKLIST: list[dict[str, Any]] = [
+    {
+        "id": "anon_check",
+        "title": "双盲匿名性与作者署名核查",
+        "detail": "确认正文、致谢与代码链接未泄露作者或机构身份（非双盲期刊可确认完整署名）。",
+        "auto_key": "has_manuscript",
+    },
+    {
+        "id": "figure_quality",
+        "title": "科研图件清晰度与编号一致（Fig 1..N）",
+        "detail": "所有位图 >= 300 DPI 或矢量 SVG/PDF，且全部图件均已通过 \\ref 在正文讨论。",
+        "auto_key": "figures_verified",
+    },
+    {
+        "id": "numerical_grounding",
+        "title": "正文数值与原始 CSV / 图件真相零冲突",
+        "detail": "独立审稿核验通过：无 UNGROUNDED_NUMBER 无依据数值，无统计学 p/R² 越界错误。",
+        "auto_key": "numbers_grounded",
+    },
+    {
+        "id": "bibtex_integrity",
+        "title": "BibTeX 参考文献双源校验（零虚构、零撤稿）",
+        "detail": "CrossRef + OpenAlex 核查完成，无 fabricated 或 retracted 引文且无悬空 \\cite。",
+        "auto_key": "bibtex_clean",
+    },
+    {
+        "id": "venue_sections",
+        "title": "目标会场必备章节与单双栏版式合规",
+        "detail": "包含 Abstract、Limitations / Ethics / Impact Statement（如要求）并满足页数与栏数规范。",
+        "auto_key": "sections_complete",
+    },
+    {
+        "id": "reproducibility_pack",
+        "title": "实验代码、原始 CSV 与失败教训可复现归档",
+        "detail": "工作区保留可复现脚本、CSV 数据表及知识代谢台账（knowledge_metabolism.md）。",
+        "auto_key": "repro_ready",
+    },
+    {
+        "id": "privacy_sanitized",
+        "title": "科研隐私与敏感路径/脱敏复查",
+        "detail": "确认手稿与投稿 ZIP 不含本机绝对路径、私有密钥、未脱敏受试者 PII 或敏感化合物内部代号。",
+        "auto_key": "",
+    },
+    {
+        "id": "zip_compiled",
+        "title": "投稿 ZIP 打包与 Overleaf / 本机编译验收",
+        "detail": "已从论文工坊 2.0 导出完整投稿包 ZIP 并验证 LaTeX 排版无严重 Overfull 溢出。",
+        "auto_key": "",
+    },
+]
+
+
+def _fingerprint(card_type: str, title: str, core: str = "") -> str:
+    norm = re.sub(r"\s+", " ", f"{card_type}|{title}|{core[:140]}".lower()).strip()
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:24]
+
+
+def _extract_metrics_from_text(text: str) -> list[float]:
+    nums: list[float] = []
+    seen: set[float] = set()
+    for m in re.finditer(r"(?<![A-Za-z0-9_\\])(\d+\.\d+)(?![A-Za-z0-9_])", text or ""):
+        try:
+            v = round(float(m.group(1)), 4)
+            if v not in seen and len(nums) < 20:
+                seen.add(v)
+                nums.append(v)
+        except ValueError:
+            pass
+    return nums
+
+
+def _extract_failure_lesson_from_output(tool_name: str, inp: dict[str, Any], output: str) -> tuple[str, str, str]:
+    """Distill a structured title, evidence summary, and negative constraint rule from a failed tool/CLI run."""
+    lines = [ln.strip() for ln in (output or "").splitlines() if ln.strip()]
+    err_lines = [
+        ln
+        for ln in lines
+        if re.search(r"(error|exception|traceback|failed|denied|not found|timeout|nan|oom|syntaxerror|importerror|moduleNotFoundError)", ln, re.I)
+    ]
+    key_err = (err_lines[-1] if err_lines else (lines[-1] if lines else "命令执行异常退出"))[:220]
+    cmd_hint = ""
+    if tool_name == "run_shell":
+        cmd_hint = str(inp.get("command") or "")[:90]
+    elif tool_name == "run_python":
+        cmd_hint = str(inp.get("script_path") or (str(inp.get("code") or "").splitlines()[0] if inp.get("code") else ""))[:90]
+    elif tool_name == "cli_run":
+        cmd_hint = str(inp.get("command") or inp.get("agent") or "CLI Agent")[:90]
+
+    title = f"实验失败教训 ({tool_name}): {key_err[:68]}"
+    evidence = f"命令/脚本: `{cmd_hint or tool_name}`\n错误摘要: {key_err}"
+    avoid_rule = f"后续执行 {tool_name} 时需规避错误「{key_err[:120]}」，先检查依赖、路径与边界参数后再运行。"
+    return title, evidence, avoid_rule
+
+
+def metabolize_conversation_turn(
+    *,
+    project_id: str,
+    conversation_id: str,
+    conversation_title: str,
+    parts: list[dict[str, Any]],
+    assistant_text: str = "",
+) -> dict[str, Any]:
+    """Lightweight deterministic knowledge metabolism hook executed after a conversation turn completes."""
+    pid = project_id if project_id and project_id != "all" else "default"
+    created_ids: list[str] = []
+    updated_count = 0
+
+    for part in parts or []:
+        ptype = part.get("type")
+        # 1. Failed Python/Shell/CLI execution -> First-class Failure Lesson card!
+        if ptype == "tool" and part.get("name") in {"run_python", "run_shell"} and part.get("error"):
+            title, ev, rule = _extract_failure_lesson_from_output(
+                str(part.get("name")),
+                part.get("input") if isinstance(part.get("input"), dict) else {},
+                str(part.get("output") or ""),
+            )
+            card, is_new = storage.upsert_knowledge_card(
+                project_id=pid,
+                card_type="failure_lesson",
+                title=title,
+                summary=ev,
+                evidence=str(part.get("output") or "")[:600],
+                avoid_rule=rule,
+                source_type="conversation",
+                source_id=conversation_id,
+                source_label=f"会话 · {conversation_title[:40]}",
+                confidence=0.88,
+                tags=["auto-metabolized", str(part.get("name")), "negative-result"],
+                fingerprint=_fingerprint("failure_lesson", title, ev),
+            )
+            if is_new:
+                created_ids.append(card["id"])
+            else:
+                updated_count += 1
+
+        elif ptype == "cli_run" and part.get("exit_code") not in (None, 0):
+            title, ev, rule = _extract_failure_lesson_from_output(
+                "cli_run",
+                {"agent": part.get("agent"), "command": part.get("command")},
+                str(part.get("output") or ""),
+            )
+            card, is_new = storage.upsert_knowledge_card(
+                project_id=pid,
+                card_type="failure_lesson",
+                title=title,
+                summary=ev,
+                evidence=str(part.get("output") or "")[:600],
+                avoid_rule=rule,
+                source_type="cli_agent",
+                source_id=conversation_id,
+                source_label=f"CLI ({part.get('agent') or 'Agent'}) · {conversation_title[:36]}",
+                confidence=0.86,
+                tags=["auto-metabolized", "cli", "negative-result"],
+                fingerprint=_fingerprint("failure_lesson", title, ev),
+            )
+            if is_new:
+                created_ids.append(card["id"])
+            else:
+                updated_count += 1
+
+        # 2. Successful quantitative Python/CLI run with concrete numeric stdout -> Verified Finding!
+        elif ptype == "tool" and part.get("name") in {"run_python", "profile_table"} and not part.get("error"):
+            out = str(part.get("output") or "")
+            metrics = _extract_metrics_from_text(out)
+            if metrics:
+                snippet = " | ".join(ln.strip() for ln in out.splitlines() if ln.strip() and not ln.startswith("Exit code:"))[:260]
+                title = f"已验证计算观测：{conversation_title[:50]}"
+                card, is_new = storage.upsert_knowledge_card(
+                    project_id=pid,
+                    card_type="verified_finding",
+                    title=title,
+                    summary=snippet or "本地实验/统计脚本已通过执行并返回定量结果。",
+                    evidence=out[:700],
+                    source_type="conversation",
+                    source_id=conversation_id,
+                    source_label=f"计算验证 · {conversation_title[:36]}",
+                    confidence=0.85,
+                    tags=["auto-metabolized", str(part.get("name"))],
+                    metrics=metrics,
+                    fingerprint=_fingerprint("verified_finding", title, snippet),
+                )
+                if is_new:
+                    created_ids.append(card["id"])
+                else:
+                    updated_count += 1
+
+        # 3. Literature search sources -> Literature Evidence Cards (top 3 per search to avoid bloat)
+        elif ptype == "sources" and isinstance(part.get("result"), dict):
+            papers = (part["result"].get("papers") or [])[:3]
+            for p in papers:
+                ptitle = str(p.get("title") or "").strip()
+                if not ptitle:
+                    continue
+                doi = str(p.get("doi") or p.get("url") or "").strip()
+                yr = str(p.get("year") or "")
+                venue = str(p.get("venue") or "")
+                abstract = str(p.get("abstract") or "")[:360]
+                card, is_new = storage.upsert_knowledge_card(
+                    project_id=pid,
+                    card_type="literature_evidence",
+                    title=ptitle[:140],
+                    summary=abstract or f"检索自公开文献库（{venue} {yr}）。",
+                    evidence=f"Authors: {', '.join((p.get('authors') or [])[:4])} | Venue: {venue} ({yr})",
+                    doi_or_ref=doi,
+                    source_type="literature_search",
+                    source_id=conversation_id,
+                    source_label=f"文献检索 · {conversation_title[:32]}",
+                    confidence=0.82 if doi else 0.72,
+                    tags=["auto-metabolized", "literature"] + ([yr] if yr else []),
+                    fingerprint=_fingerprint("literature_evidence", ptitle, doi),
+                )
+                if is_new:
+                    created_ids.append(card["id"])
+                else:
+                    updated_count += 1
+
+    if created_ids or updated_count:
+        storage.update_project_pipeline_record(pid, last_metabolized_at=time.time())
+        sync_project_knowledge_ledger(pid)
+    return {"created": len(created_ids), "updated": updated_count, "created_ids": created_ids}
+
+
+def metabolize_project_artifacts(project_id: str) -> dict[str, Any]:
+    """Full deterministic project-wide knowledge metabolism across Brainstorm, Conversations, and Paper Studio 2.0."""
+    pid = project_id if project_id and project_id != "all" else "default"
+    created = 0
+    updated = 0
+
+    def _record(res: tuple[dict[str, Any], bool]) -> None:
+        nonlocal created, updated
+        if res[1]:
+            created += 1
+        else:
+            updated += 1
+
+    # 1. Harvest Brainstorm Studio sessions
+    from . import brainstorm as bs_mod
+
+    for sess in bs_mod.list_sessions(project_id=pid):
+        sel_id = sess.get("selected_direction_id") or ""
+        for d in sess.get("directions") or []:
+            is_sel = d.get("id") == sel_id
+            if is_sel or int(d.get("elo") or 0) >= 1520:
+                _record(
+                    storage.upsert_knowledge_card(
+                        project_id=pid,
+                        card_type="method_decision" if is_sel else "verified_finding",
+                        title=f"{'锁定研究方向' if is_sel else '高分候选方向'}：{d.get('title') or sess['title']}",
+                        summary=f"核心假说：{d.get('hypothesis') or ''}\n方法路径：{d.get('method') or ''}".strip(),
+                        evidence=f"Elo={d.get('elo', 1500)} | Novelty={d.get('novelty', 0)} | Feasibility={d.get('feasibility', 0)} | Gap: {d.get('literature_gap') or ''}",
+                        source_type="brainstorm",
+                        source_id=sess["id"],
+                        source_label=f"头脑风暴 · {sess['title'][:36]}",
+                        confidence=0.92 if is_sel else 0.78,
+                        pinned=is_sel,
+                        tags=["brainstorm", "locked-hypothesis" if is_sel else "candidate"],
+                        fingerprint=_fingerprint("method_decision" if is_sel else "verified_finding", str(d.get("title") or ""), str(d.get("hypothesis") or "")),
+                    )
+                )
+            critique = str(d.get("critique") or "").strip()
+            if critique and len(critique) >= 16:
+                _record(
+                    storage.upsert_knowledge_card(
+                        project_id=pid,
+                        card_type="failure_lesson",
+                        title=f"审稿风险预警：{str(d.get('title') or '')[:64]}",
+                        summary=critique[:500],
+                        evidence=f"来自头脑风暴对抗审稿（{sess['title']}）",
+                        avoid_rule=f"设计实验与撰写论文时须正面回应或规避：{critique[:180]}",
+                        source_type="brainstorm",
+                        source_id=sess["id"],
+                        source_label=f"头脑风暴审稿 · {sess['title'][:32]}",
+                        confidence=0.76,
+                        tags=["brainstorm", "reviewer-risk"],
+                        fingerprint=_fingerprint("failure_lesson", str(d.get("title") or ""), critique[:120]),
+                    )
+                )
+        for lit in (sess.get("literature") or [])[:5]:
+            ltitle = str(lit.get("title") or "").strip()
+            if not ltitle:
+                continue
+            doi = str(lit.get("doi") or lit.get("url") or "").strip()
+            _record(
+                storage.upsert_knowledge_card(
+                    project_id=pid,
+                    card_type="literature_evidence",
+                    title=ltitle[:140],
+                    summary=str(lit.get("abstract") or f"关联头脑风暴「{sess['title']}」的锚定文献。")[:360],
+                    evidence=f"{', '.join((lit.get('authors') or [])[:3])} ({lit.get('year') or ''}) · {lit.get('venue') or ''}",
+                    doi_or_ref=doi,
+                    source_type="brainstorm",
+                    source_id=sess["id"],
+                    source_label=f"头脑风暴文献 · {sess['title'][:30]}",
+                    confidence=0.84 if doi else 0.72,
+                    tags=["brainstorm", "literature"],
+                    fingerprint=_fingerprint("literature_evidence", ltitle, doi),
+                )
+            )
+
+    # 2. Harvest Conversations (messages & tool/CLI runs)
+    for conv in storage.list_conversations(project_id=pid)[:40]:
+        msgs = storage.list_messages(conv["id"])
+        for m in msgs:
+            if m.get("role") == "assistant" and m.get("parts"):
+                res = metabolize_conversation_turn(
+                    project_id=pid,
+                    conversation_id=conv["id"],
+                    conversation_title=conv.get("title") or "科研任务",
+                    parts=m["parts"],
+                    assistant_text=str(m.get("content") or ""),
+                )
+                created += res["created"]
+                updated += res["updated"]
+
+    # 3. Harvest Paper Studio 2.0 (Figures + CSV ground-truth + Verified BibTeX + Review Major Issues)
+    for p_summary in storage.list_paper_projects(project_id=pid):
+        paper = storage.get_paper_project(p_summary["id"])
+        if not paper:
+            continue
+        for fig in paper.get("figures") or []:
+            findings = [str(x).strip() for x in (fig.get("key_findings") or []) if str(x).strip()]
+            ds = fig.get("data_summary") or {}
+            va = fig.get("vision_analysis") or {}
+            if not findings and va.get("quantitative_findings"):
+                findings = [str(x) for x in va["quantitative_findings"]]
+            if not findings and ds.get("columns"):
+                findings = [
+                    f"{c['name']}: mean={c['mean']}±{c['std']} (range {c['min']}–{c['max']}, n={c['n']})"
+                    for c in ds["columns"][:4]
+                    if c.get("numeric")
+                ]
+            if findings or fig.get("caption"):
+                summary_txt = " ".join(findings) if findings else str(fig.get("caption") or "")
+                gt_nums = [float(x) for x in (ds.get("ground_truth_numbers") or [])[:40]] or _extract_metrics_from_text(summary_txt)
+                _record(
+                    storage.upsert_knowledge_card(
+                        project_id=pid,
+                        card_type="verified_finding",
+                        title=f"Fig. {fig['order_index']} ({fig['label']}) · {fig.get('title') or paper['title'][:36]}",
+                        summary=summary_txt[:800],
+                        evidence=f"论文《{paper['title']}》图件 {fig['file_path']}" + (f" + 原始表 {fig['data_file_path']}" if fig.get("data_file_path") else ""),
+                        doi_or_ref=fig["label"],
+                        source_type="paper_figure",
+                        source_id=paper["id"],
+                        source_label=f"论文图件 · {paper['title'][:30]}",
+                        confidence=0.95 if fig.get("data_file_path") else 0.85,
+                        tags=["paper-figure", fig["label"]] + (["csv-grounded"] if fig.get("data_file_path") else []),
+                        metrics=gt_nums,
+                        fingerprint=_fingerprint("verified_finding", f"{paper['id']}|{fig['label']}", summary_txt[:100]),
+                    )
+                )
+        # Verified BibTeX entries -> Literature Evidence Cards
+        for entry in (paper.get("bib_report") or {}).get("entries") or []:
+            if entry.get("status") == "verified" and entry.get("title"):
+                _record(
+                    storage.upsert_knowledge_card(
+                        project_id=pid,
+                        card_type="literature_evidence",
+                        title=str(entry["title"])[:140],
+                        summary=f"已通过 {entry.get('source', 'CrossRef/OpenAlex')} 双源校验的论文参考文献（\\cite{{{entry['key']}}}）。",
+                        evidence=f"Year: {entry.get('year', '')} | DOI: {entry.get('doi', '')}",
+                        doi_or_ref=str(entry.get("doi") or entry["key"]),
+                        source_type="paper_bib",
+                        source_id=paper["id"],
+                        source_label=f"已校验引文 · {entry['key']}",
+                        confidence=0.96,
+                        tags=["verified-bibtex", entry["key"]],
+                        fingerprint=_fingerprint("literature_evidence", str(entry["title"]), str(entry.get("doi") or "")),
+                    )
+                )
+        # Review Major Issues -> Failure / Improvement Lesson Cards
+        for iss in ((paper.get("review_report") or {}).get("peer_review") or {}).get("major_issues") or []:
+            iss_s = str(iss).strip()
+            if len(iss_s) >= 12:
+                _record(
+                    storage.upsert_knowledge_card(
+                        project_id=pid,
+                        card_type="failure_lesson",
+                        title=f"独立审稿拦截：{iss_s[:64]}",
+                        summary=iss_s[:500],
+                        evidence=f"来自论文《{paper['title']}》独立审稿核验报告",
+                        avoid_rule=f"投稿前必须闭环修复：{iss_s[:180]}",
+                        source_type="paper_review",
+                        source_id=paper["id"],
+                        source_label=f"独立审稿 · {paper['title'][:28]}",
+                        confidence=0.9,
+                        tags=["peer-review", "must-fix"],
+                        fingerprint=_fingerprint("failure_lesson", paper["id"], iss_s[:120]),
+                    )
+                )
+
+    storage.update_project_pipeline_record(pid, last_metabolized_at=time.time())
+    sync_project_knowledge_ledger(pid)
+    return {
+        "project_id": pid,
+        "created": created,
+        "updated": updated,
+        "total_active": len(storage.list_knowledge_cards(pid, status="active")),
+    }
+
+
+async def distill_project_knowledge(project_id: str, model_profile_id: str = "") -> dict[str, Any]:
+    """Run deterministic metabolism first, then optionally use an LLM (Privacy-Shield protected)
+    to synthesize higher-order cross-session insights and flag superseded/redundant cards."""
+    base = metabolize_project_artifacts(project_id)
+    pid = base["project_id"]
+    active_cards = storage.list_knowledge_cards(pid, status="active", limit=60)
+    if len(active_cards) < 2:
+        return {
+            **base,
+            "distilled_mode": "deterministic_only",
+            "new_syntheses": 0,
+            "superseded_ids": [],
+            "note": "已同步项目全部会话、头脑风暴与论文资产；当前活跃知识卡少于 2 条，暂无需跨会话深度融合。",
+        }
+
+    cfg = load_config()
+    pair = resolve_model_profile(cfg, model_profile_id) if model_profile_id and model_profile_id != "primary" else None
+    chat_cfg = pair[0] if pair else cfg.chat
+    if not chat_cfg.api_key.strip() and not is_local_url(chat_cfg.base_url):
+        return {
+            **base,
+            "distilled_mode": "deterministic_only",
+            "new_syntheses": 0,
+            "superseded_ids": [],
+            "note": "已完成全项目确定性知识代谢；配置对话模型或本地 Ollama 后可进一步执行 AI 跨会话去重与高阶洞察提炼。",
+        }
+
+    card_lines = [
+        f"- [{c['id']}] ({c['card_type']}, conf={c['confidence']:.2f}) {c['title']} :: {c['summary'][:220]}"
+        + (f" | Avoid: {c['avoid_rule'][:120]}" if c.get("avoid_rule") else "")
+        for c in active_cards[:35]
+    ]
+    prompt = (
+        "你是 ProbeLab 项目级知识代谢引擎（Knowledge Metabolism Synthesizer）。\n"
+        "请审视下方同一科研项目跨会话沉淀的活跃知识卡，完成两件事：\n"
+        "1. 提炼 1–3 条高阶跨会话洞察或关键负向避坑约束（切勿重复已有卡片内容，严禁编造未出现的数值或 DOI）。\n"
+        "2. 指出明显重复或已被新结论推翻、建议标记为 superseded 的旧卡片 ID。\n\n"
+        "严格返回 JSON：\n"
+        "{\n"
+        '  "syntheses": [\n'
+        '    {"card_type": "verified_finding|failure_lesson|method_decision", "title": "...", "summary": "...", "avoid_rule": "...", "confidence": 0.85, "tags": ["synthesis"]}\n'
+        "  ],\n"
+        '  "superseded_ids": ["kc_xxx"],\n'
+        '  "brief": "1-2 句代谢总结"\n'
+        "}\n\n"
+        f"【项目当前活跃知识卡】\n{chr(10).join(card_lines)}"
+    )
+    try:
+        resp = await complete_chat(
+            cfg=chat_cfg,
+            messages=[
+                {"role": "system", "content": "You are a scientific research memory curator. Output strictly valid JSON."},
+                {"role": "user", "content": prompt},
+            ],
+            tools=None,
+            stream=False,
+            max_tokens=1600,
+        )
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", resp.text.strip(), flags=re.I)
+        m = re.search(r"\{[\s\S]*\}", raw)
+        parsed = json.loads(m.group(0) if m else raw)
+    except PrivacyBlockedError:
+        raise
+    except Exception as exc:
+        return {
+            **base,
+            "distilled_mode": "deterministic_fallback",
+            "new_syntheses": 0,
+            "superseded_ids": [],
+            "note": f"已完成本地全量知识代谢；外部 AI 深度提炼暂不可用（{exc}）。",
+        }
+
+    new_syn = 0
+    for item in (parsed.get("syntheses") or [])[:3]:
+        if not isinstance(item, dict) or not str(item.get("title") or "").strip():
+            continue
+        _, is_new = storage.upsert_knowledge_card(
+            project_id=pid,
+            card_type=str(item.get("card_type") or "verified_finding"),
+            title=str(item["title"]),
+            summary=str(item.get("summary") or ""),
+            avoid_rule=str(item.get("avoid_rule") or ""),
+            source_type="ai_metabolism",
+            source_id=pid,
+            source_label="AI 知识代谢提炼",
+            confidence=float(item.get("confidence") or 0.84),
+            tags=[str(t) for t in (item.get("tags") or ["ai-synthesis"])][:6],
+            fingerprint=_fingerprint(str(item.get("card_type") or "verified_finding"), str(item["title"]), str(item.get("summary") or "")[:100]),
+        )
+        if is_new:
+            new_syn += 1
+
+    valid_ids = {c["id"] for c in active_cards if not c.get("pinned")}
+    superseded_done: list[str] = []
+    for sid in parsed.get("superseded_ids") or []:
+        if isinstance(sid, str) and sid in valid_ids:
+            storage.update_knowledge_card(sid, status="superseded")
+            superseded_done.append(sid)
+
+    sync_project_knowledge_ledger(pid)
+    return {
+        **base,
+        "distilled_mode": "llm_hybrid",
+        "model": chat_cfg.model,
+        "new_syntheses": new_syn,
+        "superseded_ids": superseded_done,
+        "note": str(parsed.get("brief") or f"AI 深度提炼新增 {new_syn} 条高阶洞察，归档 {len(superseded_done)} 条冗余旧卡片。"),
+    }
+
+
+def build_knowledge_context(project_id: str, *, target: str = "chat", max_chars: int = 2400) -> str:
+    """Build a compact, high-signal Knowledge Metabolism injection block for Chat, Brainstorm, CLI, or Paper Studio."""
+    pid = project_id if project_id and project_id != "all" else "default"
+    rec = storage.get_project_pipeline_record(pid)
+    if not rec.get("auto_inject_knowledge", True):
+        return ""
+    cards = storage.list_knowledge_cards(pid, status="active", limit=30)
+    if not cards:
+        return ""
+
+    by_type: dict[str, list[dict[str, Any]]] = {
+        "verified_finding": [],
+        "failure_lesson": [],
+        "literature_evidence": [],
+        "method_decision": [],
+    }
+    for c in cards:
+        by_type.setdefault(c["card_type"], []).append(c)
+
+    header = {
+        "brainstorm": "## 项目持续知识代谢（请继承已验证结论，并严格避开已证伪的失败路径）",
+        "paper": "## 项目持续知识代谢（优先引用以下项目已验证结论与已核实文献，切勿违背失败实验教训）",
+    }.get(target, "## 项目持续知识代谢（跨会话自动沉淀的项目记忆，请直接继承并避免重复踩坑）")
+
+    lines = [header]
+    sections = [
+        ("method_decision", "### 锁定研究方向与方法共识", 4),
+        ("verified_finding", "### 已验证定量结论", 6),
+        ("failure_lesson", "### 失败实验教训与负向避坑约束（重要）", 5),
+        ("literature_evidence", "### 项目文献证据卡", 5),
+    ]
+    used = len(header)
+    for key, title, cap in sections:
+        group = by_type.get(key) or []
+        if not group:
+            continue
+        block_lines = [title]
+        for c in group[:cap]:
+            pin = "★ " if c.get("pinned") else ""
+            ref = f" [{c['doi_or_ref']}]" if c.get("doi_or_ref") else ""
+            extra = f" → 避坑：{c['avoid_rule'][:120]}" if (key == "failure_lesson" and c.get("avoid_rule")) else ""
+            ln = f"- {pin}**{c['title']}**{ref}：{c['summary'][:180]}{extra}"
+            if used + len(ln) + 40 > max_chars:
+                break
+            block_lines.append(ln)
+            used += len(ln) + 2
+        if len(block_lines) > 1:
+            lines.extend(block_lines)
+
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
+def render_knowledge_ledger_md(project_id: str) -> str:
+    """Render a clean human- and CLI-readable Markdown ledger of project knowledge metabolism."""
+    pid = project_id if project_id and project_id != "all" else "default"
+    proj = storage.get_project(pid)
+    rec = storage.get_project_pipeline_record(pid)
+    cards = storage.list_knowledge_cards(pid, status="active", limit=200)
+    archived = storage.list_knowledge_cards(pid, status="superseded", limit=60)
+    lines = [
+        f"# ProbeLab Project Knowledge Metabolism Ledger — {proj['name'] if proj else pid}",
+        "",
+        f"- Project ID: `{pid}`",
+        f"- Goal: {rec.get('goal') or '（未设定项目目标）'}",
+        f"- Active Cards: {len(cards)} | Superseded/Archived: {len(archived)}",
+        "",
+    ]
+    labels = [
+        ("method_decision", "## 1. 锁定方向与方法共识 (Method Decisions)"),
+        ("verified_finding", "## 2. 已验证结论 (Verified Findings)"),
+        ("failure_lesson", "## 3. 失败实验教训与负向约束 (Failure Lessons & Negative Constraints)"),
+        ("literature_evidence", "## 4. 文献证据卡 (Literature Evidence Cards)"),
+    ]
+    for ctype, heading in labels:
+        sub = [c for c in cards if c["card_type"] == ctype]
+        lines.append(heading)
+        if not sub:
+            lines.append("- （暂无记录）")
+        else:
+            for c in sub:
+                pin = "[PINNED] " if c.get("pinned") else ""
+                ref = f" (`{c['doi_or_ref']}`)" if c.get("doi_or_ref") else ""
+                lines.append(f"- {pin}**{c['title']}**{ref} · 置信度 {int(round(c['confidence'] * 100))}% · 来源：{c.get('source_label') or c.get('source_type')}")
+                if c.get("summary"):
+                    lines.append(f"  - 摘要：{c['summary']}")
+                if c.get("avoid_rule"):
+                    lines.append(f"  - 避坑约束：{c['avoid_rule']}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def sync_project_knowledge_ledger(project_id: str) -> Path | None:
+    """Write knowledge_metabolism.md directly into the project's workspace directory."""
+    proj = storage.get_project(project_id)
+    if not proj or not proj.get("cwd"):
+        return None
+    try:
+        out = Path(proj["cwd"]) / "knowledge_metabolism.md"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(render_knowledge_ledger_md(project_id), encoding="utf-8")
+        return out
+    except Exception:
+        return None
+
+
+def compute_project_pipeline(project_id: str) -> dict[str, Any]:
+    """Assemble live 6-stage Scientify x Novix Project Pipeline + Submission Checklist + Knowledge Summary."""
+    from . import brainstorm as bs_mod
+    from . import paper_studio
+
+    pid = project_id if project_id and project_id != "all" else "default"
+    proj = storage.get_project(pid) or storage.list_projects()[0]
+    pid = proj["id"]
+    rec = storage.get_project_pipeline_record(pid)
+
+    brainstorms = bs_mod.list_sessions(project_id=pid)
+    convs = storage.list_conversations(project_id=pid)
+    papers_raw = storage.list_paper_projects(project_id=pid)
+    papers = [storage.get_paper_project(p["id"]) or p for p in papers_raw]
+    active_cards = storage.list_knowledge_cards(pid, status="active", limit=300)
+    archived_cards = storage.list_knowledge_cards(pid, status="superseded", limit=100) + storage.list_knowledge_cards(
+        pid, status="deprecated", limit=100
+    )
+
+    # Aggregate real metrics across ProbeLab modules
+    locked_hypotheses = [s for s in brainstorms if s.get("selected_direction_id")]
+    lit_cards = [c for c in active_cards if c["card_type"] == "literature_evidence"]
+    finding_cards = [c for c in active_cards if c["card_type"] == "verified_finding"]
+    failure_cards = [c for c in active_cards if c["card_type"] == "failure_lesson"]
+    method_cards = [c for c in active_cards if c["card_type"] == "method_decision"]
+
+    brainstorm_lit_count = sum(len(s.get("literature") or []) for s in brainstorms)
+    exp_convs = [c for c in convs if c.get("workspace_mode") in {"focused", "auto_discovery", "chat"}]
+
+    all_figures: list[dict[str, Any]] = []
+    csv_bound_figs = 0
+    fdv_analyzed_figs = 0
+    best_readiness = 0
+    has_clean_numbers = False
+    has_clean_bib = False
+    has_all_figs_referenced = False
+    has_complete_sections = False
+    total_bib_verified = 0
+    total_bib_issues = 0
+
+    for p in papers:
+        figs = p.get("figures") or []
+        all_figures.extend(figs)
+        csv_bound_figs += sum(1 for f in figs if f.get("data_file_path"))
+        fdv_analyzed_figs += sum(1 for f in figs if (f.get("vision_analysis") or {}).get("chart_type"))
+        det = (p.get("review_report") or {}).get("deterministic") or {}
+        if det:
+            sc = int(det.get("readiness_score") or 0)
+            best_readiness = max(best_readiness, sc)
+            if not det.get("ungrounded_numbers") and not det.get("stat_sanity_issues"):
+                has_clean_numbers = True
+            if figs and not det.get("dangling_fig_refs") and not det.get("unreferenced_figs"):
+                has_all_figs_referenced = True
+            if not det.get("missing_sections"):
+                has_complete_sections = True
+        bcounts = (p.get("bib_report") or {}).get("counts") or {}
+        if bcounts:
+            total_bib_verified += int(bcounts.get("verified") or 0)
+            issues_n = int(bcounts.get("fabricated") or 0) + int(bcounts.get("retracted") or 0) + int(bcounts.get("mismatch") or 0)
+            total_bib_issues += issues_n
+            if int(bcounts.get("verified") or 0) > 0 and issues_n == 0 and not (p.get("bib_report") or {}).get("missing_in_bib"):
+                has_clean_bib = True
+
+    auto_flags = {
+        "has_manuscript": len(papers) > 0,
+        "figures_verified": has_all_figs_referenced,
+        "numbers_grounded": has_clean_numbers,
+        "bibtex_clean": has_clean_bib,
+        "sections_complete": has_complete_sections,
+        "repro_ready": (len(exp_convs) > 0 or csv_bound_figs > 0) and len(active_cards) > 0,
+    }
+
+    # Build interactive Submission Checklist (merge saved manual ticks + live auto-checks)
+    saved_checks = {str(x.get("id")): x for x in (rec.get("checklist") or []) if isinstance(x, dict) and x.get("id")}
+    checklist: list[dict[str, Any]] = []
+    for item in DEFAULT_SUBMISSION_CHECKLIST:
+        sid = item["id"]
+        prev = saved_checks.get(sid) or {}
+        auto_ok = bool(auto_flags.get(item["auto_key"], False)) if item["auto_key"] else False
+        checked = bool(prev["checked"]) if "checked" in prev else auto_ok
+        checklist.append(
+            {
+                "id": sid,
+                "title": item["title"],
+                "detail": item["detail"],
+                "auto_verified": auto_ok,
+                "checked": checked,
+                "note": str(prev.get("note") or ""),
+            }
+        )
+    checklist_done = sum(1 for c in checklist if c["checked"])
+
+    # Auto-derive status & summary for each of the 6 lifecycle stages
+    overrides = rec.get("stage_overrides") or {}
+
+    def _stage_payload(
+        sid: str,
+        auto_status: str,
+        metric_label: str,
+        summary: str,
+        artifacts: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        meta = next(s for s in PIPELINE_STAGES if s["id"] == sid)
+        ov = overrides.get(sid) if isinstance(overrides.get(sid), dict) else {}
+        manual_status = str(ov.get("status") or "")
+        effective_status = manual_status if manual_status in {"not_started", "in_progress", "completed", "blocked"} else auto_status
+        return {
+            **meta,
+            "auto_status": auto_status,
+            "manual_status": manual_status,
+            "status": effective_status,
+            "note": str(ov.get("note") or ""),
+            "metric_label": metric_label,
+            "summary": summary,
+            "artifacts": artifacts[:6],
+        }
+
+    stages = [
+        _stage_payload(
+            "ideation",
+            "completed" if locked_hypotheses else ("in_progress" if brainstorms else "not_started"),
+            f"{len(brainstorms)} 场头脑风暴 · {len(locked_hypotheses)} 个锁定假说",
+            f"已锁定 {len(locked_hypotheses)} 条核心方向，沉淀 {len(method_cards)} 条方法共识。" if brainstorms else "尚未启动头脑风暴，可点击右侧按钮发起多视角科研发散。",
+            [{"id": s["id"], "title": s["title"], "meta": f"阶段: {s['stage']} · {len(s.get('directions') or [])} 方向", "kind": "brainstorm"} for s in brainstorms[:5]],
+        ),
+        _stage_payload(
+            "literature",
+            "completed" if (len(lit_cards) >= 3 or total_bib_verified >= 2) else ("in_progress" if (lit_cards or brainstorm_lit_count > 0 or total_bib_verified > 0) else "not_started"),
+            f"{len(lit_cards)} 张文献证据卡 · {total_bib_verified} 条校验 BibTeX",
+            f"头脑风暴锚定 {brainstorm_lit_count} 篇文献，已入库 {len(lit_cards)} 张证据卡。" if (lit_cards or brainstorm_lit_count) else "建议通过 /search、头脑风暴或论文工坊检索并核验领域核心文献。",
+            [{"id": c["id"], "title": c["title"], "meta": c.get("doi_or_ref") or c.get("source_label") or "", "kind": "knowledge"} for c in lit_cards[:5]],
+        ),
+        _stage_payload(
+            "experiments",
+            "completed" if len(finding_cards) >= 2 else ("in_progress" if (exp_convs or finding_cards or failure_cards) else "not_started"),
+            f"{len(exp_convs)} 次研究会话 · {len(finding_cards)} 结论 / {len(failure_cards)} 教训",
+            f"已跨会话沉淀 {len(finding_cards)} 条定量结论与 {len(failure_cards)} 条失败避坑教训。" if (exp_convs or finding_cards or failure_cards) else "尚未开展计算或实验验证，可在对话或自主探索中调用终端/CLI 执行实验。",
+            [{"id": c["id"], "title": c["title"], "meta": f"{c['workflow_mode']} · {c['status']}", "kind": "conversation"} for c in exp_convs[:5]],
+        ),
+        _stage_payload(
+            "figures",
+            "completed" if (all_figures and (csv_bound_figs > 0 or fdv_analyzed_figs > 0)) else ("in_progress" if all_figures else "not_started"),
+            f"{len(all_figures)} 张图件 · {csv_bound_figs} 份 CSV · {fdv_analyzed_figs} 次读图",
+            f"已入库 {len(all_figures)} 张发表级数据图，其中 {csv_bound_figs} 张绑定原始 CSV 真相表。" if all_figures else "前往「论文工坊 2.0 → 科研图件库」批量上传实验结果图与 CSV 表格。",
+            [{"id": f["id"], "title": f"Fig. {f['order_index']} · {f['title']}", "meta": f"{f['label']} · {f['file_kind'].upper()}", "kind": "figure", "paper_id": f["paper_id"]} for f in all_figures[:6]],
+        ),
+        _stage_payload(
+            "manuscript",
+            "completed" if (papers and best_readiness >= 85) else ("in_progress" if papers else "not_started"),
+            f"{len(papers)} 篇论文 · 最高就绪度 {best_readiness}/100" if papers else "0 篇论文项目",
+            f"已关联 {len(papers)} 篇 LaTeX 手稿，独立审稿就绪度最高 {best_readiness}/100。" if papers else "在论文工坊 2.0 创建目标顶会手稿并一键图文联合起草 Results & Discussion。",
+            [{"id": p["id"], "title": p["title"], "meta": f"{p['venue_id']} · {len(p.get('figures') or [])} 图", "kind": "paper"} for p in papers[:5]],
+        ),
+        _stage_payload(
+            "submission",
+            "completed" if checklist_done == len(checklist) else ("in_progress" if checklist_done >= 3 else "not_started"),
+            f"投稿清单 {checklist_done}/{len(checklist)} 项已就绪",
+            f"已完成 {checklist_done}/{len(checklist)} 项投稿合规自检（自动校验 {sum(1 for c in checklist if c['auto_verified'])} 项）。",
+            [{"id": c["id"], "title": c["title"], "meta": "已通过" if c["checked"] else "待核查", "kind": "check"} for c in checklist if not c["checked"]][:4],
+        ),
+    ]
+
+    completed_stages = sum(1 for s in stages if s["status"] == "completed")
+    in_progress_stages = sum(1 for s in stages if s["status"] == "in_progress")
+    overall_pct = int(round((completed_stages * 100 + in_progress_stages * 45) / max(1, len(stages))))
+
+    target_venue = paper_studio.get_venue(rec.get("target_venue_id") or "") if rec.get("target_venue_id") else None
+    if not target_venue and papers:
+        target_venue = paper_studio.get_venue(papers[0].get("venue_id") or "")
+
+    return {
+        "project": proj,
+        "goal": rec.get("goal") or "",
+        "target_venue_id": rec.get("target_venue_id") or (target_venue["id"] if target_venue else ""),
+        "target_venue": target_venue,
+        "auto_inject_knowledge": bool(rec.get("auto_inject_knowledge", True)),
+        "last_metabolized_at": rec.get("last_metabolized_at") or 0,
+        "overall_progress": min(100, overall_pct),
+        "stages": stages,
+        "checklist": checklist,
+        "knowledge_summary": {
+            "active_total": len(active_cards),
+            "archived_total": len(archived_cards),
+            "verified_finding": len(finding_cards),
+            "literature_evidence": len(lit_cards),
+            "failure_lesson": len(failure_cards),
+            "method_decision": len(method_cards),
+            "pinned": sum(1 for c in active_cards if c.get("pinned")),
+        },
+        "knowledge_cards": active_cards[:80],
+    }

@@ -158,6 +158,22 @@ def _collect_ground_truth_numbers(paper: dict[str, Any], figures: list[dict[str,
                         tokens.update(_normalize_numeric_tokens(fv))
                     except (TypeError, ValueError):
                         pass
+    # Also trust verified quantitative metrics from active Project Knowledge Metabolism cards
+    try:
+        from .. import storage as _st
+
+        pid = str(paper.get("project_id") or "default")
+        for kc in _st.list_knowledge_cards(pid, card_type="verified_finding", status="active", limit=60):
+            _harvest_text(str(kc.get("summary") or ""))
+            for mv in kc.get("metrics") or []:
+                try:
+                    fv = float(mv)
+                    floats.add(fv)
+                    tokens.update(_normalize_numeric_tokens(fv))
+                except (TypeError, ValueError):
+                    pass
+    except Exception:
+        pass
     return tokens, floats
 
 

@@ -996,6 +996,14 @@ async def draft_paper_section(
             "务必原样嵌入所有图件的 \\begin{figure}/\\begin{figure*} 与 \\label{fig:...}，并在 Results and Discussion 中用 Figure~\\ref{fig:...} 展开严谨定量分析。直接输出完整 LaTeX 源码。"
         )
 
+    from . import project_hub
+
+    kb_paper_ctx = ""
+    try:
+        kb_paper_ctx = project_hub.build_knowledge_context(paper.get("project_id") or "default", target="paper", max_chars=1800)
+    except Exception:
+        kb_paper_ctx = ""
+
     prompt = (
         f"目标会场：{v['short_name']} — {v['name']}（{layout_desc}）\n"
         f"论文题目：{paper['title']}\n"
@@ -1003,7 +1011,8 @@ async def draft_paper_section(
         f"研究背景与核心要点：{paper.get('abstract_notes') or '（未补充）'}\n"
         f"附加写作指令：{instructions.strip() or '保持严谨学术英文表达，逻辑清晰、定量精准。'}\n"
         f"引文约束：{cite_rule}\n\n"
-        f"【科研图件与原始数据资产库】\n{chr(10).join(fig_dossier_lines) or '（尚未上传图件）'}\n\n"
+        + (f"{kb_paper_ctx}\n\n" if kb_paper_ctx else "")
+        + f"【科研图件与原始数据资产库】\n{chr(10).join(fig_dossier_lines) or '（尚未上传图件）'}\n\n"
         + (f"【现有手稿片段参考】\n{str(paper.get('manuscript_tex') or '')[:6000]}\n\n" if mode == "adapt" else "")
         + task_instruction
     )
