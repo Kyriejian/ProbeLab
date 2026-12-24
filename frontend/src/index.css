@@ -1,0 +1,261 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+:root {
+  --dl-base-font: 15.5px;
+  --dl-bg: #ffffff;
+  --dl-sidebar: #fcfcfc;
+  --dl-card: #ffffff;
+  --dl-subtle: #f4f4f5;
+  --dl-hover: rgba(0, 0, 0, 0.04);
+  --dl-border: rgba(0, 0, 0, 0.075);
+  --dl-border-strong: rgba(0, 0, 0, 0.14);
+  --dl-text: #18181b;
+  --dl-text-secondary: #52525b;
+  --dl-text-muted: #9ca3af;
+  --dl-accent: #18181b;
+  --dl-accent-fg: #ffffff;
+  --dl-accent-soft: rgba(24, 24, 27, 0.08);
+  --dl-accent-border: rgba(24, 24, 27, 0.2);
+  --dl-composer-shadow: 0 6px 28px -6px rgba(0, 0, 0, 0.06), 0 2px 8px -2px rgba(0, 0, 0, 0.03);
+  --dl-popover-shadow: 0 16px 42px -8px rgba(15, 23, 42, 0.12), 0 4px 14px -4px rgba(15, 23, 42, 0.06);
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+}
+
+body {
+  background-color: var(--dl-bg);
+  color: var(--dl-text);
+  margin: 0;
+}
+
+/* Prevent Chromium CSS-variable transition repaint glitches during theme switches */
+html.dl-switching *,
+html.dl-switching *::before,
+html.dl-switching *::after {
+  transition: none !important;
+}
+
+::selection {
+  background: var(--dl-accent-soft);
+  color: var(--dl-text);
+}
+
+/* Harmonize semantic colors in light mode so child scientific panels remain high-contrast */
+html.light {
+  color-scheme: light;
+  --color-teal-200: #0f766e;
+  --color-teal-300: #0d9488;
+  --color-teal-400: #0d9488;
+  --color-teal-950: #e6fffa;
+  --color-indigo-300: #4338ca;
+  --color-indigo-950: #eef2ff;
+  --color-amber-200: #92400e;
+  --color-amber-300: #b45309;
+  --color-amber-950: #fef3c7;
+  --color-emerald-200: #065f46;
+  --color-emerald-300: #047857;
+  --color-emerald-400: #059669;
+  --color-emerald-950: #ecfdf5;
+  --color-violet-300: #6d28d9;
+  --color-rose-300: #be123c;
+  --color-rose-950: #fff1f2;
+}
+
+html.light .bg-amber-300 {
+  background: #fbbf24;
+  color: #18181b;
+}
+
+/* Smooth view & popover transitions */
+@keyframes dlFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes dlPopIn {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes dlSplashOrbit {
+  0% {
+    transform: rotate(0deg) scale(0.985);
+  }
+  50% {
+    transform: rotate(180deg) scale(1.025);
+  }
+  100% {
+    transform: rotate(360deg) scale(0.985);
+  }
+}
+
+@keyframes dlSplashPulse {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.88);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+.dl-fade-up {
+  animation: dlFadeUp 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.dl-pop-in {
+  animation: dlPopIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Reusable semantic surfaces */
+.dl-composer {
+  background-color: var(--dl-card);
+  border: 1px solid var(--dl-border);
+  box-shadow: var(--dl-composer-shadow);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.dl-composer:focus-within {
+  border-color: var(--dl-border-strong);
+}
+
+.dl-popover {
+  background-color: var(--dl-card);
+  color: var(--dl-text);
+  border: 1px solid var(--dl-border-strong);
+  box-shadow: var(--dl-popover-shadow);
+}
+
+.dl-card {
+  background-color: var(--dl-card);
+  color: var(--dl-text);
+  border: 1px solid var(--dl-border);
+}
+
+.dl-subtle {
+  background-color: var(--dl-subtle);
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.24);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.42);
+}
+
+/* Markdown academic typography — comfortable, breathable, publication-grade */
+.research-prose {
+  font-size: 0.96rem;
+  line-height: 1.74;
+  color: var(--dl-text);
+}
+.research-prose h1 {
+  font-size: 1.48rem;
+  font-weight: 700;
+  margin-top: 1.25rem;
+  margin-bottom: 0.65rem;
+  letter-spacing: -0.02em;
+}
+.research-prose h2 {
+  font-size: 1.22rem;
+  font-weight: 600;
+  margin-top: 1.15rem;
+  margin-bottom: 0.55rem;
+  letter-spacing: -0.01em;
+}
+.research-prose h3 {
+  font-size: 1.06rem;
+  font-weight: 600;
+  margin-top: 0.95rem;
+  margin-bottom: 0.45rem;
+}
+.research-prose p {
+  margin-bottom: 0.75rem;
+  line-height: 1.74;
+}
+.research-prose ul {
+  list-style: disc;
+  padding-left: 1.45rem;
+  margin-bottom: 0.75rem;
+}
+.research-prose ol {
+  list-style: decimal;
+  padding-left: 1.45rem;
+  margin-bottom: 0.75rem;
+}
+.research-prose li {
+  margin-bottom: 0.3rem;
+  line-height: 1.68;
+}
+.research-prose pre {
+  background: var(--dl-subtle);
+  color: var(--dl-text);
+  border: 1px solid var(--dl-border);
+  border-radius: 0.75rem;
+  padding: 0.95rem 1.1rem;
+  overflow-x: auto;
+  margin: 0.85rem 0;
+  font-size: 0.87rem;
+  line-height: 1.6;
+}
+.research-prose code {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+}
+.research-prose :not(pre) > code {
+  background: var(--dl-accent-soft);
+  color: var(--dl-text);
+  padding: 0.14rem 0.4rem;
+  border-radius: 0.38rem;
+}
+.research-prose table {
+  display: block;
+  overflow-x: auto;
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.95rem 0;
+  font-size: 0.9rem;
+}
+.research-prose th,
+.research-prose td {
+  white-space: nowrap;
+  border: 1px solid var(--dl-border-strong);
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+.research-prose th {
+  background: var(--dl-subtle);
+  font-weight: 600;
+}
+.research-prose blockquote {
+  border-left: 3px solid var(--dl-accent);
+  padding-left: 0.95rem;
+  margin: 0.85rem 0;
+  color: var(--dl-text-secondary);
+}
+.research-prose a {
+  color: var(--dl-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

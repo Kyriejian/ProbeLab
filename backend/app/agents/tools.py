@@ -1,0 +1,715 @@
+"""Workspace-sandboxed coding, execution, live literature search, PPTX, and vectorization tools."""
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import uuid
+from defusedxml import ElementTree as ET
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote_plus, urlparse
+
+import httpx
+from pypdf import PdfReader
+
+from . import literature, table_analysis
+from ..files.workspace_fs import (
+    detect_preview_kind,
+    list_workspace_tree,
+    resolve_safe_path,
+)
+
+MAX_TOOL_OUTPUT_CHARS = 16000
+
+
+def _truncate(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n\n... [truncated {len(text) - limit} chars]"
+
+
+def _is_public_url(url: str) -> bool:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None)
+        for info in infos:
+            addr = ipaddress.ip_address(info[4][0])
+            if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved or addr.is_multicast:
+                return False
+    except Exception:
+        return False
+    return True
+
+
+def tool_definitions() -> list[dict[str, Any]]:
+    """OpenAI function-calling schema for all built-in scientific research tools."""
+    return [
+        {"type": "function", "function": {
+            "name": "search_literature",
+            "description": "Search across scholarly indexes, merge records, save JSON, Markdown and BibTeX. Use concise keywords or a DOI, never private text.",
+            "parameters": {"type": "object", "properties": {
+                "query": {"type": "string"}, "from_year": {"type": "integer"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+                "sources": {"type": "array", "items": {"type": "string", "enum": list(literature.SOURCES)}},
+            }, "required": ["query"]},
+        }},
+        {"type": "function", "function": {
+            "name": "profile_table", "description": "Compute CSV/TSV descriptive statistics, missingness plot and report locally.",
+            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+        }},
+        {
+            "type": "function",
+            "function": {
+                "name": "list_files",
+                "description": "List files and directories inside the current research task workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Relative subdirectory path, or empty for workspace root."}
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read a text, code, CSV, JSON, Markdown, LaTeX, or PDF file inside the workspace (or an allowed skill reference file).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Relative path inside workspace."},
+                        "start_line": {"type": "integer", "description": "1-based start line (optional)."},
+                        "end_line": {"type": "integer", "description": "1-based end line inclusive (optional)."},
+                        "start_page": {"type":"integer","description":"First physical PDF page, counting from 1. Read in batches of up to 30 pages."},
+                        "end_page": {"type":"integer","description":"Last physical PDF page, inclusive."},
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "write_file",
+                "description": "Create or overwrite a file in the current workspace (e.g., Python scripts, reports, LaTeX manuscripts, CSV data, SVG figures).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Relative output path inside workspace."},
+                        "content": {"type": "string", "description": "Full UTF-8 text content."},
+                    },
+                    "required": ["path", "content"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "edit_file",
+                "description": "Replace an exact text snippet inside an existing workspace file.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "target": {"type": "string"},
+                        "replacement": {"type": "string"},
+                    },
+                    "required": ["path", "target", "replacement"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "grep_files",
+                "description": "Search text/regex pattern across files inside the current workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pattern": {"type": "string"},
+                        "glob": {"type": "string", "description": "Optional filename filter like *.py or *.md."},
+                    },
+                    "required": ["pattern"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_python",
+                "description": "Run a Python script or code snippet in the workspace directory to perform data analysis, statistics, simulations, ML experiments, or generate publication plots.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "code": {"type": "string", "description": "Python code to execute."},
+                        "script_path": {"type": "string", "description": "Optional workspace-relative .py file to execute instead of inline code."},
+                        "timeout_seconds": {"type": "integer", "description": "Timeout in seconds (default 90, max 300)."},
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_shell",
+                "description": "Run a local shell command inside the workspace directory (e.g., git, curl, python, pdflatex).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                        "timeout_seconds": {"type": "integer", "description": "Timeout in seconds (default 60, max 240)."},
+                    },
+                    "required": ["command"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_arxiv",
+                "description": "Search live scientific preprints and papers on arXiv by topic, title, or author.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Search query (English keywords recommended)."},
+                        "max_results": {"type": "integer", "description": "1 to 20 (default 8)."},
+                        "sort_by": {"type": "string", "enum": ["relevance", "submittedDate", "lastUpdatedDate"]},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_openalex",
+                "description": "Search OpenAlex scholarly literature database with citation counts, venues, years, and open-access PDFs.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "from_year": {"type": "integer", "description": "Optional start publication year filter."},
+                        "max_results": {"type": "integer", "description": "1 to 20 (default 10)."},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_pubmed",
+                "description": "Search biomedical and life sciences papers in PubMed (NCBI E-utilities).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "max_results": {"type": "integer", "description": "1 to 20 (default 8)."},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "resolve_doi",
+                "description": "Resolve a DOI via CrossRef to retrieve verified bibliographic metadata and BibTeX.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"doi": {"type": "string"}},
+                    "required": ["doi"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "fetch_web_page",
+                "description": "Fetch readable text content from a public academic or documentation URL.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"url": {"type": "string"}},
+                    "required": ["url"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "create_presentation",
+                "description": "Build a structured academic/scientific PPTX slide deck from a JSON specification (supports 9 layouts: cover, section, content, flow, comparison, metrics, table, bar, figure) and save it in the workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "output_path": {"type": "string", "description": "Workspace-relative path ending in .pptx, e.g. slides/research_talk.pptx"},
+                        "spec": {"type": "object", "description": "Deck spec with deckTitle, subtitle, theme ('light'|'dark'|'academic'), and slides array."},
+                    },
+                    "required": ["output_path", "spec"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "vectorize_image",
+                "description": "Convert a raster PNG/JPEG image in the workspace into an editable clean SVG vector file.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "input_path": {"type": "string", "description": "Workspace-relative PNG/JPG path."},
+                        "output_path": {"type": "string", "description": "Workspace-relative .svg output path."},
+                        "colors": {"type": "integer", "description": "Number of quantized vector colors (4-24, default 10)."},
+                    },
+                    "required": ["input_path", "output_path"],
+                },
+            },
+        },
+    ]
+
+
+class ToolExecutor:
+    def __init__(self, workspace_root: str | Path, extra_read_roots: list[Path] | None = None) -> None:
+        self.workspace_root = Path(workspace_root).expanduser().resolve()
+        self.workspace_root.mkdir(parents=True, exist_ok=True)
+        self.extra_read_roots = [p.resolve() for p in (extra_read_roots or []) if p.is_dir()]
+        self.created_artifacts: list[dict[str, Any]] = []
+        self.searches: list[dict] = []
+        self.document_only = False
+
+    def save_bundle(self, kind: str, files: dict[str, str]) -> str:
+        folder = f"{kind}/{uuid.uuid4().hex[:12]}"
+        resolve_safe_path(self.workspace_root, folder).mkdir(parents=True)
+        for name, content in files.items():
+            file = resolve_safe_path(self.workspace_root, f"{folder}/{name}")
+            with file.open("x", encoding="utf8", newline="") as stream:
+                stream.write(content)
+            self._record_artifact(file)
+        return folder
+
+    async def find_papers(self, args: dict) -> dict:
+        result = await literature.search(self, args)
+        if not result["counts"]:
+            raise ValueError("所有文献来源均未响应，未得到检索结论。" + str(result["errors"]))
+        if result["papers"]:
+            result["folder"] = self.save_bundle("literature", {
+                "records.json": json.dumps(result, ensure_ascii=False, indent=2),
+                "references.bib": literature.bibliography(result["papers"]),
+                "survey.md": literature.report(result),
+            })
+        self.searches.append(result)
+        return result
+
+    async def profile_table(self, path: str) -> str:
+        target = resolve_safe_path(self.workspace_root, path)
+        summary, files = await asyncio.to_thread(table_analysis.analyze, target)
+        folder = self.save_bundle("analysis", files)
+        return summary + f"\n\n统计报告、CSV 与缺失率图已保存到 `{folder}/`。"
+
+    def _record_artifact(self, path: Path) -> None:
+        try:
+            rel = path.resolve().relative_to(self.workspace_root).as_posix()
+        except ValueError:
+            return
+        entry = {"path": rel, "name": path.name, "preview_kind": detect_preview_kind(path)}
+        if not any(a["path"] == rel for a in self.created_artifacts):
+            self.created_artifacts.append(entry)
+
+    async def execute(self, name: str, arguments: dict[str, Any]) -> tuple[str, bool, list[dict[str, Any]]]:
+        """Execute one tool call. Returns (output_text, is_error, newly_created_artifacts)."""
+        before = len(self.created_artifacts)
+        try:
+            if name == "search_literature":
+                result = await self.find_papers(arguments)
+                # The UI uses number as a display ordinal. Never label it as an issue in model input.
+                out = json.dumps({**result, "papers":[
+                    {**{k:v for k,v in paper.items() if k != "number"}, "search_rank":idx}
+                    for idx,paper in enumerate(result["papers"],1)]}, ensure_ascii=False)
+            elif name == "profile_table":
+                out = await self.profile_table(arguments["path"])
+            elif name == "list_files":
+                items = list_workspace_tree(self.workspace_root, str(arguments.get("path") or ""))
+                lines = [f"{'[DIR] ' if x['is_dir'] else ''}{x['path']} ({x['size']} B)" for x in items[:200]]
+                out = "\n".join(lines) if lines else "(workspace is empty)"
+            elif name == "read_file":
+                out = self._tool_read_file(arguments)
+            elif name == "write_file":
+                out = self._tool_write_file(arguments)
+            elif name == "edit_file":
+                out = self._tool_edit_file(arguments)
+            elif name == "grep_files":
+                out = self._tool_grep_files(arguments)
+            elif name == "run_python":
+                out = await self._tool_run_python(arguments)
+            elif name == "run_shell":
+                out = await self._tool_run_shell(arguments)
+            elif name == "search_arxiv":
+                out = await self._tool_search_arxiv(arguments)
+            elif name == "search_openalex":
+                out = await self._tool_search_openalex(arguments)
+            elif name == "search_pubmed":
+                out = await self._tool_search_pubmed(arguments)
+            elif name == "resolve_doi":
+                out = await self._tool_resolve_doi(arguments)
+            elif name == "fetch_web_page":
+                out = await self._tool_fetch_web_page(arguments)
+            elif name == "create_presentation":
+                out = self._tool_create_presentation(arguments)
+            elif name == "vectorize_image":
+                out = self._tool_vectorize_image(arguments)
+            else:
+                return f"Unknown tool: {name}", True, []
+            failed = name in {"run_python", "run_shell"} and out.splitlines()[0] != "Exit code: 0"
+            return _truncate(out), failed, self.created_artifacts[before:]
+        except Exception as exc:
+            return f"Tool `{name}` failed: {exc}", True, self.created_artifacts[before:]
+
+    def _resolve_readable(self, raw_path: str) -> Path:
+        try:
+            return resolve_safe_path(self.workspace_root, raw_path)
+        except ValueError:
+            cand = Path(raw_path).expanduser().resolve()
+            for allowed in self.extra_read_roots:
+                try:
+                    cand.relative_to(allowed)
+                    if cand.is_file():
+                        return cand
+                except ValueError:
+                    continue
+            raise
+
+    def _tool_read_file(self, args: dict[str, Any]) -> str:
+        target = self._resolve_readable(str(args.get("path") or ""))
+        if not target.is_file():
+            raise FileNotFoundError(f"File not found: {args.get('path')}")
+        if target.suffix.lower() == ".docx":
+            from docx import Document
+            doc = Document(target)
+            paragraphs = [para.text for para in doc.paragraphs]
+            for table in doc.tables:
+                paragraphs.extend(" | ".join(cell.text for cell in row.cells) for row in table.rows)
+            text = "\n".join(paragraphs)
+        elif target.suffix.lower() == ".pdf":
+            reader = PdfReader(str(target))
+            chunks = []
+            low=int(args.get("start_page") or 1)
+            high=min(len(reader.pages),int(args.get("end_page") or low+29))
+            if not 1<=low<=high or high-low>=30:
+                raise ValueError("PDF 页码越界或超过单次 30 页限制。")
+            for idx, page in enumerate(reader.pages[low-1:high], low):
+                txt = (page.extract_text() or "").strip()
+                chunks.append(f"--- Page {idx}/{len(reader.pages)} ---\n{txt}")
+            if high<len(reader.pages) and any(c.split("\n",1)[-1].strip() for c in chunks):
+                chunks.append(f"下一批请指定 start_page={high+1}，共 {len(reader.pages)} 页。")
+            return "\n\n".join(chunks) or "(PDF contained no extractable text)"
+        else:
+            text = target.read_text(encoding="utf-8", errors="replace")
+        lines = text.splitlines()
+        start = max(1, int(args.get("start_line") or 1))
+        end = min(len(lines), int(args.get("end_line") or len(lines)))
+        numbered = [f"{i}: {lines[i - 1]}" for i in range(start, end + 1)]
+        return f"File: {target.name} (lines {start}-{end} of {len(lines)})\n" + "\n".join(numbered)
+
+    def _tool_write_file(self, args: dict[str, Any]) -> str:
+        target = resolve_safe_path(self.workspace_root, str(args["path"]))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        content = str(args.get("content") or "")
+        target.write_text(content, encoding="utf-8")
+        self._record_artifact(target)
+        rel = target.relative_to(self.workspace_root).as_posix()
+        return f"Wrote {len(content.encode('utf-8'))} bytes to `{rel}`."
+
+    def _tool_edit_file(self, args: dict[str, Any]) -> str:
+        target = resolve_safe_path(self.workspace_root, str(args["path"]))
+        if not target.is_file():
+            raise FileNotFoundError(f"File not found: {args['path']}")
+        old = target.read_text(encoding="utf-8")
+        needle = str(args["target"])
+        if needle not in old:
+            raise ValueError("Target snippet not found in file.")
+        updated = old.replace(needle, str(args["replacement"]), 1)
+        target.write_text(updated, encoding="utf-8")
+        self._record_artifact(target)
+        return f"Updated `{target.relative_to(self.workspace_root).as_posix()}`."
+
+    def _tool_grep_files(self, args: dict[str, Any]) -> str:
+        pattern = re.compile(str(args["pattern"]), re.I)
+        glob_pat = str(args.get("glob") or "*")
+        hits: list[str] = []
+        for path in self.workspace_root.rglob(glob_pat):
+            if not path.is_file() or path.stat().st_size > 1_000_000:
+                continue
+            if any(p in {".git", "__pycache__", "node_modules"} for p in path.parts):
+                continue
+            try:
+                for idx, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+                    if pattern.search(line):
+                        rel = path.relative_to(self.workspace_root).as_posix()
+                        hits.append(f"{rel}:{idx}: {line.strip()[:180]}")
+                        if len(hits) >= 80:
+                            return "\n".join(hits)
+            except OSError:
+                continue
+        return "\n".join(hits) if hits else "No matches found."
+
+    def _snapshot_mtimes(self) -> dict[Path, float]:
+        snap: dict[Path, float] = {}
+        for p in self.workspace_root.rglob("*"):
+            if p.is_file() and "__pycache__" not in p.parts:
+                try:
+                    snap[p] = p.stat().st_mtime
+                except OSError:
+                    pass
+        return snap
+
+    async def _tool_run_python(self, args: dict[str, Any]) -> str:
+        timeout = max(5, min(300, int(args.get("timeout_seconds") or 90)))
+        before = self._snapshot_mtimes()
+        script_path = args.get("script_path")
+        if script_path:
+            script = resolve_safe_path(self.workspace_root, str(script_path))
+            cmd = [sys.executable, str(script)]
+        else:
+            code = str(args.get("code") or "")
+            if not code.strip():
+                raise ValueError("Provide either `code` or `script_path`.")
+            cmd = [sys.executable, "-c", code]
+
+        return await self._run_process(cmd, timeout, before)
+
+    async def _tool_run_shell(self, args: dict[str, Any]) -> str:
+        timeout = max(5, min(240, int(args.get("timeout_seconds") or 60)))
+        command = str(args["command"])
+        cmd = ["powershell", "-NoProfile", "-NonInteractive", "-Command", command] if os.name == "nt" else ["/bin/sh", "-lc", command]
+        return await self._run_process(cmd, timeout, self._snapshot_mtimes())
+
+    async def _run_process(self, cmd: list[str], timeout: int, before: dict[Path, float]) -> str:
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "MPLBACKEND": "Agg"}
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, cwd=str(self.workspace_root), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL, env=env, start_new_session=os.name != "nt",
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except (asyncio.CancelledError, asyncio.TimeoutError):
+            if proc.returncode is None:
+                if os.name == "nt":
+                    await asyncio.to_thread(subprocess.run, ["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
+                                            capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+                else:
+                    import signal
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                if proc.returncode is None:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+            await proc.communicate()
+            raise
+        changed = [p for p, mtime in self._snapshot_mtimes().items() if before.get(p) != mtime]
+        for path in changed:
+            self._record_artifact(path)
+        parts = [f"Exit code: {proc.returncode}"]
+        for label, data in [("STDOUT", stdout), ("STDERR", stderr)]:
+            if data.strip():
+                parts.append(f"{label}:\n{data.decode('utf8', 'replace').strip()}")
+        if changed:
+            parts.append("Created/updated files: " + ", ".join(p.relative_to(self.workspace_root).as_posix() for p in changed))
+        return "\n\n".join(parts)
+
+    async def _tool_search_arxiv(self, args: dict[str, Any]) -> str:
+        q = str(args["query"]).strip()
+        max_results = max(1, min(20, int(args.get("max_results") or 8)))
+        sort_by = str(args.get("sort_by") or "relevance")
+        url = (
+            f"https://export.arxiv.org/api/query?search_query=all:{quote_plus(q)}"
+            f"&start=0&max_results={max_results}&sortBy={sort_by}&sortOrder=descending"
+        )
+        async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
+            resp = await client.get(url, headers={"User-Agent": "DeepLab-Research-Agent/1.0"})
+            resp.raise_for_status()
+        root = ET.fromstring(resp.text)
+        ns = {"atom": "http://www.w3.org/2005/Atom"}
+        items = []
+        for entry in root.findall("atom:entry", ns):
+            title = " ".join((entry.findtext("atom:title", "", ns) or "").split())
+            summary = " ".join((entry.findtext("atom:summary", "", ns) or "").split())
+            published = (entry.findtext("atom:published", "", ns) or "")[:10]
+            aid = (entry.findtext("atom:id", "", ns) or "").strip()
+            authors = [a.findtext("atom:name", "", ns) or "" for a in entry.findall("atom:author", ns)]
+            pdf_url = aid.replace("/abs/", "/pdf/") if "/abs/" in aid else aid
+            items.append(
+                {
+                    "title": title,
+                    "authors": authors[:6],
+                    "published": published,
+                    "url": aid,
+                    "doi": entry.findtext("{http://arxiv.org/schemas/atom}doi"),
+                    "pdf_url": pdf_url,
+                    "abstract": summary[:500],
+                }
+            )
+        return json.dumps({"source": "arXiv", "count": len(items), "papers": items}, ensure_ascii=False, indent=2)
+
+    async def _tool_search_openalex(self, args: dict[str, Any]) -> str:
+        q = str(args["query"]).strip()
+        max_results = max(1, min(20, int(args.get("max_results") or 10)))
+        params: dict[str, Any] = {"search": q, "per-page": max_results}
+        if args.get("from_year"):
+            params["filter"] = f"from_publication_date:{int(args['from_year'])}-01-01"
+        async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
+            resp = await client.get(
+                "https://api.openalex.org/works",
+                params=params,
+                headers={"User-Agent": "DeepLab-Research-Agent/1.1"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        papers = []
+        for w in data.get("results") or []:
+            loc = w.get("primary_location") or {}
+            src = loc.get("source") or {}
+            bib = w.get("biblio") or {}
+            pages = "-".join(dict.fromkeys(str(bib[k]) for k in ("first_page","last_page") if bib.get(k)))
+            authors = [
+                (a.get("author") or {}).get("display_name", "")
+                for a in (w.get("authorships") or [])[:6]
+            ]
+            papers.append(
+                {
+                    "title": w.get("title"),
+                    "year": w.get("publication_year"),
+                    "cited_by_count": w.get("cited_by_count"),
+                    "venue": src.get("display_name"),
+                    "volume": bib.get("volume"), "issue": bib.get("issue"), "pages": pages,
+                    "retracted": w.get("is_retracted") is True,
+                    "doi": w.get("doi"),
+                    "url": w.get("id"),
+                    "oa_pdf": (w.get("open_access") or {}).get("oa_url"),
+                    "authors": authors,
+                }
+            )
+        return json.dumps({"source": "OpenAlex", "count": len(papers), "papers": papers}, ensure_ascii=False, indent=2)
+
+    async def _tool_search_pubmed(self, args: dict[str, Any]) -> str:
+        q = str(args["query"]).strip()
+        max_results = max(1, min(20, int(args.get("max_results") or 8)))
+        async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
+            sr = await client.get(
+                "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+                params={"db": "pubmed", "term": q, "retmode": "json", "retmax": max_results, "sort": "relevance"},
+            )
+            sr.raise_for_status()
+            ids = (sr.json().get("esearchresult") or {}).get("idlist") or []
+            if not ids:
+                return json.dumps({"source": "PubMed", "count": 0, "papers": []}, ensure_ascii=False)
+            sm = await client.get(
+                "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+                params={"db": "pubmed", "id": ",".join(ids), "retmode": "json"},
+            )
+            sm.raise_for_status()
+            res = sm.json().get("result") or {}
+        papers = []
+        for pid in ids:
+            row = res.get(pid) or {}
+            papers.append(
+                {
+                    "pmid": pid,
+                    "doi": next((a.get("value") for a in row.get("articleids", []) if a.get("idtype") == "doi"), None),
+                    "title": row.get("title"),
+                    "journal": row.get("fulljournalname") or row.get("source"),
+                    "pubdate": row.get("pubdate"),
+                    "authors": [a.get("name", "") for a in (row.get("authors") or [])[:6]],
+                    "url": f"https://pubmed.ncbi.nlm.nih.gov/{pid}/",
+                }
+            )
+        return json.dumps({"source": "PubMed", "count": len(papers), "papers": papers}, ensure_ascii=False, indent=2)
+
+    async def _tool_resolve_doi(self, args: dict[str, Any]) -> str:
+        doi = re.sub(r"^https?://(dx\.)?doi\.org/", "", str(args["doi"]).strip(), flags=re.I)
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            resp = await client.get(
+                f"https://api.crossref.org/works/{quote_plus(doi)}",
+                headers={"User-Agent": "DeepLab-Research-Agent/1.0"},
+            )
+            resp.raise_for_status()
+            msg = resp.json().get("message") or {}
+        authors = [f"{a.get('given', '')} {a.get('family', '')}".strip() for a in (msg.get("author") or [])[:10]]
+        year = ((msg.get("published") or {}).get("date-parts") or [[None]])[0][0]
+        title = (msg.get("title") or [""])[0]
+        venue = (msg.get("container-title") or [""])[0]
+        return json.dumps(
+            {
+                "doi": msg.get("DOI") or "",
+                "title": title,
+                "authors": authors,
+                "year": year,
+                "venue": venue,
+                **literature.crossref_fields(msg),
+                "is_referenced_by_count": msg.get("is-referenced-by-count"),
+                "url": msg.get("URL"),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    async def _tool_fetch_web_page(self, args: dict[str, Any]) -> str:
+        url = str(args["url"]).strip()
+        async with httpx.AsyncClient(timeout=25.0, follow_redirects=False) as client:
+            for _ in range(5):
+                if not await asyncio.to_thread(_is_public_url, url):
+                    raise ValueError("Only public HTTP/HTTPS URLs are permitted.")
+                async with client.stream("GET", url, headers={"User-Agent": "DeepLab-Research-Agent/1.1"}) as resp:
+                    if resp.has_redirect_location:
+                        url = str(resp.url.join(resp.headers["location"]))
+                        continue
+                    resp.raise_for_status()
+                    content = bytearray()
+                    async for chunk in resp.aiter_bytes(chunk_size=32768):
+                        content.extend(chunk)
+                        if len(content) >= 512000:
+                            break
+                    html = content.decode(resp.encoding or "utf-8", errors="replace")[:250000]
+                    break
+            else:
+                raise ValueError("Too many redirects.")
+        html = re.sub(r"<(script|style|noscript)[\s\S]*?</\1>", " ", html, flags=re.I)
+        text = re.sub(r"<[^>]+>", " ", html)
+        text = re.sub(r"\s+", " ", text).strip()
+        return f"URL: {url}\n\n{text[:10000]}"
+
+    def _tool_create_presentation(self, args: dict[str, Any]) -> str:
+        from ..presentation.generator import build_presentation
+
+        out_path = resolve_safe_path(self.workspace_root, str(args["output_path"]))
+        if out_path.suffix.lower() != ".pptx":
+            out_path = out_path.with_suffix(".pptx")
+        info = build_presentation(args["spec"], out_path, self.workspace_root)
+        self._record_artifact(out_path)
+        return json.dumps(info, ensure_ascii=False, indent=2)
+
+    def _tool_vectorize_image(self, args: dict[str, Any]) -> str:
+        from ..media.vectorizer import vectorize_raster_file
+
+        inp = resolve_safe_path(self.workspace_root, str(args["input_path"]))
+        out = resolve_safe_path(self.workspace_root, str(args["output_path"]))
+        colors = max(2, min(24, int(args.get("colors") or 10)))
+        res = vectorize_raster_file(inp, out, max_colors=colors)
+        self._record_artifact(out)
+        return json.dumps(res, ensure_ascii=False, indent=2)

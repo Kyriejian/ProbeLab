@@ -1,0 +1,26 @@
+# ProbeLab Scientific Research Agent
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+*.egg-info/
+node_modules/
+*.tsbuildinfo
+dist/
+dist-electron/
+frontend/dist/
+desktop/dist/
+runtime/
+workspaces/
+*.sqlite
+*.sqlite3
+*.db
+*.log
+.env
+.env.*
+config.local.json
+.DS_Store
+Thumbs.db

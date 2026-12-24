@@ -1,0 +1,81 @@
+{
+  "browser": {
+    "mode": "launch",
+    "executable_path": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "headless": true
+  },
+  "start_url": {
+    "url": "http://127.0.0.1:18767/"
+  },
+  "actions": [
+    {
+      "step_id": "ready",
+      "action": "wait_for_timeout",
+      "duration_ms": 3200
+    },
+    {
+      "step_id": "open",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "全文与实验复现"
+      },
+      "timeout_ms": 12000
+    },
+    {
+      "step_id": "demo",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "训练示例"
+      },
+      "timeout_ms": 12000
+    },
+    {
+      "step_id": "device",
+      "action": "select_option",
+      "locator": {
+        "kind": "css",
+        "selector": "section[aria-label=\"全文与实验复现\"] select:has(option[value=cuda])"
+      },
+      "timeout_ms": 7500,
+      "value": {
+        "source": "literal",
+        "value": "cuda"
+      }
+    },
+    {
+      "step_id": "run",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "开始训练"
+      },
+      "timeout_ms": 12000
+    },
+    {
+      "step_id": "first",
+      "action": "wait_for_timeout",
+      "duration_ms": 26000
+    },
+    {
+      "step_id": "second",
+      "action": "wait_for_timeout",
+      "duration_ms": 27500
+    },
+    {
+      "step_id": "finish",
+      "action": "wait_for_timeout",
+      "duration_ms": 28000
+    }
+  ],
+  "capture": {
+    "after_each_step": [
+      "accessibility",
+      "url"
+    ]
+  }
+}

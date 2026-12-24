@@ -1,0 +1,555 @@
+export type AppView = 'auto_discovery' | 'brainstorm' | 'focused' | 'paper' | 'images' | 'skills';
+
+export interface WorkflowControl {
+  key: string;
+  label: string;
+  options: string[];
+  default: string;
+}
+
+export interface WorkflowMode {
+  id: string;
+  name: string;
+  label_zh: string;
+  heading: string;
+  placeholder: string;
+  icon: string;
+  controls: WorkflowControl[];
+}
+
+export interface CaseGalleryItem {
+  workflow_mode: string;
+  tag: string;
+  title: string;
+  prompt: string;
+}
+
+export interface HardwareInfo {
+  os: string;
+  arch: string;
+  python: string;
+  cpu_count: number;
+  gpu_available: boolean;
+  gpu_name: string | null;
+}
+
+export interface SuggestedSkillDir {
+  label: string;
+  path: string;
+  skill_count: number;
+}
+
+export interface HealthResponse {
+  ok: boolean;
+  version: string;
+  instance?: string;
+  scheduling?: boolean;
+  replication?: boolean;
+  brainstorm?: boolean;
+  research_tree?: boolean;
+  research_loop?: boolean;
+  lab_v2?: boolean;
+  hardware: HardwareInfo;
+  has_chat_api_key: boolean;
+  chat_model: string;
+  image_model: string;
+}
+
+export interface MetaResponse {
+  workflow_modes: WorkflowMode[];
+  case_gallery: CaseGalleryItem[];
+  five_agents: { id: string; name: string; label_zh: string }[];
+  disciplines: string[];
+  image_templates: ImageTemplate[];
+  hardware: HardwareInfo;
+  suggested_skill_dirs: SuggestedSkillDir[];
+}
+
+export interface AppearanceSettings {
+  preset: string;
+  accent_color: string;
+  surface_tint: 'pure' | 'soft' | 'warm' | 'custom';
+  custom_bg: string;
+  font_scale: 'compact' | 'normal' | 'comfortable';
+  splash_enabled: boolean;
+  brand_name: string;
+  hero_slogan: string;
+}
+
+export interface PublicConfig {
+  chat: {
+    provider_type: 'openai' | 'anthropic';
+    base_url: string;
+    has_api_key: boolean;
+    api_key_preview: string;
+    model: string;
+    context_window: number;
+    temperature: number;
+    max_turns: number;
+  };
+  image: {
+    use_chat_credentials: boolean;
+    base_url: string;
+    has_api_key: boolean;
+    api_key_preview: string;
+    model: string;
+    default_size: string;
+    default_count: number;
+  };
+  default_workspace: string;
+  extra_skill_dirs: string[];
+  disabled_skills: string[];
+  theme: 'dark' | 'light' | 'system';
+  locale: 'zh-CN' | 'en-US';
+  appearance?: AppearanceSettings;
+}
+
+export interface ConfigPatchPayload {
+  chat?: Partial<{
+    provider_type: 'openai' | 'anthropic';
+    base_url: string;
+    api_key: string;
+    model: string;
+    context_window: number;
+    temperature: number;
+    max_turns: number;
+  }>;
+  image?: Partial<{
+    use_chat_credentials: boolean;
+    base_url: string;
+    api_key: string;
+    model: string;
+    default_size: string;
+    default_count: number;
+  }>;
+  appearance?: Partial<AppearanceSettings>;
+  default_workspace?: string;
+  theme?: 'dark' | 'light' | 'system';
+  locale?: 'zh-CN' | 'en-US';
+}
+
+export interface ProjectItem {
+  id: string;
+  name: string;
+  cwd: string;
+  description: string;
+  created_at: number;
+}
+
+export interface ConversationItem {
+  id: string;
+  project_id: string;
+  title: string;
+  workspace_mode: string;
+  workflow_mode: string;
+  execution_style: 'auto' | 'discuss' | 'task' | 'loop';
+  topology: 'single' | 'master_worker' | 'novix_5_agent';
+  compute_target: 'cpu' | 'gpu';
+  model: string;
+  cwd: string;
+  status: string;
+  running?: boolean;
+  running_since?: number | null;
+  metadata?: Record<string, unknown>;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface LiteratureResult {
+  query: string;
+  counts: Record<string, number>;
+  errors: Record<string, string>;
+  retrieved: string;
+  from_year?: number;
+  folder?: string;
+  papers: {
+    number: number;
+    title: string;
+    sources: string[];
+    authors: string[];
+    year?: number;
+    doi: string;
+    url: string;
+    venue: string;
+    abstract: string;
+  }[];
+}
+
+export interface MessagePart {
+  evidence_id?: string;
+  seconds?: number;
+  preview?: string;
+  result?: LiteratureResult;
+  id: string;
+  type: 'reasoning' | 'tool' | 'text' | 'agent_stage' | 'artifact' | 'sources' | 'research_progress' | 'parallel_task';
+  text?: string;
+  stage?: string | null;
+  name?: string;
+  input?: Record<string, unknown>;
+  output?: string;
+  status?: string;
+  error?: boolean;
+  agent?: string;
+  label?: string;
+  path?: string;
+  preview_kind?: string;
+}
+
+export interface MessageItem {
+  id: string;
+  conversation_id: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  parts: MessagePart[];
+  metadata: Record<string, unknown>;
+  created_at: number;
+}
+
+export type SseEventFrame =
+  | {
+      t: 'snapshot';
+      conversationId: string;
+      running: boolean;
+      runId: string | null;
+      messageId: string | null;
+      parts: MessagePart[];
+      ts: number;
+    }
+  | {
+      t: 'run-started';
+      conversationId: string;
+      runId: string;
+      messageId: string;
+      ts: number;
+    }
+  | {
+      t: 'part';
+      conversationId: string;
+      runId: string;
+      messageId: string;
+      part: MessagePart;
+      ts: number;
+    }
+  | {
+      t: 'done';
+      conversationId: string;
+      runId: string;
+      status: string;
+      message: MessageItem | null;
+      error: string | null;
+      ts: number;
+    };
+
+export interface WorkspaceFileItem {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  mtime: number;
+  preview_kind: string;
+  mime?: string;
+}
+
+export interface WorkspaceFileContent {
+  name: string;
+  path: string;
+  size: number;
+  mtime: number;
+  preview_kind: string;
+  mime: string;
+  content?: string;
+  truncated?: boolean;
+}
+
+export interface PptxPreviewData {
+  width: number;
+  height: number;
+  slide_count: number;
+  slides: { index: number; svg: string; notes: string }[];
+}
+
+export interface VolumeMetadata {
+  filename: string;
+  format: string;
+  modality: string;
+  study_description?: string;
+  shape: [number, number, number];
+  original_shape: number[];
+  downsample?: number[];
+  voxel_spacing: [number, number, number];
+  units: string;
+  min: number;
+  max: number;
+  p1: number;
+  p99: number;
+  default_window: number;
+  default_level: number;
+}
+
+export interface VolumeDataResponse {
+  metadata: VolumeMetadata;
+  encoding: string;
+  data_b64: string;
+}
+
+export interface ArraySummary {
+  shape: number[];
+  dtype: string;
+  size: number;
+  min?: number;
+  max?: number;
+  mean?: number;
+  std?: number;
+}
+
+export interface ArrayInfoResponse {
+  format: 'NPY' | 'NPZ';
+  keys?: string[];
+  arrays?: Record<string, ArraySummary>;
+  summary?: ArraySummary;
+}
+
+export interface SeedSampleItem {
+  path: string;
+  name: string;
+  preview_kind: string;
+}
+
+export type TerminalClientMessage =
+  | { type: 'exec'; command: string }
+  | { type: 'interrupt' };
+
+export type TerminalServerMessage =
+  | { type: 'output'; data: string }
+  | { type: 'clear' }
+  | { type: 'prompt'; cwd: string }
+  | { type: 'done'; exit_code: number; cwd: string };
+
+export interface WatchScheduleConfig {
+  enabled: boolean;
+  mode: 'local' | 'literature' | 'model';
+  minutes: number;
+  daily: number;
+  query: string;
+  sources: string[];
+  autostart: boolean;
+  calls: number;
+  parallel: boolean;
+  min_interval: number;
+  recover: boolean;
+  compact_doi: boolean;
+  auto_fulltext?: boolean;
+  audit_next?: boolean;
+}
+
+export interface WatchWakeEvent {
+  kind: 'sleep' | 'delay';
+  utc: number;
+  interval: number;
+  suspended: number;
+  checked: boolean;
+}
+
+export interface WatchHistoryEntry {
+  time: number;
+  mode: WatchScheduleConfig['mode'];
+  added: number;
+  cid: string;
+  error: string;
+  status?: string;
+  notice?: string;
+  resumed_at?: number;
+}
+
+export interface WatchStatus {
+  wake?: WatchWakeEvent;
+  config: WatchScheduleConfig;
+  next_at: number;
+  last_at: number;
+  runs: number;
+  busy: boolean;
+  active_cid: string;
+  failures: number;
+  local_doi: boolean;
+  resume_at: number;
+  history: WatchHistoryEntry[];
+}
+
+export interface DayTestStatus {
+  status: 'running' | 'stale' | 'failed' | 'passed' | 'stopped';
+  elapsed: number;
+  updated: number;
+  max_gap: number;
+  cycles: number;
+  stopped?: boolean;
+  awake?: number | null;
+  online: number;
+  offline: number;
+  errors: number;
+  audit: number;
+  earliest_end: number;
+}
+
+export interface ExplorationProfile {
+  topics: string[];
+  links: string[];
+  notes: string;
+  auto_followup?: boolean;
+}
+
+export interface ExplorationBranch {
+  id: string;
+  parent: string;
+  title: string;
+  task: string;
+  criteria: string;
+  origin: string;
+  dismissed: boolean;
+  files: string[];
+  file_cid: string;
+  reference?: string;
+  run?: {
+    status: string;
+    cid: string;
+    summary: string;
+    rounds?: number;
+    evidence_count?: number;
+  };
+}
+
+export interface ExplorationSpace {
+  profile: ExplorationProfile;
+  nodes: ExplorationBranch[];
+  revision: number;
+}
+
+export interface ExplorationChangePayload {
+  revision: number;
+  action: 'save' | 'grow' | 'model' | 'dismiss' | 'restore';
+  profile?: ExplorationProfile;
+  node_id?: string;
+  cid?: string;
+  files?: string[];
+  model?: string;
+}
+
+export interface SkillItem {
+  slug: string;
+  name: string;
+  description: string;
+  source: 'builtin' | 'mounted';
+  directory: string;
+  enabled: boolean;
+  reference_count: number;
+  files: string[];
+  body?: string;
+}
+
+export interface SkillImportPreview {
+  preview_id: string;
+  source: string;
+  total: number;
+  installable: number;
+  skipped: number;
+  skills: {
+    slug: string;
+    name: string;
+    description: string;
+    file_count?: number;
+    status: 'installable' | 'exists' | 'invalid' | 'duplicate';
+    reason: string;
+  }[];
+}
+
+export interface ImageTemplate {
+  id: string;
+  title: string;
+  category: string;
+  prompt: string;
+}
+
+export interface ImageJob {
+  id: string;
+  prompt: string;
+  model: string;
+  size: string;
+  count: number;
+  kind: 'raster' | 'vector';
+  status: 'pending' | 'running' | 'completed' | 'error' | 'interrupted';
+  reference_file?: string | null;
+  result_files: string[];
+  error?: string | null;
+  metadata?: Record<string, unknown>;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface VenueItem {
+  id: string;
+  short_name: string;
+  name: string;
+  discipline: string;
+  deadline_iso: string;
+  deadline_label: string;
+  template_format: string;
+  page_limit?: string;
+  url: string;
+  notes: string;
+  days_left?: number | null;
+}
+
+export type BrainstormLens = 'multi_angle' | 'cross_domain' | 'first_principles' | 'contrarian' | 'bottleneck';
+
+export interface BrainstormDirection {
+  id: string;
+  letter: string;
+  title: string;
+  angle: string;
+  hypothesis: string;
+  method: string;
+  literature_gap: string;
+  critique: string;
+  next_step: string;
+  novelty: number;
+  feasibility: number;
+  impact: number;
+  elo: number;
+  evolved_from: string[];
+}
+
+export interface BrainstormPaper {
+  number: number;
+  title: string;
+  year?: number | null;
+  venue: string;
+  authors: string[];
+  doi: string;
+  url: string;
+  sources: string[];
+  abstract: string;
+}
+
+export interface BrainstormMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  section?: string;
+  ts: number;
+}
+
+export interface BrainstormSession {
+  id: string;
+  project_id: string;
+  title: string;
+  topic: string;
+  discipline: string;
+  lens: BrainstormLens;
+  stage: 'diverge' | 'critique' | 'evolve' | 'commit';
+  selected_direction_id: string;
+  directions: BrainstormDirection[];
+  literature: BrainstormPaper[];
+  messages: BrainstormMessage[];
+  document_md: string;
+  created_at: number;
+  updated_at: number;
+}

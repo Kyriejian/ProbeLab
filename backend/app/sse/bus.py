@@ -1,0 +1,152 @@
+"""In-memory async SSE event bus with live snapshot and cooperative run cancellation."""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from dataclasses import dataclass, field
+from typing import Any, AsyncIterator
+
+
+@dataclass
+class ActiveRunState:
+    run_id: str
+    conversation_id: str
+    assistant_message_id: str
+    started_at: float = field(default_factory=time.time)
+    parts: list[dict[str, Any]] = field(default_factory=list)
+    cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
+    status: str = "running"
+    task: asyncio.Task | None = None
+    approvals: dict[str, asyncio.Future[bool]] = field(default_factory=dict)
+    model: str = ""
+    progress: dict[str, Any] = field(default_factory=dict)
+    previous_elapsed: float = 0
+
+
+class EventBus:
+    def __init__(self) -> None:
+        self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
+        self._runs: dict[str, ActiveRunState] = {}
+
+    def start_run(self, conversation_id: str, run_id: str, assistant_message_id: str) -> ActiveRunState:
+        state = ActiveRunState(
+            run_id=run_id,
+            conversation_id=conversation_id,
+            assistant_message_id=assistant_message_id,
+        )
+        self._runs[conversation_id] = state
+        self.publish(
+            conversation_id,
+            {
+                "t": "run-started",
+                "conversationId": conversation_id,
+                "runId": run_id,
+                "messageId": assistant_message_id,
+                "ts": state.started_at,
+            },
+        )
+        return state
+
+    def get_run(self, conversation_id: str) -> ActiveRunState | None:
+        return self._runs.get(conversation_id)
+
+    def cancel_run(self, conversation_id: str) -> bool:
+        state = self._runs.get(conversation_id)
+        if not state:
+            return False
+        if not state.cancel_event.is_set():
+            state.cancel_event.set()
+            if state.task:
+                # Give a newly created task its first turn to install its cleanup handler.
+                asyncio.get_running_loop().call_soon(state.task.cancel)
+        return True
+
+    def upsert_part(self, conversation_id: str, part: dict[str, Any]) -> None:
+        state = self._runs.get(conversation_id)
+        if state:
+            pid = part.get("id")
+            replaced = False
+            if pid:
+                for idx, existing in enumerate(state.parts):
+                    if existing.get("id") == pid:
+                        state.parts[idx] = part
+                        replaced = True
+                        break
+            if not replaced:
+                state.parts.append(part)
+        self.publish(
+            conversation_id,
+            {
+                "t": "part",
+                "conversationId": conversation_id,
+                "runId": state.run_id if state else "",
+                "messageId": state.assistant_message_id if state else "",
+                "part": part,
+                "ts": time.time(),
+            },
+        )
+
+    def finish_run(
+        self,
+        conversation_id: str,
+        status: str,
+        message: dict[str, Any] | None = None,
+        error: str | None = None,
+    ) -> None:
+        state = self._runs.pop(conversation_id, None)
+        self.publish(
+            conversation_id,
+            {
+                "t": "done",
+                "conversationId": conversation_id,
+                "runId": state.run_id if state else "",
+                "status": status,
+                "message": message,
+                "error": error,
+                "ts": time.time(),
+            },
+        )
+
+    def publish(self, conversation_id: str, frame: dict[str, Any]) -> None:
+        for q in list(self._subscribers.get(conversation_id, set())):
+            try:
+                q.put_nowait(frame)
+            except asyncio.QueueFull:
+                # A reconnect will receive the current snapshot, even if "done" overflowed.
+                while not q.empty():
+                    q.get_nowait()
+                q.put_nowait({"t": "reconnect"})
+
+    async def subscribe(self, conversation_id: str) -> AsyncIterator[str]:
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=500)
+        self._subscribers.setdefault(conversation_id, set()).add(q)
+        try:
+            active = self._runs.get(conversation_id)
+            snapshot = {
+                "t": "snapshot",
+                "conversationId": conversation_id,
+                "running": active is not None,
+                "runId": active.run_id if active else None,
+                "messageId": active.assistant_message_id if active else None,
+                "parts": list(active.parts) if active else [],
+                "ts": time.time(),
+            }
+            yield f"data: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
+            while True:
+                try:
+                    frame = await asyncio.wait_for(q.get(), timeout=15.0)
+                    if frame["t"] == "reconnect":
+                        return
+                    yield f"data: {json.dumps(frame, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            subs = self._subscribers.get(conversation_id)
+            if subs:
+                subs.discard(q)
+                if not subs:
+                    self._subscribers.pop(conversation_id, None)
+
+
+event_bus = EventBus()

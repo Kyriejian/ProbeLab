@@ -1,0 +1,328 @@
+"""Core backend verification suite for ProbeLab Scientific Research Agent."""
+from __future__ import annotations
+
+import io
+import zipfile
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.files.workspace_fs import export_markdown_bytes, resolve_safe_path
+from app.main import app
+from app.media.vectorizer import validate_safe_svg, vectorize_raster_bytes
+from app.presentation.generator import build_presentation
+from app.presentation.preview import render_pptx_preview
+from app.skills.importer import inspect_skill_zip
+
+
+def test_workspace_path_containment(tmp_path: Path) -> None:
+    safe = resolve_safe_path(tmp_path, "reports/survey.md")
+    assert safe.parent.name == "reports"
+    try:
+        resolve_safe_path(tmp_path, "../../outside.txt")
+        assert False, "Expected path traversal rejection"
+    except ValueError:
+        pass
+
+
+def test_pptx_generation_and_svg_preview(tmp_path: Path) -> None:
+    spec = {
+        "deckTitle": "DeepLab Scientific Demo",
+        "theme": "academic",
+        "slides": [
+            {"layout": "cover", "title": "Autonomous Scientific Discovery", "subtitle": "Multi-Agent Research Platform"},
+            {"layout": "metrics", "title": "Key Benchmarks", "metrics": [{"value": "94.2%", "label": "Accuracy"}, {"value": "3.1x", "label": "Speedup"}]},
+            {"layout": "table", "title": "Method Comparison", "columns": ["Method", "F1", "Latency"], "rows": [["Baseline", "0.84", "42ms"], ["Proposed", "0.91", "19ms"]]},
+            {"layout": "bar", "title": "Ablation Results", "unit": "%", "series": [{"label": "Full", "value": 92}, {"label": "No Gate", "value": 85}]},
+        ],
+    }
+    out = tmp_path / "slides" / "demo.pptx"
+    info = build_presentation(spec, out, tmp_path)
+    assert info["slide_count"] == 4
+    assert out.is_file()
+
+    preview = render_pptx_preview(out)
+    assert preview["slide_count"] == 4
+    assert preview["slides"][0]["svg"].startswith("<svg")
+    assert "Autonomous Scientific Discovery" in preview["slides"][0]["svg"]
+
+
+def test_raster_to_svg_vectorizer_and_security() -> None:
+    img = Image.new("RGB", (64, 48), (20, 90, 180))
+    for x in range(16, 48):
+        for y in range(12, 36):
+            img.putpixel((x, y), (240, 180, 40))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    svg, w, h, layers = vectorize_raster_bytes(buf.getvalue(), max_colors=6)
+    assert w == 64 and h == 48 and layers >= 2
+    assert validate_safe_svg(svg) == svg
+    try:
+        validate_safe_svg('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+        assert False, "Expected unsafe SVG rejection"
+    except ValueError:
+        pass
+
+
+def test_markdown_export_docx() -> None:
+    data, mime, filename = export_markdown_bytes("# Heading\n\n- Point 1\n- Point 2\n", "docx", "demo")
+    assert filename == "demo.docx"
+    assert "wordprocessingml" in mime
+    assert data[:2] == b"PK"
+
+
+def test_zip_skill_inspector() -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "repo-main/skills/test-bio-skill/SKILL.md",
+            "---\nname: test-bio-skill\ndescription: Run bioinformatics workflow.\n---\n\n# Steps\n1. Run QC.\n",
+        )
+    summary = inspect_skill_zip(buf.getvalue())
+    assert summary["total"] == 1
+    assert summary["installable"] == 1
+    assert summary["skills"][0]["slug"] == "test-bio-skill"
+
+
+def test_fastapi_endpoints() -> None:
+    with TestClient(app) as client:
+        r = client.get("/api/health")
+        assert r.status_code == 200 and r.json()["ok"] is True and r.json()["brainstorm"] is True
+
+        m = client.get("/api/meta")
+        assert m.status_code == 200
+        assert len(m.json()["workflow_modes"]) == 9
+
+        v = client.get("/api/paper/venues")
+        assert v.status_code == 200
+        assert len(v.json()["venues"]) >= 10
+
+        sk = client.get("/api/skills")
+        assert sk.status_code == 200
+        assert sk.json()["count"] >= 6
+
+        c = client.post("/api/conversations", json={"title": "Test Research Task", "workflow_mode": "deep_survey"})
+        assert c.status_code == 200
+        cid = c.json()["conversation"]["id"]
+
+        w = client.put(f"/api/conversations/{cid}/files/write", json={"path": "notes.md", "content": "# Research\nHello $E=mc^2$"})
+        assert w.status_code == 200
+        assert w.json()["preview_kind"] == "markdown"
+
+        dl = client.post("/api/conversations/batch-delete", json={"ids": [cid]})
+        assert dl.status_code == 200 and dl.json()["deleted"] == 1
+
+
+def test_phase2_volume_samples_and_terminal() -> None:
+    import base64
+    import numpy as np
+
+    with TestClient(app) as client:
+        c = client.post("/api/conversations", json={"title": "Phase2 Lab", "workflow_mode": "auto_pilot"})
+        cid = c.json()["conversation"]["id"]
+
+        # Seed PDB + NIfTI + STL samples
+        seeded = client.post(f"/api/conversations/{cid}/samples/seed")
+        assert seeded.status_code == 200
+        paths = [x["path"] for x in seeded.json()["created"]]
+        assert "samples/alpha_helix.pdb" in paths
+        assert "samples/brain_phantom.nii.gz" in paths
+        assert "samples/torus_knot.stl" in paths
+
+        # Verify NIfTI volume parsing API
+        vol_resp = client.get(f"/api/conversations/{cid}/volume/data", params={"path": "samples/brain_phantom.nii.gz"})
+        assert vol_resp.status_code == 200
+        vdata = vol_resp.json()
+        assert vdata["metadata"]["format"] == "NIfTI"
+        assert vdata["metadata"]["shape"] == [64, 64, 48]
+        raw_bytes = base64.b64decode(vdata["data_b64"])
+        assert len(raw_bytes) == 64 * 64 * 48 * 2
+
+        # Verify WebSocket terminal execution
+        with client.websocket_connect(f"/api/conversations/{cid}/terminal/ws") as ws:
+            welcome = ws.receive_json()
+            assert welcome["type"] == "output"
+            prompt = ws.receive_json()
+            assert prompt["type"] == "prompt"
+            ws.send_json({"type": "exec", "command": "python -c \"print('PHASE2_OK')\""})
+            collected = ""
+            for _ in range(15):
+                msg = ws.receive_json()
+                if msg["type"] == "output":
+                    collected += msg["data"]
+                elif msg["type"] == "done":
+                    assert msg["exit_code"] == 0
+                    break
+            assert "PHASE2_OK" in collected
+
+        client.post("/api/conversations/batch-delete", json={"ids": [cid]})
+
+
+def test_api_contract_alignment_and_config_validation() -> None:
+    with TestClient(app) as client:
+        # 1. Config GET & validated appearance/theme round-trip
+        orig = client.get("/api/config")
+        assert orig.status_code == 200
+        cfg = orig.json()["config"]
+        assert "appearance" in cfg and "preset" in cfg["appearance"]
+
+        # Valid appearance + theme update
+        ok_resp = client.put(
+            "/api/config",
+            json={
+                "theme": "dark",
+                "appearance": {
+                    "preset": "obsidian",
+                    "accent_color": "#3B82F6",
+                    "surface_tint": "pure",
+                    "font_scale": "comfortable",
+                    "splash_enabled": True,
+                    "brand_name": "ProbeLab",
+                    "hero_slogan": "严谨致知",
+                },
+            },
+        )
+        assert ok_resp.status_code == 200
+        updated = ok_resp.json()["config"]
+        assert updated["theme"] == "dark"
+        assert updated["appearance"]["accent_color"] == "#3b82f6"
+        assert updated["appearance"]["font_scale"] == "comfortable"
+
+        # Invalid hex color, invalid theme, invalid surface_tint, out-of-bounds max_turns must fail cleanly (400)
+        assert client.put("/api/config", json={"appearance": {"accent_color": "not-a-color"}}).status_code == 400
+        assert client.put("/api/config", json={"appearance": {"surface_tint": "neon"}}).status_code == 400
+        assert client.put("/api/config", json={"theme": "sepia"}).status_code == 400
+        assert client.put("/api/config", json={"chat": {"max_turns": 999}}).status_code == 400
+
+        # Restore original config state cleanly
+        client.put("/api/config", json={"theme": cfg["theme"], "appearance": cfg["appearance"]})
+
+        # 2. Project validation + PATCH rename
+        assert client.post("/api/projects", json={"name": "   "}).status_code == 400
+        p_create = client.post("/api/projects", json={"name": "Bio Project"})
+        assert p_create.status_code == 200
+        pid = p_create.json()["project"]["id"]
+        p_patch = client.patch(f"/api/projects/{pid}", json={"name": "Bio Project v2", "description": "Updated"})
+        assert p_patch.status_code == 200
+        assert p_patch.json()["project"]["name"] == "Bio Project v2"
+        assert client.patch(f"/api/projects/{pid}", json={"name": "  "}).status_code == 400
+        assert client.patch("/api/projects/nonexistent-id", json={"name": "X"}).status_code == 404
+
+        # 3. Conversation consistent `running` flag across POST / GET / PATCH + title rename validation
+        c_create = client.post("/api/conversations", json={"title": "Contract Test", "project_id": pid})
+        assert c_create.status_code == 200
+        conv = c_create.json()["conversation"]
+        assert conv["running"] is False
+        cid = conv["id"]
+
+        c_patch = client.patch(f"/api/conversations/{cid}", json={"title": "Contract Test Renamed"})
+        assert c_patch.status_code == 200
+        assert c_patch.json()["conversation"]["title"] == "Contract Test Renamed"
+        assert c_patch.json()["conversation"]["running"] is False
+        assert client.patch(f"/api/conversations/{cid}", json={"title": "   "}).status_code == 400
+
+        c_get = client.get(f"/api/conversations/{cid}")
+        assert c_get.status_code == 200
+        assert c_get.json()["conversation"]["running"] is False
+
+        client.post("/api/conversations/batch-delete", json={"ids": [cid]})
+
+
+def test_brainstorm_studio_full_lifecycle() -> None:
+    with TestClient(app) as client:
+        # Use an isolated temporary project so we do not pollute the default exploration tree
+        p_resp = client.post("/api/projects", json={"name": "Brainstorm Test Lab"})
+        assert p_resp.status_code == 200
+        pid = p_resp.json()["project"]["id"]
+
+        # 1. Create brainstorm session (offline deterministic mode)
+        created = client.post(
+            "/api/brainstorm",
+            json={
+                "project_id": pid,
+                "topic": "低样本固态电解质界面枝晶抑制机制建模",
+                "discipline": "物理与材料科学",
+                "lens": "cross_domain",
+                "ground_literature": False,
+            },
+        )
+        assert created.status_code == 200
+        sess = created.json()["session"]
+        sid = sess["id"]
+        assert sess["stage"] == "diverge"
+        assert len(sess["directions"]) == 4
+        assert "## 1. 研究议题与核心痛点" in sess["document_md"]
+        assert "## 3. 候选科研方向对比" in sess["document_md"]
+
+        # 2. List & Get
+        listed = client.get(f"/api/brainstorm?project_id={pid}")
+        assert listed.status_code == 200
+        assert any(s["id"] == sid for s in listed.json()["sessions"])
+        fetched = client.get(f"/api/brainstorm/{sid}")
+        assert fetched.status_code == 200 and fetched.json()["session"]["id"] == sid
+
+        # 3. Peer-review critique & Elo ranking
+        critiqued = client.post(f"/api/brainstorm/{sid}/critique", json={"ground_literature": False})
+        assert critiqued.status_code == 200
+        sess = critiqued.json()["session"]
+        assert sess["stage"] == "critique"
+        elos = [d["elo"] for d in sess["directions"]]
+        assert elos == sorted(elos, reverse=True)
+
+        # 4. Multi-direction evolution fusion (2 directions -> adds direction E)
+        d0, d1 = sess["directions"][0]["id"], sess["directions"][1]["id"]
+        evolved = client.post(
+            f"/api/brainstorm/{sid}/evolve",
+            json={"direction_ids": [d0, d1], "focus": "兼顾低样本效率与物理可解释性"},
+        )
+        assert evolved.status_code == 200
+        new_dir = evolved.json()["new_direction"]
+        assert new_dir["letter"] == "E"
+        assert len(evolved.json()["session"]["directions"]) == 5
+
+        # 5. Select & lock direction
+        selected = client.post(f"/api/brainstorm/{sid}/select", json={"direction_id": new_dir["id"]})
+        assert selected.status_code == 200
+        sess = selected.json()["session"]
+        assert sess["selected_direction_id"] == new_dir["id"]
+        assert sess["stage"] == "commit"
+        assert "已锁定主攻方向" in sess["document_md"]
+
+        # 6. Section-level discussion ("讨论")
+        before_msgs = len(sess["messages"])
+        discussed = client.post(
+            f"/api/brainstorm/{sid}/discuss",
+            json={"section": "4. 选定主攻假说与验证路径", "message": "如何设计最具说服力的消融对照组？"},
+        )
+        assert discussed.status_code == 200
+        sess = discussed.json()["session"]
+        assert len(sess["messages"]) == before_msgs + 2
+        assert sess["messages"][-1]["section"] == "4. 选定主攻假说与验证路径"
+        assert "分节讨论要点" in sess["document_md"]
+
+        # 7. Living document manual edit + resync
+        edited = client.put(f"/api/brainstorm/{sid}/document", json={"document_md": "# 手工修订版\n\n测试内容\n"})
+        assert edited.status_code == 200
+        assert edited.json()["session"]["document_md"].startswith("# 手工修订版")
+
+        resynced = client.put(f"/api/brainstorm/{sid}/document", json={"resync": True})
+        assert resynced.status_code == 200
+        assert "## 1. 研究议题与核心痛点" in resynced.json()["session"]["document_md"]
+
+        # 8. Promote locked direction directly into Exploration Tree
+        promoted = client.post(f"/api/brainstorm/{sid}/promote-exploration")
+        assert promoted.status_code == 200
+        pnode = promoted.json()["node"]
+        assert pnode["origin"] == "brainstorm"
+        space = client.get(f"/api/projects/{pid}/exploration")
+        assert space.status_code == 200
+        assert any(n["id"] == pnode["id"] for n in space.json()["nodes"])
+
+        # 9. Delete brainstorm session
+        deleted = client.delete(f"/api/brainstorm/{sid}")
+        assert deleted.status_code == 200 and deleted.json()["deleted"] is True
+        assert client.get(f"/api/brainstorm/{sid}").status_code == 404
+
+
+

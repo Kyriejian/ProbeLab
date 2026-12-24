@@ -1,0 +1,84 @@
+{
+  "browser": {
+    "mode": "launch",
+    "executable_path": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "headless": true
+  },
+  "start_url": {
+    "url": "http://127.0.0.1:8767/"
+  },
+  "actions": [
+    {
+      "step_id": "ready",
+      "action": "wait_for_timeout",
+      "duration_ms": 2600
+    },
+    {
+      "step_id": "auto",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "Auto-Discovery"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "criteria",
+      "action": "fill",
+      "locator": {
+        "kind": "css",
+        "selector": "fieldset textarea"
+      },
+      "value": {
+        "source": "literal",
+        "value": "检查科研结论和数据来源"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "review",
+      "action": "check",
+      "locator": {
+        "kind": "role",
+        "role": "checkbox",
+        "name": "计划完成后暂停"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "focused",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "Focused Research"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "loop",
+      "action": "select_option",
+      "locator": {
+        "kind": "css",
+        "selector": "select[title=执行策略]"
+      },
+      "value": {
+        "source": "literal",
+        "value": "loop"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "readyLoop",
+      "action": "wait_for_timeout",
+      "duration_ms": 850
+    }
+  ],
+  "capture": {
+    "after_each_step": [
+      "accessibility",
+      "url"
+    ]
+  }
+}

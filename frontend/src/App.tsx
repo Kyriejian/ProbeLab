@@ -1,0 +1,2561 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  ArrowUp,
+  BarChart3,
+  Blocks,
+  BookOpen,
+  Check,
+  CheckSquare,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Compass,
+  Cpu,
+  FileSpreadsheet,
+  FileText,
+  FlaskConical,
+  Folder,
+  FolderOpen,
+  GitBranch,
+  GraduationCap,
+  Image as ImageIcon,
+  Layers,
+  Lightbulb,
+  Loader2,
+  Moon,
+  Package,
+  PanelLeft,
+  PanelRight,
+  Paperclip,
+  PenTool,
+  Pencil,
+  Plus,
+  Search,
+  Settings,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  SquarePen,
+  Sun,
+  Terminal as TerminalIcon,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { api } from './api';
+import BackgroundWatch from './components/BackgroundWatch';
+import { CommandPalette } from './components/CommandPalette';
+import { Exploration } from './components/Exploration';
+import { MessageStream } from './components/MessageStream';
+import { ReplicationLab, type LabPlan } from './components/ReplicationLab';
+import { Checklist, LoopSettings, initialOptions } from './components/ResearchLoop';
+import { SettingsModal } from './components/SettingsModal';
+import { SplashIntro } from './components/SplashIntro';
+import { BrainstormStudio } from './pages/BrainstormStudio';
+import { ImageStudio } from './pages/ImageStudio';
+import { PaperStudio } from './pages/PaperStudio';
+import { SkillsLab } from './pages/SkillsLab';
+import {
+  DEFAULT_APPEARANCE,
+  applyAppearanceToDOM,
+  loadStoredAppearance,
+  saveStoredAppearance,
+  type ThemeMode,
+} from './theme';
+import type {
+  AppView,
+  AppearanceSettings,
+  CaseGalleryItem,
+  ConversationItem,
+  HardwareInfo,
+  MessageItem,
+  MessagePart,
+  ProjectItem,
+  PublicConfig,
+  SkillItem,
+  SseEventFrame,
+  VenueItem,
+  WorkflowMode,
+} from './types';
+
+const SplitFileWorkbench = React.lazy(() =>
+  import('./components/SplitFileWorkbench').then((m) => ({ default: m.SplitFileWorkbench })),
+);
+
+const MODE_ICONS: Record<string, React.ReactNode> = {
+  sparkles: <Sparkles className="h-4 w-4" />,
+  'book-open': <BookOpen className="h-4 w-4" />,
+  lightbulb: <Lightbulb className="h-4 w-4" />,
+  compass: <Compass className="h-4 w-4" />,
+  'flask-conical': <FlaskConical className="h-4 w-4" />,
+  'bar-chart-3': <BarChart3 className="h-4 w-4" />,
+  'git-branch': <GitBranch className="h-4 w-4" />,
+  'graduation-cap': <GraduationCap className="h-4 w-4" />,
+  'pen-tool': <PenTool className="h-4 w-4" />,
+};
+
+const SPLIT_PREF_KEY = 'deeplab-split-ratio-v1';
+
+const DISPLAY_PROJECT_NAME = (p?: ProjectItem) => {
+  if (!p) return 'ProbeLab';
+  if (
+    p.id === 'default' &&
+    (p.name === 'Default Research Lab' ||
+      p.name === 'Default Research Project' ||
+      p.name === 'DeepLab' ||
+      p.name === 'default')
+  ) {
+    return 'ProbeLab';
+  }
+  return p.name;
+};
+
+type ActivePopover =
+  | null
+  | 'plus'
+  | 'mode'
+  | 'strategy'
+  | 'skills'
+  | 'project'
+  | 'workspace';
+
+export default function App() {
+  // Appearance & Splash state
+  const initialTheme = useMemo(() => loadStoredAppearance(), []);
+  const [themeMode, setThemeMode] = useState<ThemeMode>(initialTheme.mode);
+  const [appearance, setAppearance] = useState<AppearanceSettings>(initialTheme.appearance);
+  const [isDark, setIsDark] = useState(() => applyAppearanceToDOM(initialTheme.mode, initialTheme.appearance));
+  const [splashVisible, setSplashVisible] = useState(() => initialTheme.appearance.splash_enabled !== false);
+  const splashMountTimeRef = useRef<number>(Date.now());
+
+  // Navigation & shell state
+  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 1120);
+  const [view, setView] = useState<AppView>('focused');
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [watchModalOpen, setWatchModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'appearance' | 'chat' | 'image' | 'workspace'>('appearance');
+  const [showInspiration, setShowInspiration] = useState(false);
+  const [brainstormSeed, setBrainstormSeed] = useState('');
+  const [paperSeed, setPaperSeed] = useState('');
+  const [imageSeed, setImageSeed] = useState('');
+  const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({ default: true });
+
+  // Server & metadata state
+  const [config, setConfig] = useState<PublicConfig | null>(null);
+  const [hardware, setHardware] = useState<HardwareInfo | null>(null);
+  const [workflowModes, setWorkflowModes] = useState<WorkflowMode[]>([]);
+  const [caseGallery, setCaseGallery] = useState<CaseGalleryItem[]>([]);
+  const [supportsLoop, setSupportsLoop] = useState(false);
+  const [supportsTree, setSupportsTree] = useState(false);
+  const [scheduling, setScheduling] = useState(false);
+  const [supportsReplication, setSupportsReplication] = useState(false);
+  const [labSource, setLabSource] = useState<string>();
+  const [candidate, setCandidate] = useState<{ id: string; revision: number; project: string; title: string; reference?: string }>();
+  const [pendingLoop, setPendingLoop] = useState<{ task: string; raw: string; mode?: string; session: number }>();
+  const [checks, setChecks] = useState<string[]>([]);
+  const [loopOptions, setLoopOptions] = useState(initialOptions);
+  const [venues, setVenues] = useState<VenueItem[]>([]);
+
+  // Projects & Conversations
+  const [projects, setProjects] = useState<ProjectItem[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState('default');
+  const [conversations, setConversations] = useState<ConversationItem[]>([]);
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchSelected, setBatchSelected] = useState<Set<string>>(new Set());
+  const [renamingConvId, setRenamingConvId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+
+  // Active Chat & SSE state
+  const [activeConv, setActiveConv] = useState<ConversationItem | null>(null);
+  const [messages, setMessages] = useState<MessageItem[]>([]);
+  const [liveParts, setLiveParts] = useState<MessagePart[]>([]);
+  const [isRunning, setIsRunning] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [modelOverride, setModelOverride] = useState('');
+  const [sources, setSources] = useState(['OpenAlex', 'arXiv', 'PubMed', 'Crossref']);
+  const session = useRef(0);
+  const version = useRef(0);
+  const busy = useRef(false);
+  const [streamDown, setStreamDown] = useState(false);
+  const [instance, setInstance] = useState<'loading' | 'legacy' | 'research' | 'preview' | 'main' | 'offline'>('loading');
+
+  // Composer state
+  const [workflowMode, setWorkflowMode] = useState('auto_pilot');
+  const [modeParams, setModeParams] = useState<Record<string, string>>({});
+  const [paperUrlInput, setPaperUrlInput] = useState('');
+  const [inputText, setInputText] = useState('');
+  const [executionStyle, setExecutionStyle] = useState<'auto' | 'discuss' | 'task' | 'loop'>('auto');
+  const [topology, setTopology] = useState<'single' | 'master_worker' | 'novix_5_agent'>('single');
+  const [computeTarget, setComputeTarget] = useState<'cpu' | 'gpu'>('cpu');
+  const [attachments, setAttachments] = useState<string[]>([]);
+  const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
+  const [skillsCatalog, setSkillsCatalog] = useState<SkillItem[]>([]);
+  const [skillPickerQuery, setSkillPickerQuery] = useState('');
+  const [openPopover, setOpenPopover] = useState<ActivePopover>(null);
+  const [loopDrawerOpen, setLoopDrawerOpen] = useState(false);
+
+  // Split workbench
+  const [splitOpen, setSplitOpen] = useState(false);
+  const [splitTab, setSplitTab] = useState<'preview' | 'terminal'>('preview');
+  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [fileRefreshSignal, setFileRefreshSignal] = useState(0);
+  const [splitRatio, setSplitRatio] = useState<number>(() => {
+    const saved = Number(localStorage.getItem(SPLIT_PREF_KEY));
+    return saved >= 0.28 && saved <= 0.78 ? saved : 0.52;
+  });
+
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const appearanceSyncTimer = useRef<number | null>(null);
+  const draggingRef = useRef(false);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+  }, []);
+
+  const openSplitWorkbench = useCallback((tab: 'preview' | 'terminal', filePath?: string | null) => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1680) {
+      setSidebarOpen(false);
+    }
+    setSplitTab(tab);
+    if (filePath !== undefined) setSelectedFile(filePath);
+    setSplitOpen(true);
+  }, []);
+
+  // Apply appearance changes to DOM + persist to localStorage & debounced backend sync
+  const handleAppearanceChange = useCallback(
+    (nextMode: ThemeMode, nextAppearance: AppearanceSettings, syncBackend = true) => {
+      setThemeMode(nextMode);
+      setAppearance(nextAppearance);
+      saveStoredAppearance(nextMode, nextAppearance);
+      setIsDark(applyAppearanceToDOM(nextMode, nextAppearance));
+      if (syncBackend) {
+        if (appearanceSyncTimer.current) window.clearTimeout(appearanceSyncTimer.current);
+        appearanceSyncTimer.current = window.setTimeout(() => {
+          api
+            .updateConfig({ theme: nextMode, appearance: nextAppearance })
+            .then((res) => setConfig(res.config))
+            .catch(() => {});
+        }, 320);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    setIsDark(applyAppearanceToDOM(themeMode, appearance));
+    if (themeMode !== 'system') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => setIsDark(applyAppearanceToDOM('system', appearance));
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, [themeMode, appearance]);
+
+  // Global keyboard shortcuts (Ctrl+K, Escape)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandOpen((v) => !v);
+      } else if (e.key === 'Escape') {
+        setOpenPopover(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Click outside composer closes popovers
+  useEffect(() => {
+    if (!openPopover) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (composerRef.current && composerRef.current.contains(target)) return;
+      if ((target as HTMLElement)?.closest?.('[data-dl-popover-anchor]')) return;
+      setOpenPopover(null);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [openPopover]);
+
+  // Auto-resize composer textarea
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const minH = messages.length === 0 ? 74 : 44;
+    el.style.height = `${Math.max(minH, Math.min(220, el.scrollHeight))}px`;
+  }, [inputText, messages.length, view]);
+
+  // Initial bootstrap + splash transition finish
+  useEffect(() => {
+    const finishSplash = () => {
+      const elapsed = Date.now() - splashMountTimeRef.current;
+      const remain = Math.max(0, 1050 - elapsed);
+      window.setTimeout(() => setSplashVisible(false), remain);
+    };
+    const safetyTimer = window.setTimeout(() => setSplashVisible(false), 1850);
+
+    api
+      .health()
+      .then((info) => {
+        setSupportsLoop(Boolean(info.research_loop));
+        setSupportsTree(Boolean(info.research_tree));
+        setScheduling(Boolean(info.scheduling));
+        setSupportsReplication(Boolean(info.replication));
+        setInstance(
+          info.version === '1.0.0'
+            ? 'legacy'
+            : info.instance === 'preview' || info.instance === 'research'
+              ? info.instance
+              : 'main',
+        );
+      })
+      .catch(() => setInstance('offline'))
+      .finally(finishSplash);
+
+    return () => window.clearTimeout(safetyTimer);
+  }, []);
+
+  const refreshConversations = useCallback(async () => {
+    const res = await api.listConversations();
+    setConversations(res.conversations);
+  }, []);
+
+  useEffect(() => {
+    Promise.all([api.meta(), api.getConfig(), api.listProjects(), api.listSkills(), api.listVenues()])
+      .then(([m, cfgRes, projRes, skRes, vRes]) => {
+        setWorkflowModes(m.workflow_modes);
+        setCaseGallery(m.case_gallery);
+        setHardware(m.hardware);
+        setConfig(cfgRes.config);
+        // Sync backend appearance on first run if no local override was saved
+        if (!localStorage.getItem('deeplab-appearance-v2') && cfgRes.config.appearance) {
+          const merged = { ...DEFAULT_APPEARANCE, ...cfgRes.config.appearance };
+          const mode: ThemeMode =
+            merged.preset === 'obsidian' ? 'dark' : cfgRes.config.theme === 'system' ? 'system' : 'light';
+          handleAppearanceChange(mode, merged, false);
+        }
+        setProjects(projRes.projects);
+        setExpandedProjects((prev) => {
+          const next = { ...prev };
+          for (const p of projRes.projects) {
+            if (next[p.id] === undefined) next[p.id] = p.id === 'default';
+          }
+          return next;
+        });
+        setSkillsCatalog(skRes.skills);
+        setVenues(vRes.venues.filter((v) => v.days_left !== null && v.days_left !== undefined));
+      })
+      .catch(() => {});
+  }, [handleAppearanceChange]);
+
+  useEffect(() => {
+    refreshConversations().catch(() => {});
+  }, [refreshConversations]);
+
+  // Sync mode default params when workflowMode changes
+  const activeModeObj = useMemo(
+    () => workflowModes.find((m) => m.id === workflowMode) || workflowModes[0],
+    [workflowModes, workflowMode],
+  );
+
+  useEffect(() => {
+    if (!activeModeObj) return;
+    const defaults: Record<string, string> = {};
+    for (const c of activeModeObj.controls) {
+      defaults[c.key] = c.default;
+    }
+    setModeParams(defaults);
+  }, [activeModeObj?.id]);
+
+  // Load selected conversation + SSE subscription
+  const openConversation = useCallback(
+    async (cid: string) => {
+      if (cid === activeConv?.id) {
+        setView(activeConv.workspace_mode === 'auto_discovery' ? 'auto_discovery' : 'focused');
+        return;
+      }
+      const current = ++session.current;
+      const res = await api.getConversation(cid);
+      if (current !== session.current) return;
+      setModelOverride(res.conversation.model || '');
+      setSelectedFile(null);
+      setSplitOpen(false);
+      setInputText('');
+      setSelectedSkills([]);
+      setPaperUrlInput('');
+      setActiveConv(res.conversation);
+      setActiveProjectId(res.conversation.project_id || 'default');
+      setMessages(res.messages);
+      setIsRunning(Boolean(res.conversation.running));
+      setWorkflowMode(res.conversation.workflow_mode || 'auto_pilot');
+      setExecutionStyle(res.conversation.execution_style || 'auto');
+      const last = [...res.messages].reverse().find((msg) => msg.role === 'user' && msg.metadata.mode_params);
+      setCandidate(undefined);
+      setPendingLoop(undefined);
+      setChecks((last?.metadata.mode_params as { checklist?: string[] })?.checklist || []);
+      const opts = last?.metadata.mode_params as Partial<typeof initialOptions> | undefined;
+      setLoopOptions({
+        ...initialOptions,
+        max_rounds: opts?.max_rounds ?? initialOptions.max_rounds,
+        parallel: opts?.parallel ?? false,
+        parallelism: opts?.parallelism ?? 2,
+        fail_fast: opts?.fail_fast ?? false,
+        task_graph: opts?.task_graph,
+        max_calls: opts?.max_calls ?? initialOptions.max_calls,
+        criteria: opts?.criteria ?? '',
+        review_model: opts?.review_model ?? '',
+        pause_after_plan: opts?.pause_after_plan ?? false,
+      });
+      setTopology(res.conversation.topology || 'single');
+      setComputeTarget(res.conversation.compute_target || 'cpu');
+      setLiveParts([]);
+      setAttachments([]);
+      setView(res.conversation.workspace_mode === 'auto_discovery' ? 'auto_discovery' : 'focused');
+    },
+    [activeConv],
+  );
+
+  const syncConversation = useCallback(async (cid: string) => {
+    const expected = session.current;
+    const ticket = ++version.current;
+    const res = await api.getConversation(cid);
+    if (expected !== session.current || ticket !== version.current) return;
+    setActiveConv(res.conversation);
+    setMessages(res.messages);
+    setIsRunning(!!res.conversation.running);
+    if (!res.conversation.running) {
+      setLiveParts([]);
+      setFileRefreshSignal((n) => n + 1);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeConv?.id) return;
+    let closed = false;
+    const expected = session.current;
+    setStreamDown(false);
+    const cid = activeConv.id;
+    const es = new EventSource(api.eventsUrl(cid));
+    es.onerror = () => {
+      if (!closed) setStreamDown(true);
+    };
+    es.onopen = () => {
+      if (!closed) setStreamDown(false);
+    };
+    es.onmessage = (ev) => {
+      if (closed || expected !== session.current) return;
+      try {
+        const frame = JSON.parse(ev.data) as SseEventFrame;
+        if (frame.t === 'snapshot') {
+          setIsRunning(Boolean(frame.running));
+          void syncConversation(cid).catch(() => setStreamDown(true));
+          if (Array.isArray(frame.parts)) setLiveParts(frame.parts);
+        } else if (frame.t === 'run-started') {
+          setIsRunning(true);
+          void syncConversation(cid).catch(() => setStreamDown(true));
+          setLiveParts([]);
+        } else if (frame.t === 'part' && frame.part) {
+          const incoming: MessagePart = frame.part;
+          setLiveParts((prev) => {
+            const idx = prev.findIndex((p) => p.id === incoming.id);
+            if (idx >= 0) {
+              const copy = [...prev];
+              copy[idx] = incoming;
+              return copy;
+            }
+            return [...prev, incoming];
+          });
+          if (incoming.type === 'artifact' && incoming.path) {
+            setFileRefreshSignal((n) => n + 1);
+            if (!/^(literature|analysis|runs|workers)\//.test(incoming.path)) {
+              openSplitWorkbench('preview', incoming.path);
+            }
+          }
+        } else if (frame.t === 'done') {
+          setIsRunning(false);
+          if (frame.error) showToast(frame.error);
+          void syncConversation(cid).catch(() => setStreamDown(true));
+          void refreshConversations().catch(() => {});
+        }
+      } catch {
+        // ignore keepalive/malformed
+      }
+    };
+    return () => {
+      closed = true;
+      es.close();
+    };
+  }, [activeConv?.id, refreshConversations, syncConversation, openSplitWorkbench, showToast]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, liveParts.length]);
+
+  // Resizable split drag
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!draggingRef.current || !workspaceRef.current) return;
+      const rect = workspaceRef.current.getBoundingClientRect();
+      const rightWidth = rect.right - e.clientX;
+      const ratio = Math.max(0.28, Math.min(0.78, rightWidth / rect.width));
+      setSplitRatio(ratio);
+      localStorage.setItem(SPLIT_PREF_KEY, String(ratio));
+    };
+    const onUp = () => {
+      draggingRef.current = false;
+      document.body.style.cursor = '';
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, []);
+
+  const startNewTask = useCallback((targetView: AppView = 'focused', modeId = 'auto_pilot') => {
+    session.current++;
+    setModelOverride('');
+    setInputText('');
+    setPaperUrlInput('');
+    setSelectedSkills([]);
+    setStreamDown(false);
+    setActiveConv(null);
+    setMessages([]);
+    setLiveParts([]);
+    setIsRunning(false);
+    setAttachments([]);
+    setSelectedFile(null);
+    setSplitOpen(false);
+    setOpenPopover(null);
+    setView(targetView);
+    setWorkflowMode(modeId);
+    setLoopOptions(initialOptions);
+    setChecks([]);
+    setCandidate(undefined);
+    setPendingLoop(undefined);
+    setTopology(targetView === 'auto_discovery' ? 'novix_5_agent' : 'single');
+    setExecutionStyle(targetView === 'auto_discovery' ? 'loop' : 'auto');
+  }, []);
+
+  const switchWorkspace = useCallback(
+    (next: AppView) => {
+      setOpenPopover(null);
+      if (next === 'focused' || next === 'auto_discovery') {
+        if (activeConv && (activeConv.workspace_mode === 'auto_discovery') !== (next === 'auto_discovery')) {
+          startNewTask(next);
+          return;
+        }
+        if (!activeConv) {
+          setTopology(next === 'auto_discovery' ? 'novix_5_agent' : 'single');
+          setExecutionStyle(next === 'auto_discovery' ? 'loop' : 'auto');
+        }
+      }
+      setView(next);
+    },
+    [activeConv, startNewTask],
+  );
+
+  const ensureConversation = async (): Promise<ConversationItem> => {
+    if (activeConv) return activeConv;
+    const current = session.current;
+    const res = await api.createConversation({
+      project_id: activeProjectId === 'all' ? 'default' : activeProjectId,
+      workspace_mode: view === 'auto_discovery' ? 'auto_discovery' : 'focused',
+      workflow_mode: workflowMode,
+      model: modelOverride.trim(),
+      execution_style: executionStyle,
+      topology: view === 'auto_discovery' ? 'novix_5_agent' : topology,
+      compute_target: computeTarget,
+    });
+    if (current !== session.current) throw new Error('已切换会话');
+    setActiveConv(res.conversation);
+    refreshConversations().catch(() => {});
+    return res.conversation;
+  };
+
+  const handleAttachFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!files.length || uploading || busy.current) return;
+    const current = session.current;
+    setUploading(true);
+    try {
+      const conv = await ensureConversation();
+      for (const file of files) {
+        const uploaded = await api.uploadFile(conv.id, file, 'uploads');
+        if (current !== session.current) return;
+        setAttachments((prev) => [...new Set([...prev, uploaded.path])]);
+      }
+      setFileRefreshSignal((n) => n + 1);
+      showToast(`已上传 ${files.length} 个文件`);
+    } catch (err: any) {
+      showToast(`上传失败：${err.message}`);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const isDiscovery = view === 'auto_discovery' || (topology === 'novix_5_agent' && executionStyle !== 'loop');
+  const master = scheduling && topology === 'master_worker' && executionStyle !== 'loop' && !isDiscovery;
+  const researchEnabled = activeConv?.workspace_mode !== 'paper' && (isDiscovery || executionStyle === 'loop' || master);
+  const callLimit = Math.max(1, Math.min(160, config?.chat.max_turns ?? 40));
+  const treeProject = activeConv?.project_id || (activeProjectId === 'all' ? 'default' : activeProjectId);
+
+  async function startReplication(plan: LabPlan, pause: boolean, associate: boolean) {
+    if (isRunning || busy.current || uploading) throw new Error('请等待当前任务完成。');
+    const current = session.current;
+    busy.current = true;
+    setSending(true);
+    try {
+      const conv = await ensureConversation();
+      if (current !== session.current) throw new Error('已切换会话');
+      const linked = associate && candidate?.project === treeProject && view === 'auto_discovery' ? candidate : undefined;
+      const labels = {
+        auto: '自动提取实验方案并复算可验证的指标',
+        train: '监督训练与独立评估',
+        demo:
+          plan.architecture === 'imagecnn'
+            ? '手写数字图像分类'
+            : plan.architecture === 'textcnn'
+              ? '评论情感分类'
+              : '企鹅物种分类训练示例',
+        example: '复算 R Journal 企鹅数据的主成分、缺失值和分组相关',
+        read: '建立论文全文索引',
+        pearson: '复算 Pearson 相关系数',
+        pca: '复算前两项主成分解释率',
+      };
+      const files = [plan.paper, plan.data].filter(Boolean);
+      const { conversation: updated } = await api.updateConversation(conv.id, { model: modelOverride.trim() });
+      if (current !== session.current) throw new Error('已切换会话');
+      setActiveConv(updated);
+      setLiveParts([]);
+      await api.sendMessage(conv.id, {
+        text: [labels[plan.method], plan.paper || plan.identifier, plan.query].filter(Boolean).join(' · '),
+        attachments: files,
+        explicit_skills: [],
+        mode_params: {
+          replication: plan,
+          pause_after_plan: pause,
+          ...(linked ? { candidate_id: linked.id, candidate_revision: linked.revision, candidate_approved: true } : {}),
+        },
+      });
+      if (current !== session.current) return;
+      setLabSource(undefined);
+      setAttachments((old) => old.filter((p) => !files.includes(p)));
+      if (linked) setCandidate(undefined);
+      setFileRefreshSignal((n) => n + 1);
+      await syncConversation(conv.id).catch(() => setStreamDown(true));
+      void refreshConversations().catch(() => {});
+    } finally {
+      busy.current = false;
+      setSending(false);
+    }
+  }
+
+  const handleSend = async (overrideText?: string, overrideMode?: string, checklist?: string[]) => {
+    const raw = (overrideText ?? inputText).trim();
+    if (/^\/brainstorm(\s|$)/i.test(raw)) {
+      const seed = raw.replace(/^\/brainstorm\s*/i, '').trim();
+      setInputText('');
+      setOpenPopover(null);
+      if (seed) setBrainstormSeed(seed);
+      setView('brainstorm');
+      return;
+    }
+    if (instance === 'legacy' && /^\/(search|analyze|compact)(\s|$)/i.test(raw)) {
+      showToast('旧版后端不支持这条指令，请使用新版预览。');
+      return;
+    }
+    const combined =
+      !raw.startsWith('/') && (overrideMode || workflowMode) === 'reproduce_paper' && paperUrlInput.trim()
+        ? `目标论文 URL/DOI：${paperUrlInput.trim()}\n\n${raw || '请解析该论文核心方法并在本地复现关键实验与指标。'}`
+        : raw;
+    if (!combined || isRunning || uploading || busy.current) return;
+    const direct = /^\/(search|analyze|compact)(\s|$)/i.test(combined);
+    if (researchEnabled && !direct && !config?.chat.has_api_key) {
+      showToast('自主研究需要先配置对话模型，公开检索和本地统计可直接使用。');
+      setSettingsInitialTab('chat');
+      setSettingsOpen(true);
+      return;
+    }
+    const useGraph = scheduling && researchEnabled && (master || loopOptions.parallel);
+    if (useGraph && !direct && loopOptions.task_graph?.some((row) => !row.scope.trim() || !row.name.trim())) {
+      showToast('请填写所有子任务的角色和任务描述。');
+      return;
+    }
+    if (supportsTree && researchEnabled && !isDiscovery && !master && !direct && !checklist) {
+      setPendingLoop({ task: combined, raw, mode: overrideMode, session: session.current });
+      return;
+    }
+    const linked = !direct && view === 'auto_discovery' && candidate?.project === treeProject ? candidate : undefined;
+    const current = session.current;
+    busy.current = true;
+    setSending(true);
+    setOpenPopover(null);
+
+    try {
+      const chosenMode = overrideMode || workflowMode;
+      const initial = await ensureConversation();
+      if (current !== session.current) return;
+      const { conversation: conv } = await api.updateConversation(initial.id, {
+        workflow_mode: chosenMode,
+        execution_style: executionStyle,
+        topology: view === 'auto_discovery' ? 'novix_5_agent' : topology,
+        compute_target: computeTarget,
+        model: modelOverride.trim(),
+      });
+      if (current !== session.current) return;
+      setActiveConv(conv);
+      setLiveParts([]);
+      await api.sendMessage(conv.id, {
+        text: combined,
+        mode_params: {
+          ...modeParams,
+          sources,
+          ...(supportsLoop && researchEnabled
+            ? {
+                ...loopOptions,
+                parallel: useGraph,
+                task_graph: useGraph ? loopOptions.task_graph : undefined,
+                max_calls: Math.min(callLimit, loopOptions.max_calls),
+              }
+            : {}),
+          ...(linked ? { candidate_id: linked.id, candidate_revision: linked.revision, candidate_approved: true } : {}),
+          ...(checklist ? { checklist, checklist_confirmed: true } : {}),
+        },
+        attachments,
+        explicit_skills: selectedSkills,
+      });
+      if (current !== session.current) return;
+      setInputText('');
+      setPaperUrlInput('');
+      setAttachments([]);
+      setCandidate(undefined);
+      await syncConversation(conv.id).catch(() => setStreamDown(true));
+      void refreshConversations().catch(() => {});
+    } catch (err: any) {
+      showToast(err.message || '发送失败');
+    } finally {
+      busy.current = false;
+      setSending(false);
+    }
+  };
+
+  const handleLaunchPaperTask = async ({
+    venue,
+    action,
+    topic,
+    files,
+  }: {
+    venue: VenueItem;
+    action: 'draft' | 'adapt';
+    topic: string;
+    files: File[];
+  }) => {
+    if (busy.current) return;
+    const current = session.current;
+    busy.current = true;
+    setSending(true);
+    try {
+      const convRes = await api.createConversation({
+        title: `${venue.short_name} · ${action === 'draft' ? '论文起草' : '会议改排'}`,
+        project_id: activeProjectId === 'all' ? 'default' : activeProjectId,
+        workspace_mode: 'paper',
+        workflow_mode: 'auto_pilot',
+        execution_style: 'loop',
+        topology: 'novix_5_agent',
+        compute_target: computeTarget,
+        metadata: { venue_id: venue.id, venue_name: venue.short_name, paper_action: action },
+      });
+      const conv = convRes.conversation;
+      const paths: string[] = [];
+      for (const file of files) paths.push((await api.uploadFile(conv.id, file, 'materials')).path);
+      if (current !== session.current) return;
+      session.current++;
+      setLiveParts([]);
+      setSelectedSkills([]);
+      setSelectedFile(null);
+      setSplitTab('preview');
+      setModelOverride('');
+      setAttachments([]);
+      setInputText('');
+      setWorkflowMode('auto_pilot');
+      setActiveConv(conv);
+      setMessages([]);
+      setView('focused');
+      setTopology('novix_5_agent');
+      setExecutionStyle('loop');
+      setSplitOpen(true);
+
+      const prompt = `[Paper Preparation · ${venue.short_name} (${venue.template_format}) · ${
+        action === 'draft' ? 'Draft a Paper' : 'Adapt to Conference'
+      }]\n目标会议要求：${venue.notes}\n\n研究内容与指令：\n${topic}`;
+      const paperSession = session.current;
+      await api.sendMessage(conv.id, {
+        attachments: paths,
+        text: prompt,
+        mode_params: { venue_id: venue.id, action },
+      });
+      if (session.current === paperSession) await syncConversation(conv.id);
+    } catch (err: any) {
+      showToast(err.message || '启动论文任务失败');
+    } finally {
+      busy.current = false;
+      setSending(false);
+      void refreshConversations().catch(() => {});
+    }
+  };
+
+  const handleCreateProject = async () => {
+    const name = window.prompt('输入新科研项目名称：');
+    if (!name?.trim()) return;
+    try {
+      const res = await api.createProject(name.trim());
+      setProjects((p) => [...p, res.project]);
+      setExpandedProjects((e) => ({ ...e, [res.project.id]: true }));
+      setActiveProjectId(res.project.id);
+      startNewTask();
+      showToast(`已创建项目「${res.project.name}」`);
+    } catch (err: any) {
+      showToast(err.message || '创建项目失败');
+    }
+  };
+
+  const handleRenameProject = async (proj: ProjectItem, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const next = window.prompt('重命名科研项目：', DISPLAY_PROJECT_NAME(proj));
+    if (!next?.trim() || next.trim() === proj.name) return;
+    try {
+      const res = await api.updateProject(proj.id, { name: next.trim() });
+      setProjects((list) => list.map((p) => (p.id === proj.id ? res.project : p)));
+      showToast(`项目已更名为「${res.project.name}」`);
+    } catch (err: any) {
+      showToast(err.message || '重命名项目失败');
+    }
+  };
+
+  const commitRenameConversation = async (cid: string) => {
+    const trimmed = renameDraft.trim();
+    setRenamingConvId(null);
+    if (!trimmed) return;
+    try {
+      const res = await api.updateConversation(cid, { title: trimmed });
+      setConversations((list) => list.map((c) => (c.id === cid ? { ...c, title: res.conversation.title } : c)));
+      if (activeConv?.id === cid) setActiveConv((prev) => (prev ? { ...prev, title: res.conversation.title } : prev));
+    } catch (err: any) {
+      showToast(err.message || '重命名会话失败');
+    }
+  };
+
+  const handleQuickDeleteConv = async (cid: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!window.confirm('删除这条会话记录？（工作区产物文件仍会保留）')) return;
+    try {
+      await api.batchDeleteConversations([cid]);
+      if (activeConv?.id === cid) startNewTask('focused');
+      refreshConversations();
+    } catch (err: any) {
+      showToast(err.message || '删除失败');
+    }
+  };
+
+  const hasTable = attachments.some((path) => /\.(csv|tsv)$/i.test(path));
+  const disabled = sending || uploading || isRunning;
+  const isEmptyChat = messages.length === 0;
+  const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0];
+  const effectiveModel = modelOverride.trim() || config?.chat.model || '未配置模型';
+  const shortStrategyLabel =
+    view === 'auto_discovery' || topology === 'novix_5_agent'
+      ? '探索'
+      : master
+        ? '并行'
+        : executionStyle === 'loop'
+          ? '迭代'
+          : executionStyle === 'discuss'
+            ? '探讨'
+            : executionStyle === 'task'
+              ? '执行'
+              : '高';
+
+  const modeTriggerLabel = workflowMode === 'auto_pilot' ? '默认' : activeModeObj?.label_zh || '默认';
+
+  const filteredSkills = useMemo(
+    () =>
+      skillsCatalog.filter(
+        (s) => s.enabled && `${s.slug} ${s.description}`.toLowerCase().includes(skillPickerQuery.toLowerCase()),
+      ),
+    [skillsCatalog, skillPickerQuery],
+  );
+
+  // Inline slash command suggestions when user starts typing "/"
+  const slashQuery = inputText.startsWith('/') && !inputText.includes('\n') && !inputText.includes(' ') ? inputText.slice(1).toLowerCase() : null;
+  const slashCommands = useMemo(() => {
+    if (slashQuery === null) return [];
+    const base = [
+      { cmd: '/brainstorm ', label: '科研头脑风暴', desc: '进入假说发散、审稿对抗与 brainstorm.md 孵化工作台' },
+      { cmd: '/search ', label: '公开文献检索', desc: '直接检索 OpenAlex / arXiv / PubMed / Crossref（免密钥）' },
+      { cmd: '/analyze', label: '本地数据统计', desc: '对已上传的 CSV / TSV 执行本地描述统计（免密钥）' },
+      { cmd: '/compact', label: '压缩上下文', desc: '总结当前对话释放上下文窗口' },
+    ];
+    return base.filter((c) => c.cmd.toLowerCase().includes(slashQuery) || c.label.includes(slashQuery));
+  }, [slashQuery]);
+
+  const headerTitle =
+    view === 'brainstorm'
+      ? '头脑风暴'
+      : view === 'paper'
+        ? '论文工坊'
+        : view === 'images'
+          ? '科研绘图'
+          : view === 'skills'
+            ? '技能中心'
+            : activeConv?.title || (view === 'auto_discovery' ? '自主探索' : '新会话');
+
+  const canSubmit = !disabled && (Boolean(inputText.trim()) || (workflowMode === 'reproduce_paper' && Boolean(paperUrlInput.trim())));
+
+  // Reusable minimalist floating composer card (used both on Home Hero & Bottom of Active Chat)
+  const renderComposerCard = (compact: boolean) => (
+    <div ref={composerRef} className={`w-full relative ${compact ? 'max-w-[780px] mx-auto' : 'max-w-[710px]'}`}>
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        disabled={uploading || sending}
+        className="hidden"
+        onChange={handleAttachFile}
+      />
+
+      {/* Inline Slash Command Menu */}
+      {slashCommands.length > 0 && (
+        <div
+          className={`dl-popover dl-pop-in absolute left-0 right-0 z-40 rounded-2xl p-1.5 ${
+            compact ? 'bottom-full mb-2' : 'bottom-full mb-2'
+          }`}
+        >
+          <div className="px-3 py-1 text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+            快捷指令
+          </div>
+          {slashCommands.map((item) => (
+            <button
+              key={item.cmd}
+              type="button"
+              onClick={() => {
+                if (item.cmd === '/analyze' || item.cmd === '/compact') {
+                  void handleSend(item.cmd);
+                } else {
+                  setInputText(item.cmd);
+                  textareaRef.current?.focus();
+                }
+              }}
+              className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-left hover:bg-[var(--dl-hover)] transition"
+            >
+              <span className="font-mono text-[13.5px] font-medium" style={{ color: 'var(--dl-text)' }}>
+                {item.cmd.trim()}
+              </span>
+              <span className="text-[13px] truncate" style={{ color: 'var(--dl-text-secondary)' }}>
+                {item.label} · {item.desc}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Main Rounded Floating Card */}
+      <div className={`dl-composer rounded-[24px] ${compact ? 'px-4 pt-3 pb-2.5' : 'px-4 pt-3.5 pb-3'}`}>
+        {/* Conditional Active Chips / Mode Controls / Paper URL (only rendered when active) */}
+        {(selectedSkills.length > 0 ||
+          attachments.length > 0 ||
+          candidate?.project === treeProject ||
+          workflowMode === 'reproduce_paper' ||
+          (activeModeObj && activeModeObj.controls.length > 0 && workflowMode !== 'auto_pilot')) && (
+          <div className="flex flex-wrap items-center gap-1.5 pb-2.5">
+            {candidate?.project === treeProject && (
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12.5px] border"
+                style={{
+                  background: 'var(--dl-accent-soft)',
+                  borderColor: 'var(--dl-accent-border)',
+                  color: 'var(--dl-text)',
+                }}
+              >
+                <Compass className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
+                <span className="max-w-[200px] truncate">{candidate.title}</span>
+                <button type="button" onClick={() => setCandidate(undefined)} className="opacity-60 hover:opacity-100">
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            )}
+            {selectedSkills.map((slug) => (
+              <span
+                key={slug}
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12.5px] font-mono border"
+                style={{
+                  background: 'var(--dl-subtle)',
+                  borderColor: 'var(--dl-border-strong)',
+                  color: 'var(--dl-text)',
+                }}
+              >
+                @{slug}
+                <button
+                  type="button"
+                  onClick={() => setSelectedSkills((s) => s.filter((x) => x !== slug))}
+                  className="opacity-60 hover:opacity-100"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+            {attachments.map((att) => (
+              <span
+                key={att}
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12.5px] font-mono border"
+                style={{
+                  background: 'var(--dl-subtle)',
+                  borderColor: 'var(--dl-border-strong)',
+                  color: 'var(--dl-text-secondary)',
+                }}
+              >
+                <Paperclip className="h-3 w-3" />
+                <span className="max-w-[180px] truncate">{att}</span>
+                <button
+                  type="button"
+                  onClick={() => setAttachments((a) => a.filter((x) => x !== att))}
+                  className="opacity-60 hover:opacity-100"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+            {activeModeObj &&
+              workflowMode !== 'auto_pilot' &&
+              activeModeObj.controls.map((ctrl) => (
+                <label
+                  key={ctrl.key}
+                  className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12.5px] border"
+                  style={{
+                    background: 'var(--dl-subtle)',
+                    borderColor: 'var(--dl-border)',
+                    color: 'var(--dl-text-secondary)',
+                  }}
+                >
+                  <span>{ctrl.label}</span>
+                  <select
+                    value={modeParams[ctrl.key] || ctrl.default}
+                    onChange={(e) => setModeParams((p) => ({ ...p, [ctrl.key]: e.target.value }))}
+                    className="bg-transparent font-medium outline-none cursor-pointer"
+                    style={{ color: 'var(--dl-text)' }}
+                  >
+                    {ctrl.options.map((opt) => (
+                      <option key={opt} value={opt} style={{ background: 'var(--dl-card)', color: 'var(--dl-text)' }}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            {workflowMode === 'reproduce_paper' && (
+              <input
+                value={paperUrlInput}
+                onChange={(e) => setPaperUrlInput(e.target.value)}
+                placeholder="粘贴目标论文 URL 或 DOI（如 https://arxiv.org/abs/2106.09685）"
+                className="w-full mt-1 rounded-xl px-3 py-2 text-[13.5px] font-mono outline-none border"
+                style={{
+                  background: 'var(--dl-subtle)',
+                  borderColor: 'var(--dl-border)',
+                  color: 'var(--dl-text)',
+                }}
+              />
+            )}
+          </div>
+        )}
+
+        {/* Textarea */}
+        <textarea
+          ref={textareaRef}
+          rows={compact ? 1 : 2}
+          value={inputText}
+          onChange={(e) => {
+            const val = e.target.value;
+            setInputText(val);
+            if (val.endsWith('@') && (val.length === 1 || /\s@$/.test(val))) {
+              setSkillPickerQuery('');
+              setOpenPopover('skills');
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void handleSend();
+            }
+          }}
+          placeholder={
+            workflowMode === 'auto_pilot'
+              ? compact
+                ? '继续追问，/ 命令，@ 技能与文件'
+                : '随便问点什么，/ 命令，@ 上下文'
+              : activeModeObj?.placeholder || '描述你的科研目标…'
+          }
+          className="w-full bg-transparent text-[15.5px] leading-[1.6] outline-none resize-none placeholder:text-[var(--dl-text-muted)]"
+          style={{ color: 'var(--dl-text)', minHeight: compact ? 44 : 74 }}
+        />
+
+        {/* Bottom Action Bar inside Floating Card */}
+        <div className="flex items-center justify-between gap-2 pt-2">
+          {/* Left: "+" & Mode trigger */}
+          <div className="flex items-center gap-1 relative">
+            {/* "+" Button */}
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="添加文件、技能或科研工具"
+                onClick={() => setOpenPopover((cur) => (cur === 'plus' ? null : 'plus'))}
+                className="h-8 w-8 rounded-full flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
+                style={{ color: 'var(--dl-text-secondary)' }}
+                title="添加文件、技能或科研工具"
+              >
+                <Plus className="h-[18px] w-[18px]" strokeWidth={1.85} />
+              </button>
+
+              {openPopover === 'plus' && (
+                <div
+                  className={`dl-popover dl-pop-in absolute left-0 z-40 w-64 rounded-2xl p-1.5 space-y-0.5 ${
+                    compact ? 'bottom-10' : 'top-10'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenPopover(null);
+                      fileInputRef.current?.click();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[14px] hover:bg-[var(--dl-hover)] transition text-left"
+                  >
+                    <Paperclip className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
+                    <span>上传文件 / 论文 / 数据表</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSkillPickerQuery('');
+                      setOpenPopover('skills');
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[14px] hover:bg-[var(--dl-hover)] transition text-left"
+                  >
+                    <Package className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
+                    <span>装载 @科研技能</span>
+                    <span className="ml-auto text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                      {skillsCatalog.length}
+                    </span>
+                  </button>
+                  {supportsReplication && activeConv?.workspace_mode !== 'paper' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenPopover(null);
+                        setLabSource(
+                          (view === 'auto_discovery' && candidate?.project === treeProject && candidate.reference) ||
+                            paperUrlInput,
+                        );
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[14px] hover:bg-[var(--dl-hover)] transition text-left"
+                    >
+                      <FlaskConical className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
+                      <span>全文阅读与实验复现</span>
+                    </button>
+                  )}
+                  <div className="my-1 border-t" style={{ borderColor: 'var(--dl-border)' }} />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenPopover(null);
+                      if (inputText.trim()) {
+                        void handleSend('/search ' + inputText.trim().replace(/^\/search\s+/i, ''));
+                      } else {
+                        setInputText('/search ');
+                        textareaRef.current?.focus();
+                      }
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[14px] hover:bg-[var(--dl-hover)] transition text-left"
+                  >
+                    <Search className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
+                    <span>仅检索公开文献</span>
+                  </button>
+                  {hasTable && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenPopover(null);
+                        void handleSend('/analyze');
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[14px] hover:bg-[var(--dl-hover)] transition text-left"
+                    >
+                      <FileSpreadsheet className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
+                      <span>本地表格统计 (/analyze)</span>
+                    </button>
+                  )}
+                  {!isEmptyChat && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenPopover(null);
+                        void handleSend('/compact');
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[14px] hover:bg-[var(--dl-hover)] transition text-left"
+                    >
+                      <Layers className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
+                      <span>压缩上下文 (/compact)</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Skill Picker Popover */}
+              {openPopover === 'skills' && (
+                <div
+                  className={`dl-popover dl-pop-in absolute left-0 z-40 w-80 rounded-2xl p-2.5 space-y-2 ${
+                    compact ? 'bottom-10' : 'top-10'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 px-2">
+                    <Search className="h-3.5 w-3.5" style={{ color: 'var(--dl-text-muted)' }} />
+                    <input
+                      autoFocus
+                      value={skillPickerQuery}
+                      onChange={(e) => setSkillPickerQuery(e.target.value)}
+                      placeholder="搜索科研技能（如 rdkit / slides / arxiv）…"
+                      className="flex-1 bg-transparent text-[13.5px] py-1 outline-none"
+                      style={{ color: 'var(--dl-text)' }}
+                    />
+                  </div>
+                  <div className="max-h-56 overflow-y-auto space-y-0.5 border-t pt-1.5" style={{ borderColor: 'var(--dl-border)' }}>
+                    {filteredSkills.slice(0, 32).map((s) => {
+                      const picked = selectedSkills.includes(s.slug);
+                      return (
+                        <button
+                          key={s.slug}
+                          type="button"
+                          onClick={() => {
+                            setSelectedSkills((prev) =>
+                              prev.includes(s.slug) ? prev.filter((x) => x !== s.slug) : [...prev, s.slug],
+                            );
+                            if (inputText.endsWith('@')) setInputText((t) => t.slice(0, -1));
+                            setOpenPopover(null);
+                          }}
+                          className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-[var(--dl-hover)] transition flex items-start justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-mono text-[13px] font-medium" style={{ color: 'var(--dl-text)' }}>
+                              /{s.slug}
+                            </div>
+                            <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                              {s.description}
+                            </div>
+                          </div>
+                          {picked && <Check className="h-4 w-4 shrink-0 mt-0.5" style={{ color: 'var(--dl-accent)' }} />}
+                        </button>
+                      );
+                    })}
+                    {filteredSkills.length === 0 && (
+                      <div className="py-6 text-center text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
+                        未找到匹配技能
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Workflow Mode Selector ("默认") */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setOpenPopover((cur) => (cur === 'mode' ? null : 'mode'))}
+                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[14px] transition hover:bg-[var(--dl-hover)]"
+                style={{
+                  color: workflowMode === 'auto_pilot' ? 'var(--dl-text-secondary)' : 'var(--dl-text)',
+                  background: workflowMode === 'auto_pilot' ? 'transparent' : 'var(--dl-accent-soft)',
+                  fontWeight: workflowMode === 'auto_pilot' ? 400 : 500,
+                }}
+              >
+                <span>{modeTriggerLabel}</span>
+                {workflowMode !== 'auto_pilot' && <ChevronDown className="h-3.5 w-3.5 opacity-70" />}
+              </button>
+
+              {openPopover === 'mode' && (
+                <div
+                  className={`dl-popover dl-pop-in absolute left-0 z-40 w-[340px] sm:w-[440px] rounded-2xl p-2 ${
+                    compact ? 'bottom-10' : 'top-10'
+                  }`}
+                >
+                  <div className="px-2.5 py-1.5 text-[12.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                    科研工作流模式
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                    {workflowModes.map((m) => {
+                      const active = workflowMode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setWorkflowMode(m.id);
+                            setOpenPopover(null);
+                          }}
+                          className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left transition hover:bg-[var(--dl-hover)]"
+                          style={{
+                            background: active ? 'var(--dl-accent-soft)' : undefined,
+                          }}
+                        >
+                          <span style={{ color: active ? 'var(--dl-accent)' : 'var(--dl-text-secondary)' }}>
+                            {MODE_ICONS[m.icon] || <Sparkles className="h-4 w-4" />}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                              {m.id === 'auto_pilot' ? '默认 · 智能科研' : m.label_zh}
+                            </div>
+                            <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                              {m.name}
+                            </div>
+                          </div>
+                          {active && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-accent)' }} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {uploading && (
+              <span className="text-[13px] pl-1 flex items-center gap-1" style={{ color: 'var(--dl-text-muted)' }}>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> 上传中…
+              </span>
+            )}
+          </div>
+
+          {/* Right: Model & Strategy Trigger + Circular Send / Stop */}
+          <div className="flex items-center gap-2 relative">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setOpenPopover((cur) => (cur === 'strategy' ? null : 'strategy'))}
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[13.5px] transition hover:bg-[var(--dl-hover)] max-w-[240px]"
+              >
+                <span className="truncate font-normal" style={{ color: 'var(--dl-text-secondary)' }}>
+                  {effectiveModel}
+                </span>
+                <span style={{ color: 'var(--dl-text-muted)' }}>·</span>
+                <span className="shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+                  {shortStrategyLabel}
+                </span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+              </button>
+
+              {openPopover === 'strategy' && (
+                <div
+                  className={`dl-popover dl-pop-in absolute right-0 z-40 w-[330px] sm:w-[360px] rounded-2xl p-4 space-y-4 ${
+                    compact ? 'bottom-10' : 'top-10'
+                  }`}
+                >
+                  {/* Model Override */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[13px]">
+                      <span className="font-medium" style={{ color: 'var(--dl-text)' }}>
+                        当前模型
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenPopover(null);
+                          setSettingsInitialTab('chat');
+                          setSettingsOpen(true);
+                        }}
+                        className="text-[12.5px] hover:underline"
+                        style={{ color: 'var(--dl-accent)' }}
+                      >
+                        配置 API
+                      </button>
+                    </div>
+                    <input
+                      value={modelOverride}
+                      disabled={disabled}
+                      onChange={(e) => setModelOverride(e.target.value)}
+                      placeholder={config?.chat.model || '跟随全局配置模型'}
+                      className="w-full rounded-xl px-3 py-2 text-[13.5px] font-mono outline-none border"
+                      style={{
+                        background: 'var(--dl-subtle)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </div>
+
+                  {/* Execution Style Segmented Pills */}
+                  <div className="space-y-1.5">
+                    <div className="text-[13px] font-medium" style={{ color: 'var(--dl-text)' }}>
+                      思考与执行深度
+                    </div>
+                    <div className="grid grid-cols-4 gap-1 p-1 rounded-xl" style={{ background: 'var(--dl-subtle)' }}>
+                      {(
+                        [
+                          ['auto', '自动'],
+                          ['discuss', '探讨'],
+                          ['task', '执行'],
+                          ['loop', '迭代'],
+                        ] as const
+                      ).map(([val, lbl]) => {
+                        const cur = view === 'auto_discovery' ? 'loop' : executionStyle;
+                        const active = cur === val;
+                        return (
+                          <button
+                            key={val}
+                            type="button"
+                            disabled={view === 'auto_discovery'}
+                            onClick={() => setExecutionStyle(val)}
+                            className="py-1.5 rounded-lg text-[13px] transition disabled:opacity-50"
+                            style={{
+                              background: active ? 'var(--dl-card)' : 'transparent',
+                              color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                              fontWeight: active ? 500 : 400,
+                              boxShadow: active ? '0 1px 3px rgba(0,0,0,0.08)' : undefined,
+                            }}
+                          >
+                            {lbl}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Multi-Agent Topology + Compute */}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[12.5px] block" style={{ color: 'var(--dl-text-secondary)' }}>
+                        协同拓扑
+                      </label>
+                      <select
+                        disabled={view === 'auto_discovery' || executionStyle === 'loop'}
+                        value={view === 'auto_discovery' ? 'novix_5_agent' : executionStyle === 'loop' ? 'single' : topology}
+                        onChange={(e) => setTopology(e.target.value as any)}
+                        className="w-full rounded-xl px-2.5 py-2 text-[13px] outline-none border"
+                        style={{
+                          background: 'var(--dl-subtle)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      >
+                        <option value="single">单智能体</option>
+                        <option value="master_worker">主从并行</option>
+                        <option value="novix_5_agent">五角色闭环</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[12.5px] block" style={{ color: 'var(--dl-text-secondary)' }}>
+                        算力设备
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setComputeTarget((c) => (c === 'cpu' ? 'gpu' : 'cpu'))}
+                        className="w-full flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[13px] font-mono border transition"
+                        style={{
+                          background: computeTarget === 'gpu' ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
+                          borderColor: computeTarget === 'gpu' ? 'var(--dl-accent-border)' : 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      >
+                        <Cpu className="h-3.5 w-3.5" />
+                        {computeTarget.toUpperCase()}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Literature Sources */}
+                  <div className="space-y-1.5">
+                    <div className="text-[12.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                      公开文献数据库（/search）
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {['OpenAlex', 'arXiv', 'PubMed', 'Crossref'].map((name) => (
+                        <label
+                          key={name}
+                          className="flex items-center gap-2 text-[13px] cursor-pointer px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)]"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={sources.includes(name)}
+                            onChange={(e) =>
+                              setSources(e.target.checked ? [...sources, name] : sources.filter((s) => s !== name))
+                            }
+                            style={{ accentColor: 'var(--dl-accent)' }}
+                          />
+                          <span>{name}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Loop advanced drawer button */}
+                  {researchEnabled && supportsLoop && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenPopover(null);
+                        setLoopDrawerOpen((v) => !v);
+                      }}
+                      className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13px] border transition hover:bg-[var(--dl-hover)]"
+                      style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                    >
+                      <span className="flex items-center gap-2">
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                        配置迭代轮次与验收标准
+                      </span>
+                      <span style={{ color: 'var(--dl-text-muted)' }}>最多 {loopOptions.max_rounds} 轮</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {isRunning ? (
+              <button
+                type="button"
+                onClick={() => activeConv && api.stopConversation(activeConv.id).catch((e) => showToast(e.message))}
+                className="h-8 px-3 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[13px] font-medium inline-flex items-center gap-1.5 transition"
+                title="停止当前任务"
+              >
+                <Square className="h-3 w-3 fill-current" /> 停止
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label="发送"
+                onClick={() => void handleSend()}
+                disabled={!canSubmit}
+                className="h-8 w-8 rounded-full flex items-center justify-center transition-all duration-150"
+                style={{
+                  backgroundColor: canSubmit
+                    ? 'var(--dl-accent)'
+                    : isDark
+                      ? 'rgba(255,255,255,0.16)'
+                      : '#c4c4c8',
+                  color: canSubmit ? 'var(--dl-accent-fg)' : '#ffffff',
+                  cursor: canSubmit ? 'pointer' : 'default',
+                }}
+                title="发送 (Enter)"
+              >
+                <ArrowUp className="h-4 w-4" strokeWidth={2.2} />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Expandable Loop / Multi-Agent Settings Drawer */}
+      {loopDrawerOpen && researchEnabled && supportsLoop && (
+        <div className="mt-3 dl-fade-up">
+          <LoopSettings
+            master={master}
+            scheduling={scheduling}
+            options={loopOptions}
+            setOptions={setLoopOptions}
+            discovery={isDiscovery}
+            limit={callLimit}
+            disabled={disabled}
+          />
+        </div>
+      )}
+    </div>
+  );
+
+  // Offline / Loading fallback (after splash exits)
+  if (instance === 'offline' && !splashVisible) {
+    return (
+      <main
+        className="h-screen w-screen flex flex-col items-center justify-center gap-4 px-6 text-center"
+        style={{ background: 'var(--dl-bg)', color: 'var(--dl-text)' }}
+      >
+        <div className="text-xl font-semibold">无法连接本机 ProbeLab 科研后端</div>
+        <p className="text-sm max-w-md" style={{ color: 'var(--dl-text-secondary)' }}>
+          请确认后端服务已在本地端口运行，然后重试连接。
+        </p>
+        <button
+          type="button"
+          onClick={() => location.reload()}
+          className="px-5 py-2.5 rounded-full text-sm font-medium transition"
+          style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+        >
+          重新连接
+        </button>
+      </main>
+    );
+  }
+
+  return (
+    <div
+      className="h-screen w-screen overflow-hidden flex"
+      style={{ backgroundColor: 'var(--dl-bg)', color: 'var(--dl-text)' }}
+    >
+      {/* Opening Particle-Halo Splash Screen */}
+      <SplashIntro
+        visible={splashVisible}
+        brandName={appearance.brand_name || 'ProbeLab'}
+      />
+
+      {/* Minimalist Collapsible Left Sidebar (Percho-inspired) */}
+      <aside
+        className="shrink-0 flex flex-col overflow-hidden transition-[width,opacity] duration-200 ease-out select-none"
+        style={{
+          width: sidebarOpen ? 238 : 0,
+          opacity: sidebarOpen ? 1 : 0,
+          backgroundColor: 'var(--dl-sidebar)',
+          borderRight: sidebarOpen ? '1px solid var(--dl-border)' : 'none',
+        }}
+      >
+        <div className="w-[238px] h-full flex flex-col">
+          {/* Top Navigation Items (matching Screenshot 2 spacing & clarity) */}
+          <nav className="px-2.5 pt-3 space-y-0.5">
+            <button
+              type="button"
+              onClick={() => startNewTask('focused', 'auto_pilot')}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
+              style={{
+                color: view === 'focused' && isEmptyChat ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                background: view === 'focused' && isEmptyChat ? 'var(--dl-hover)' : undefined,
+                fontWeight: view === 'focused' && isEmptyChat ? 500 : 400,
+              }}
+            >
+              <SquarePen className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+              <span>新会话</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => switchWorkspace('brainstorm')}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
+              style={{
+                color: view === 'brainstorm' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                backgroundColor: view === 'brainstorm' ? 'var(--dl-hover)' : undefined,
+                fontWeight: view === 'brainstorm' ? 500 : 400,
+              }}
+            >
+              <Lightbulb className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+              <span>头脑风暴</span>
+            </button>
+
+            {scheduling && (
+              <button
+                type="button"
+                onClick={() => setWatchModalOpen(true)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
+                style={{ color: 'var(--dl-text-secondary)' }}
+              >
+                <Clock className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+                <span>定时任务</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => switchWorkspace('auto_discovery')}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
+              style={{
+                color: view === 'auto_discovery' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                background: view === 'auto_discovery' ? 'var(--dl-hover)' : undefined,
+                fontWeight: view === 'auto_discovery' ? 500 : 400,
+              }}
+            >
+              <Compass className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+              <span>自主探索</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => switchWorkspace('paper')}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
+              style={{
+                color: view === 'paper' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                background: view === 'paper' ? 'var(--dl-hover)' : undefined,
+                fontWeight: view === 'paper' ? 500 : 400,
+              }}
+            >
+              <BookOpen className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+              <span>论文工坊</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => switchWorkspace('images')}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
+              style={{
+                color: view === 'images' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                background: view === 'images' ? 'var(--dl-hover)' : undefined,
+                fontWeight: view === 'images' ? 500 : 400,
+              }}
+            >
+              <ImageIcon className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+              <span>科研绘图</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => switchWorkspace('skills')}
+              className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
+              style={{
+                color: view === 'skills' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                background: view === 'skills' ? 'var(--dl-hover)' : undefined,
+                fontWeight: view === 'skills' ? 500 : 400,
+              }}
+            >
+              <span className="flex items-center gap-2.5">
+                <Blocks className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+                <span>技能中心</span>
+              </span>
+              {skillsCatalog.length > 0 && (
+                <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                  {skillsCatalog.length}
+                </span>
+              )}
+            </button>
+          </nav>
+
+          {/* Projects Section ("项目  +") */}
+          <div className="px-4 pt-6 pb-1.5 flex items-center justify-between">
+            <span className="text-[13px] font-normal" style={{ color: 'var(--dl-text-muted)' }}>
+              项目
+            </span>
+            <div className="flex items-center gap-1">
+              {conversations.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBatchMode((v) => !v);
+                    setBatchSelected(new Set());
+                  }}
+                  className="p-1 rounded-md hover:bg-[var(--dl-hover)] transition"
+                  style={{ color: batchMode ? '#e11d48' : 'var(--dl-text-muted)' }}
+                  title="批量管理会话"
+                >
+                  <CheckSquare className="h-3.5 w-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleCreateProject}
+                className="p-1 rounded-md hover:bg-[var(--dl-hover)] transition"
+                style={{ color: 'var(--dl-text-muted)' }}
+                title="新建科研项目"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {batchMode && batchSelected.size > 0 && (
+            <div className="px-3 pb-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const ids = Array.from(batchSelected);
+                  if (!window.confirm(`删除选中的 ${ids.length} 条会话记录？工作区文件将保留。`)) return;
+                  try {
+                    await api.batchDeleteConversations(ids);
+                    if (activeConv && batchSelected.has(activeConv.id)) startNewTask('focused');
+                    setBatchSelected(new Set());
+                    setBatchMode(false);
+                    refreshConversations();
+                  } catch (err: any) {
+                    showToast(err.message);
+                  }
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white py-1.5 text-[13px] font-medium"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> 删除所选 ({batchSelected.size})
+              </button>
+            </div>
+          )}
+
+          {/* Project Folders & Nested Conversations */}
+          <div className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-1">
+            {(projects.length ? projects : [{ id: 'default', name: 'ProbeLab', cwd: '', description: '', created_at: 0 }]).map(
+              (proj) => {
+                const isExpanded = expandedProjects[proj.id] !== false;
+                const projConvs = conversations.filter((c) => (c.project_id || 'default') === proj.id);
+                return (
+                  <div key={proj.id} className="space-y-0.5">
+                    <div
+                      onClick={() => {
+                        setActiveProjectId(proj.id);
+                        setExpandedProjects((prev) => ({ ...prev, [proj.id]: !isExpanded }));
+                      }}
+                      className="group w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[14px] cursor-pointer transition hover:bg-[var(--dl-hover)]"
+                      style={{ color: 'var(--dl-text)' }}
+                    >
+                      {isExpanded ? (
+                        <FolderOpen className="h-[17px] w-[17px] shrink-0" strokeWidth={1.7} style={{ color: 'var(--dl-text-secondary)' }} />
+                      ) : (
+                        <Folder className="h-[17px] w-[17px] shrink-0" strokeWidth={1.7} style={{ color: 'var(--dl-text-secondary)' }} />
+                      )}
+                      <span className="truncate font-normal flex-1">{DISPLAY_PROJECT_NAME(proj)}</span>
+                      {proj.id !== 'default' && (
+                        <button
+                          type="button"
+                          onClick={(e) => void handleRenameProject(proj, e)}
+                          className="opacity-0 group-hover:opacity-100 p-1 rounded-md hover:bg-[var(--dl-hover)] transition"
+                          style={{ color: 'var(--dl-text-muted)' }}
+                          title="重命名项目"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {isExpanded && (
+                      <div className="space-y-0.5">
+                        {projConvs.length === 0 ? (
+                          <div className="pl-9 pr-3 py-1 text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
+                            暂无会话
+                          </div>
+                        ) : (
+                          projConvs.map((c) => {
+                            const selected = activeConv?.id === c.id;
+                            return (
+                              <div
+                                key={c.id}
+                                onClick={() => {
+                                  if (batchMode) {
+                                    if (c.running) return;
+                                    setBatchSelected((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(c.id)) next.delete(c.id);
+                                      else next.add(c.id);
+                                      return next;
+                                    });
+                                  } else {
+                                    void openConversation(c.id);
+                                  }
+                                }}
+                                className="group flex items-center gap-2 pl-8 pr-2 py-1.5 rounded-xl text-[14px] cursor-pointer transition hover:bg-[var(--dl-hover)]"
+                                style={{
+                                  background: selected ? 'var(--dl-hover)' : undefined,
+                                  color: selected ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                                  fontWeight: selected ? 500 : 400,
+                                }}
+                              >
+                                {batchMode && (
+                                  <input
+                                    type="checkbox"
+                                    checked={batchSelected.has(c.id)}
+                                    disabled={!!c.running}
+                                    onChange={() => {}}
+                                    className="accent-rose-500 shrink-0"
+                                  />
+                                )}
+                                {c.running && (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" style={{ color: 'var(--dl-accent)' }} />
+                                )}
+                                {renamingConvId === c.id ? (
+                                  <input
+                                    autoFocus
+                                    value={renameDraft}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onChange={(e) => setRenameDraft(e.target.value)}
+                                    onBlur={() => void commitRenameConversation(c.id)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        void commitRenameConversation(c.id);
+                                      } else if (e.key === 'Escape') {
+                                        setRenamingConvId(null);
+                                      }
+                                    }}
+                                    className="flex-1 min-w-0 rounded-md px-1.5 py-0.5 text-[13.5px] outline-none border"
+                                    style={{
+                                      background: 'var(--dl-card)',
+                                      borderColor: 'var(--dl-accent)',
+                                      color: 'var(--dl-text)',
+                                    }}
+                                  />
+                                ) : (
+                                  <>
+                                    <span
+                                      onDoubleClick={(e) => {
+                                        if (batchMode) return;
+                                        e.stopPropagation();
+                                        setRenamingConvId(c.id);
+                                        setRenameDraft(c.title);
+                                      }}
+                                      className="truncate flex-1"
+                                      title={c.title}
+                                    >
+                                      {c.title}
+                                    </span>
+                                    {!batchMode && !c.running && (
+                                      <div className="opacity-0 group-hover:opacity-100 flex items-center gap-0.5 transition">
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setRenamingConvId(c.id);
+                                            setRenameDraft(c.title);
+                                          }}
+                                          className="p-1 rounded-md hover:bg-[var(--dl-hover)]"
+                                          style={{ color: 'var(--dl-text-muted)' }}
+                                          title="重命名会话"
+                                        >
+                                          <Pencil className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => void handleQuickDeleteConv(c.id, e)}
+                                          className="p-1 rounded-md hover:text-rose-500"
+                                          title="删除会话"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      </div>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              },
+            )}
+          </div>
+
+          {/* Bottom-Left Clean Settings Trigger (matching Screenshot 2) */}
+          <div className="px-2.5 py-3">
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsInitialTab(config && !config.chat.has_api_key ? 'chat' : 'appearance');
+                setSettingsOpen(true);
+              }}
+              className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
+              style={{ color: 'var(--dl-text-secondary)' }}
+            >
+              <span className="flex items-center gap-2.5">
+                <Settings className="h-[17px] w-[17px]" strokeWidth={1.7} />
+                <span>设置</span>
+              </span>
+              {config && !config.chat.has_api_key && (
+                <span
+                  className="text-[12px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300"
+                  title="尚未配置对话大模型 API Key，点击前往配置"
+                >
+                  配置密钥
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Right Main Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Minimalist 48px Top Header (matching Screenshot 1 & 2) */}
+        <header className="h-12 px-3 flex items-center justify-between gap-3 shrink-0 select-none">
+          <div className="flex items-center gap-1 min-w-0">
+            <button
+              type="button"
+              aria-label="切换侧边栏"
+              onClick={() => setSidebarOpen((v) => !v)}
+              className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
+              style={{
+                color: 'var(--dl-text-secondary)',
+                background: !sidebarOpen ? 'var(--dl-subtle)' : undefined,
+              }}
+              title={sidebarOpen ? '收起侧边栏' : '展开侧边栏'}
+            >
+              <PanelLeft className="h-[17px] w-[17px]" strokeWidth={1.75} />
+            </button>
+
+            <button
+              type="button"
+              aria-label="全局搜索"
+              onClick={() => setCommandOpen(true)}
+              className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
+              style={{ color: 'var(--dl-text-secondary)' }}
+              title="搜索会话与功能 (Ctrl+K)"
+            >
+              <Search className="h-[17px] w-[17px]" strokeWidth={1.75} />
+            </button>
+
+            <div className="flex items-center gap-2 pl-2 min-w-0">
+              <span className="text-[13px] font-bold tracking-tight" style={{ color: 'var(--dl-text-muted)' }}>
+                {(appearance.brand_name || 'P')[0].toUpperCase()}
+              </span>
+              <span className="text-[14px] truncate" style={{ color: 'var(--dl-text-secondary)' }}>
+                {headerTitle}
+              </span>
+              {isRunning && (
+                <span
+                  className="h-2 w-2 rounded-full animate-pulse shrink-0"
+                  style={{ background: 'var(--dl-accent)' }}
+                  title="任务运行中"
+                />
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              aria-label="切换浅色或深色主题"
+              onClick={() => handleAppearanceChange(isDark ? 'light' : 'dark', appearance)}
+              className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
+              style={{ color: 'var(--dl-text-secondary)' }}
+              title={isDark ? '切换到浅色模式' : '切换到深色模式'}
+            >
+              {isDark ? <Sun className="h-[17px] w-[17px]" strokeWidth={1.75} /> : <Moon className="h-[17px] w-[17px]" strokeWidth={1.75} />}
+            </button>
+
+            <button
+              type="button"
+              aria-label="新建会话"
+              onClick={() => startNewTask('focused', 'auto_pilot')}
+              className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
+              style={{ color: 'var(--dl-text-secondary)' }}
+              title="新建科研会话"
+            >
+              <Plus className="h-[18px] w-[18px]" strokeWidth={1.75} />
+            </button>
+
+            {(view === 'focused' || view === 'auto_discovery') && (
+              <>
+                <button
+                  type="button"
+                  aria-label="切换终端"
+                  onClick={async () => {
+                    await ensureConversation();
+                    if (splitOpen && splitTab === 'terminal') setSplitOpen(false);
+                    else openSplitWorkbench('terminal');
+                  }}
+                  className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
+                  style={{
+                    color: splitOpen && splitTab === 'terminal' ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
+                    background: splitOpen && splitTab === 'terminal' ? 'var(--dl-accent-soft)' : undefined,
+                  }}
+                  title="打开内置终端 (xterm.js)"
+                >
+                  <TerminalIcon className="h-[17px] w-[17px]" strokeWidth={1.75} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="切换科学分屏工作台"
+                  onClick={async () => {
+                    await ensureConversation();
+                    if (splitOpen && splitTab === 'preview') setSplitOpen(false);
+                    else openSplitWorkbench('preview');
+                  }}
+                  className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
+                  style={{
+                    color: splitOpen && splitTab === 'preview' ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
+                    background: splitOpen && splitTab === 'preview' ? 'var(--dl-accent-soft)' : undefined,
+                  }}
+                  title="打开科学文件与 3D 分屏预览"
+                >
+                  <PanelRight className="h-[17px] w-[17px]" strokeWidth={1.75} />
+                </button>
+              </>
+            )}
+          </div>
+        </header>
+
+        {instance === 'legacy' && (
+          <div className="px-4 py-2 text-[13px] bg-amber-500/15 text-amber-700 dark:text-amber-300 text-center">
+            当前连接的是旧版后端，部分新版指令不可用。
+          </div>
+        )}
+
+        {/* Workspace Body */}
+        <div ref={workspaceRef} className="flex-1 min-h-0 flex overflow-hidden relative">
+          {view === 'brainstorm' ? (
+            <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
+              <BrainstormStudio
+                projectId={activeProjectId}
+                config={config}
+                initialTopic={brainstormSeed}
+                onConsumeInitialTopic={() => setBrainstormSeed('')}
+                onShowToast={showToast}
+                onSendToFocused={(prompt) => {
+                  startNewTask('focused', 'auto_pilot');
+                  setInputText(prompt);
+                  showToast('已带入锁定假说与验证路径，核对后直接发送');
+                  window.setTimeout(() => textareaRef.current?.focus(), 60);
+                }}
+                onPromotedToDiscovery={(pid) => {
+                  setActiveProjectId(pid);
+                  startNewTask('auto_discovery', 'auto_pilot');
+                }}
+                onSendToPaper={(topic) => {
+                  setPaperSeed(topic);
+                  setView('paper');
+                  showToast('已将假说要点送入论文工坊');
+                }}
+                onSendToImages={(prompt) => {
+                  setImageSeed(prompt);
+                  setView('images');
+                  showToast('已生成机制图提示词并转入科研绘图');
+                }}
+              />
+            </div>
+          ) : view === 'paper' ? (
+            <div className="flex-1 overflow-y-auto dl-fade-up">
+              <PaperStudio
+                busy={sending}
+                initialTopic={paperSeed}
+                onConsumeInitialTopic={() => setPaperSeed('')}
+                onLaunchPaperTask={handleLaunchPaperTask}
+              />
+            </div>
+          ) : view === 'images' ? (
+            <div className="flex-1 overflow-y-auto dl-fade-up">
+              <ImageStudio
+                config={config}
+                initialPrompt={imageSeed}
+                onConsumeInitialPrompt={() => setImageSeed('')}
+                onOpenSettings={() => {
+                  setSettingsInitialTab('image');
+                  setSettingsOpen(true);
+                }}
+              />
+            </div>
+          ) : view === 'skills' ? (
+            <div className="flex-1 overflow-y-auto dl-fade-up">
+              <SkillsLab
+                onUseSkillInChat={(slug) => {
+                  setSelectedSkills((prev) => (prev.includes(slug) ? prev : [...prev, slug]));
+                  setView('focused');
+                  showToast(`已将技能 /${slug} 装载至当前科研对话`);
+                }}
+              />
+            </div>
+          ) : (
+            <>
+              {/* Main Chat / Serene Home Column */}
+              <main className="flex-1 min-w-0 flex flex-col overflow-hidden">
+                {isEmptyChat ? (
+                  /* Serene Minimalist Home Canvas (exact Percho aesthetic) */
+                  <div className="flex-1 overflow-y-auto flex flex-col items-center justify-center px-4 sm:px-8 py-10">
+                    <div className="w-full max-w-[760px] flex flex-col items-center dl-fade-up">
+                      {/* Hero Headline */}
+                      <h1 className="text-[30px] sm:text-[38px] tracking-[-0.025em] leading-tight text-center mb-9 select-none font-normal">
+                        <span style={{ color: 'var(--dl-text-muted)' }}>
+                          {appearance.brand_name || 'ProbeLab'}
+                        </span>{' '}
+                        <span style={{ color: 'var(--dl-text)' }}>
+                          {view === 'auto_discovery'
+                            ? '自主探索，严谨验证'
+                            : appearance.hero_slogan || '做你所想，严谨致知'}
+                        </span>
+                      </h1>
+
+                      {/* Floating Composer Card */}
+                      {renderComposerCard(false)}
+
+                      {/* Below-Composer Minimal Context Bar ("DeepLab ⌄ / ⎇ 专注科研 ⌄") */}
+                      <div className="mt-5 flex flex-wrap items-center justify-center gap-2 text-[13.5px] select-none">
+                        {/* Project Switcher */}
+                        <div className="relative" data-dl-popover-anchor>
+                          <button
+                            type="button"
+                            onClick={() => setOpenPopover((cur) => (cur === 'project' ? null : 'project'))}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg transition hover:bg-[var(--dl-hover)]"
+                            style={{ color: 'var(--dl-text-secondary)' }}
+                          >
+                            <span>{DISPLAY_PROJECT_NAME(activeProject)}</span>
+                            <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                          </button>
+
+                          {openPopover === 'project' && (
+                            <div className="dl-popover dl-pop-in absolute left-1/2 -translate-x-1/2 top-9 z-40 w-56 rounded-2xl p-1.5 space-y-0.5">
+                              {projects.map((p) => (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveProjectId(p.id);
+                                    setOpenPopover(null);
+                                  }}
+                                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)] transition"
+                                >
+                                  <span className="truncate">{DISPLAY_PROJECT_NAME(p)}</span>
+                                  {activeProjectId === p.id && (
+                                    <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
+                                  )}
+                                </button>
+                              ))}
+                              <div className="my-1 border-t" style={{ borderColor: 'var(--dl-border)' }} />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenPopover(null);
+                                  void handleCreateProject();
+                                }}
+                                className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)] transition"
+                                style={{ color: 'var(--dl-accent)' }}
+                              >
+                                <Plus className="h-3.5 w-3.5" /> 新建科研项目
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <span style={{ color: 'var(--dl-border-strong)' }}>/</span>
+
+                        {/* Workspace / Mode Switcher */}
+                        <div className="relative" data-dl-popover-anchor>
+                          <button
+                            type="button"
+                            onClick={() => setOpenPopover((cur) => (cur === 'workspace' ? null : 'workspace'))}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition hover:bg-[var(--dl-hover)]"
+                            style={{ color: 'var(--dl-text-secondary)' }}
+                          >
+                            <GitBranch className="h-3.5 w-3.5 opacity-75" />
+                            <span>{view === 'auto_discovery' ? '自主探索' : '专注科研'}</span>
+                            <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                          </button>
+
+                          {openPopover === 'workspace' && (
+                            <div className="dl-popover dl-pop-in absolute left-1/2 -translate-x-1/2 top-9 z-40 w-56 rounded-2xl p-1.5 space-y-0.5">
+                              <button
+                                type="button"
+                                onClick={() => switchWorkspace('focused')}
+                                className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)]"
+                              >
+                                <span>专注科研</span>
+                                {view === 'focused' && <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => switchWorkspace('brainstorm')}
+                                className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)]"
+                              >
+                                <Lightbulb className="h-3.5 w-3.5" /> 科研头脑风暴
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => switchWorkspace('auto_discovery')}
+                                className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)]"
+                              >
+                                <span>自主探索 (5-Agent)</span>
+                                {view === 'auto_discovery' && <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />}
+                              </button>
+                              {supportsReplication && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenPopover(null);
+                                    setLabSource(paperUrlInput || '');
+                                  }}
+                                  className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)]"
+                                >
+                                  <FlaskConical className="h-3.5 w-3.5" /> 全文与实验复现
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => switchWorkspace('paper')}
+                                className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)]"
+                              >
+                                <BookOpen className="h-3.5 w-3.5" /> 论文工坊
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {caseGallery.length > 0 && (
+                          <>
+                            <span style={{ color: 'var(--dl-border-strong)' }}>·</span>
+                            <button
+                              type="button"
+                              onClick={() => setShowInspiration((v) => !v)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg transition hover:bg-[var(--dl-hover)]"
+                              style={{ color: showInspiration ? 'var(--dl-text)' : 'var(--dl-text-muted)' }}
+                            >
+                              <span>灵感案例</span>
+                              {showInspiration ? (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </>
+                        )}
+                      </div>
+
+                      {/* Auto-Discovery Exploration Tree Entry (only shown when in Auto-Discovery view) */}
+                      {supportsTree && view === 'auto_discovery' && (
+                        <div className="w-full max-w-[710px] mt-7 dl-fade-up">
+                          <Exploration
+                            key={treeProject}
+                            project={treeProject}
+                            scheduling={scheduling}
+                            cid={activeConv?.id}
+                            files={attachments}
+                            attach={handleAttachFile}
+                            hasModel={Boolean(config?.chat.has_api_key)}
+                            model={modelOverride}
+                            disabled={disabled}
+                            openConversation={openConversation}
+                            active={candidate?.project === treeProject ? candidate.id : undefined}
+                            choose={(node, revision) => {
+                              setInputText(node.task);
+                              setWorkflowMode('auto_pilot');
+                              setLoopOptions((prev) => ({ ...prev, criteria: node.criteria }));
+                              const reference = 'reference' in node && typeof node.reference === 'string' ? node.reference : '';
+                              setCandidate({ id: node.id, revision, project: treeProject, title: node.title, reference });
+                              if (node.file_cid && node.file_cid === activeConv?.id) {
+                                setAttachments((old) => [...new Set([...old, ...node.files])]);
+                              }
+                              showToast('已填入研究目标与验收标准，核对后直接发送');
+                            }}
+                          />
+                        </div>
+                      )}
+
+                      {/* Optional Collapsible Research Inspiration Drawer (hidden by default for maximum serenity) */}
+                      {showInspiration && (
+                        <div className="w-full max-w-[710px] mt-8 space-y-4 dl-fade-up">
+                          {venues[0] && (
+                            <div className="dl-card rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
+                              <div className="text-[13.5px] truncate" style={{ color: 'var(--dl-text-secondary)' }}>
+                                <strong style={{ color: 'var(--dl-text)' }}>{venues[0].short_name}</strong> · 距截稿还有{' '}
+                                <span style={{ color: 'var(--dl-accent)', fontWeight: 500 }}>{venues[0].days_left} 天</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => switchWorkspace('paper')}
+                                className="inline-flex items-center gap-1 text-[13px] font-medium shrink-0 hover:underline"
+                                style={{ color: 'var(--dl-accent)' }}
+                              >
+                                前往论文工坊 <ArrowRight className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          )}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            {caseGallery.slice(0, 6).map((item, idx) => (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => {
+                                  setWorkflowMode(item.workflow_mode);
+                                  setInputText(item.prompt);
+                                  setShowInspiration(false);
+                                  textareaRef.current?.focus();
+                                }}
+                                className="dl-card rounded-2xl p-4 text-left transition hover:border-[var(--dl-border-strong)] space-y-1.5"
+                              >
+                                <div className="text-[12.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                                  {item.tag}
+                                </div>
+                                <div className="text-[14.5px] font-medium leading-snug" style={{ color: 'var(--dl-text)' }}>
+                                  {item.title}
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  /* Active Conversation Stream + Floating Bottom Composer */
+                  <>
+                    <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
+                      <div className="max-w-[780px] mx-auto">
+                        <MessageStream
+                          onRead={
+                            supportsReplication && !disabled && activeConv?.workspace_mode !== 'paper'
+                              ? setLabSource
+                              : undefined
+                          }
+                          onUse={(text) => setInputText((old) => (old ? `${old}\n${text}` : text))}
+                          messages={messages}
+                          liveParts={liveParts}
+                          isRunning={isRunning}
+                          onOpenArtifact={(path) => {
+                            openSplitWorkbench('preview', path);
+                            setFileRefreshSignal((n) => n + 1);
+                          }}
+                        />
+                        <div ref={bottomRef} />
+                      </div>
+                    </div>
+
+                    <div className="px-4 sm:px-8 pb-5 pt-2 shrink-0">
+                      {streamDown && (
+                        <div className="max-w-[780px] mx-auto mb-2 text-[13px] text-amber-600 dark:text-amber-400">
+                          正在恢复实时任务流连接…
+                        </div>
+                      )}
+                      {renderComposerCard(true)}
+                    </div>
+                  </>
+                )}
+              </main>
+
+              {/* Resizable Split-Pane Scientific File Workbench */}
+              {splitOpen && activeConv && (
+                <>
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    title="拖动调整分屏宽度，双击恢复默认"
+                    onMouseDown={() => {
+                      draggingRef.current = true;
+                      document.body.style.cursor = 'col-resize';
+                    }}
+                    onDoubleClick={() => {
+                      setSplitRatio(0.48);
+                      localStorage.setItem(SPLIT_PREF_KEY, '0.48');
+                    }}
+                    className="w-1.5 cursor-col-resize transition hover:bg-[var(--dl-accent-soft)] flex items-center justify-center shrink-0"
+                    style={{ borderLeft: '1px solid var(--dl-border)' }}
+                  >
+                    <div className="w-0.5 h-10 rounded-full opacity-35" style={{ background: 'var(--dl-text-muted)' }} />
+                  </div>
+                  <section
+                    style={{ width: `${Math.round(splitRatio * 100)}%` }}
+                    className="min-w-[360px] max-w-[78%] h-full shrink-0"
+                  >
+                    <React.Suspense
+                      fallback={
+                        <div className="p-6 text-[14px]" style={{ color: 'var(--dl-text-muted)' }}>
+                          正在加载科学分屏工作台…
+                        </div>
+                      }
+                    >
+                      <SplitFileWorkbench
+                        key={activeConv.id}
+                        conversationId={activeConv.id}
+                        selectedPath={selectedFile}
+                        onSelectPath={setSelectedFile}
+                        onClose={() => setSplitOpen(false)}
+                        refreshSignal={fileRefreshSignal}
+                        initialTab={splitTab}
+                      />
+                    </React.Suspense>
+                  </section>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Global Command Palette (Ctrl+K) */}
+      <CommandPalette
+        open={commandOpen}
+        onClose={() => setCommandOpen(false)}
+        conversations={conversations}
+        workflowModes={workflowModes}
+        onSelectConversation={(id) => void openConversation(id)}
+        onNewSession={startNewTask}
+        onNavigate={switchWorkspace}
+        onOpenWatch={() => setWatchModalOpen(true)}
+        onOpenReplication={() => setLabSource('')}
+        onOpenSettings={() => {
+          setSettingsInitialTab('appearance');
+          setSettingsOpen(true);
+        }}
+        supportsSchedule={scheduling}
+        supportsReplication={supportsReplication}
+      />
+
+      {/* Scheduled Background Watch Modal (Sidebar "定时任务") */}
+      {scheduling && (
+        <BackgroundWatch
+          project={treeProject}
+          hasModel={Boolean(config?.chat.has_api_key)}
+          go={(cid) => void openConversation(cid)}
+          refreshTree={() => void refreshConversations()}
+          externalOpen={watchModalOpen}
+          onExternalClose={() => setWatchModalOpen(false)}
+          hideTrigger
+        />
+      )}
+
+      {/* Fulltext & Experiment Replication Lab Modal */}
+      {labSource !== undefined && (
+        <ReplicationLab
+          files={attachments}
+          initialURL={labSource}
+          hasModel={!!config?.chat.has_api_key}
+          busy={uploading || sending}
+          upload={handleAttachFile}
+          close={() => setLabSource(undefined)}
+          candidate={view === 'auto_discovery' && candidate?.project === treeProject ? candidate.title : undefined}
+          start={startReplication}
+        />
+      )}
+
+      {/* Pre-execution Checklist Modal for Loop */}
+      {pendingLoop && (
+        <Checklist
+          task={pendingLoop.task}
+          items={
+            checks.length
+              ? checks
+              : [
+                  loopOptions.criteria.trim().slice(0, 240) || '用本轮实际工具证据支持关键判断',
+                  '核对数据来源和复现步骤，指出结论适用范围与局限',
+                ]
+          }
+          close={() => setPendingLoop(undefined)}
+          confirm={(items) => {
+            setPendingLoop(undefined);
+            if (session.current !== pendingLoop.session) return;
+            setChecks(items);
+            void handleSend(pendingLoop.raw, pendingLoop.mode, items);
+          }}
+        />
+      )}
+
+      {/* Release-Grade Tabbed Settings Modal (Appearance + Dual-Track Models + Workspace) */}
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsInitialTab}
+        onClose={() => setSettingsOpen(false)}
+        config={config}
+        themeMode={themeMode}
+        appearance={appearance}
+        hardware={hardware}
+        onAppearanceChange={handleAppearanceChange}
+        onReplaySplash={() => {
+          setSettingsOpen(false);
+          setSplashVisible(true);
+          window.setTimeout(() => setSplashVisible(false), 1450);
+        }}
+        onSaved={(c) => {
+          setConfig(c);
+          showToast('设置已保存并生效');
+        }}
+      />
+
+      {/* Minimalist Floating Toast */}
+      {toast && (
+        <div className="dl-popover dl-pop-in fixed top-14 right-5 z-50 rounded-full px-4 py-2 text-[13.5px] flex items-center gap-2">
+          <span className="h-2 w-2 rounded-full" style={{ background: 'var(--dl-accent)' }} />
+          <span style={{ color: 'var(--dl-text)' }}>{toast}</span>
+        </div>
+      )}
+    </div>
+  );
+}

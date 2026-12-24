@@ -1,0 +1,84 @@
+{
+  "browser": {
+    "mode": "launch",
+    "executable_path": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "headless": true
+  },
+  "start_url": {
+    "url": "http://127.0.0.1:18767/"
+  },
+  "actions": [
+    {
+      "step_id": "ready",
+      "action": "wait_for_timeout",
+      "duration_ms": 2300
+    },
+    {
+      "step_id": "key",
+      "action": "fill",
+      "locator": {
+        "kind": "css",
+        "selector": "textarea[placeholder*=\"文献主题\"]"
+      },
+      "value": {
+        "source": "literal",
+        "value": "10.32614/RJ-2022-020"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "lookup",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "仅检索文献"
+      },
+      "timeout_ms": 21000
+    },
+    {
+      "step_id": "choose",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "读取全文或复现实验"
+      },
+      "timeout_ms": 21000
+    },
+    {
+      "step_id": "phrase",
+      "action": "fill",
+      "locator": {
+        "kind": "css",
+        "selector": "input[placeholder*=\"相邻的原文\"]"
+      },
+      "value": {
+        "source": "literal",
+        "value": "88.15%"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "build",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "建立全文索引"
+      },
+      "timeout_ms": 21000
+    },
+    {
+      "step_id": "extract",
+      "action": "wait_for_timeout",
+      "duration_ms": 15000
+    }
+  ],
+  "capture": {
+    "after_each_step": [
+      "accessibility",
+      "url"
+    ]
+  }
+}

@@ -1,0 +1,98 @@
+{
+  "browser": {
+    "mode": "launch",
+    "executable_path": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "headless": true
+  },
+  "start_url": {
+    "url": "http://127.0.0.1:18767/"
+  },
+  "actions": [
+    {
+      "step_id": "ready",
+      "action": "wait_for_timeout",
+      "duration_ms": 2600
+    },
+    {
+      "step_id": "auto",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "Auto-Discovery"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "criteria",
+      "action": "fill",
+      "locator": {
+        "kind": "css",
+        "selector": "fieldset textarea"
+      },
+      "value": {
+        "source": "literal",
+        "value": "检查科研结论和数据来源"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "review",
+      "action": "check",
+      "locator": {
+        "kind": "role",
+        "role": "checkbox",
+        "name": "计划完成后暂停"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "task",
+      "action": "fill",
+      "locator": {
+        "kind": "css",
+        "selector": "textarea:not(fieldset textarea)"
+      },
+      "value": {
+        "source": "literal",
+        "value": "本地验收，分析合成样本的缺失比例。"
+      },
+      "timeout_ms": 9000
+    },
+    {
+      "step_id": "run",
+      "action": "click",
+      "locator": {
+        "kind": "css",
+        "selector": "button[title^=发送任务]"
+      },
+      "timeout_ms": 9000
+    },
+    {
+      "step_id": "checkpoint",
+      "action": "wait_for_timeout",
+      "duration_ms": 2100
+    },
+    {
+      "step_id": "resume",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "继续研究"
+      },
+      "timeout_ms": 10500
+    },
+    {
+      "step_id": "delivery",
+      "action": "wait_for_timeout",
+      "duration_ms": 6500
+    }
+  ],
+  "capture": {
+    "after_each_step": [
+      "accessibility",
+      "url"
+    ]
+  }
+}

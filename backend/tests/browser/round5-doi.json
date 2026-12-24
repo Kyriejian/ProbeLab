@@ -1,0 +1,147 @@
+{
+  "browser": {
+    "mode": "launch",
+    "executable_path": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "headless": true
+  },
+  "start_url": {
+    "url": "http://127.0.0.1:18767/"
+  },
+  "actions": [
+    {
+      "step_id": "ready",
+      "action": "wait_for_timeout",
+      "duration_ms": 2600
+    },
+    {
+      "step_id": "auto",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "Auto-Discovery"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "treeReady",
+      "action": "wait_for_timeout",
+      "duration_ms": 650
+    },
+    {
+      "step_id": "watch",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "后台持续探索 未启用 设置与历史"
+      },
+      "timeout_ms": 8200
+    },
+    {
+      "step_id": "mode",
+      "action": "select_option",
+      "locator": {
+        "kind": "css",
+        "selector": "section[aria-label=\"后台持续探索\"] select:has(option[value=literature])"
+      },
+      "timeout_ms": 10000,
+      "value": {
+        "source": "literal",
+        "value": "literature"
+      }
+    },
+    {
+      "step_id": "doi",
+      "action": "fill",
+      "locator": {
+        "kind": "css",
+        "selector": "section[aria-label=\"后台持续探索\"] input[placeholder*=\"forecasting\"]"
+      },
+      "timeout_ms": 10000,
+      "value": {
+        "source": "literal",
+        "value": "10.1023/A:1010933404324"
+      }
+    },
+    {
+      "step_id": "cpu",
+      "action": "check",
+      "locator": {
+        "kind": "css",
+        "selector": "section[aria-label=\"后台持续探索\"] label.text-teal-200 input[type=checkbox]"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "consent",
+      "action": "check",
+      "locator": {
+        "kind": "css",
+        "selector": "section[aria-label=\"后台持续探索\"] label.text-amber-200 input[type=checkbox]"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "enable",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "启用计划"
+      },
+      "timeout_ms": 8200
+    },
+    {
+      "step_id": "refresh",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "立即刷新"
+      },
+      "timeout_ms": 8200
+    },
+    {
+      "step_id": "runLocal",
+      "action": "wait_for_timeout",
+      "duration_ms": 20000
+    },
+    {
+      "step_id": "stop",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "关闭并停止后台任务"
+      },
+      "timeout_ms": 8200
+    },
+    {
+      "step_id": "stopped",
+      "action": "wait_for_timeout",
+      "duration_ms": 500
+    },
+    {
+      "step_id": "results",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "查看任务"
+      },
+      "timeout_ms": 8000
+    },
+    {
+      "step_id": "report",
+      "action": "wait_for_timeout",
+      "duration_ms": 3000
+    }
+  ],
+  "capture": {
+    "after_each_step": [
+      "accessibility",
+      "url"
+    ]
+  }
+}

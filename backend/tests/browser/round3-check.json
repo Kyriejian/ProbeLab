@@ -1,0 +1,86 @@
+{
+  "browser": {
+    "mode": "launch",
+    "executable_path": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "headless": true
+  },
+  "start_url": {
+    "url": "http://127.0.0.1:18768/"
+  },
+  "actions": [
+    {
+      "step_id": "ready",
+      "action": "wait_for_timeout",
+      "duration_ms": 2600
+    },
+    {
+      "step_id": "loop",
+      "action": "select_option",
+      "locator": {
+        "kind": "css",
+        "selector": "select[title=执行策略]"
+      },
+      "value": {
+        "source": "literal",
+        "value": "loop"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "task",
+      "action": "fill",
+      "locator": {
+        "kind": "css",
+        "selector": "textarea:not(fieldset textarea)"
+      },
+      "value": {
+        "source": "literal",
+        "value": "本地验收，分析合成样本的缺失比例。"
+      },
+      "timeout_ms": 9000
+    },
+    {
+      "step_id": "run",
+      "action": "click",
+      "locator": {
+        "kind": "css",
+        "selector": "button[title^=发送任务]"
+      },
+      "timeout_ms": 9000
+    },
+    {
+      "step_id": "list",
+      "action": "fill",
+      "locator": {
+        "kind": "css",
+        "selector": "section[role=dialog] textarea"
+      },
+      "value": {
+        "source": "literal",
+        "value": "核查实际样本数\n核查缺失率"
+      },
+      "timeout_ms": 6000
+    },
+    {
+      "step_id": "confirm",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "确认清单并开始"
+      },
+      "timeout_ms": 6500
+    },
+    {
+      "step_id": "delivery",
+      "action": "wait_for_timeout",
+      "duration_ms": 6500
+    }
+  ],
+  "capture": {
+    "after_each_step": [
+      "accessibility",
+      "url"
+    ]
+  }
+}

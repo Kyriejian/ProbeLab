@@ -1,0 +1,155 @@
+{
+  "browser": {
+    "mode": "launch",
+    "executable_path": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "headless": true
+  },
+  "start_url": {
+    "url": "http://127.0.0.1:18767/"
+  },
+  "actions": [
+    {
+      "step_id": "ready",
+      "action": "wait_for_timeout",
+      "duration_ms": 2600
+    },
+    {
+      "step_id": "auto",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "Auto-Discovery"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "treeReady",
+      "action": "wait_for_timeout",
+      "duration_ms": 650
+    },
+    {
+      "step_id": "open",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "研究探索空间 设置研究背景，发现候选任务 开始探索"
+      },
+      "timeout_ms": 6500
+    },
+    {
+      "step_id": "topic",
+      "action": "fill",
+      "locator": {
+        "kind": "css",
+        "selector": "input[placeholder^=如]"
+      },
+      "value": {
+        "source": "literal",
+        "value": "气象数据缺失率"
+      },
+      "timeout_ms": 6000
+    },
+    {
+      "step_id": "grow",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "本地生成候选"
+      },
+      "timeout_ms": 6500
+    },
+    {
+      "step_id": "roam",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "Roam · 探索树"
+      },
+      "timeout_ms": 6500
+    },
+    {
+      "step_id": "pilot",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "Pilot · 待审批"
+      },
+      "timeout_ms": 6500
+    },
+    {
+      "step_id": "approve",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "采用并编辑"
+      },
+      "timeout_ms": 6500
+    },
+    {
+      "step_id": "review",
+      "action": "check",
+      "locator": {
+        "kind": "role",
+        "role": "checkbox",
+        "name": "计划完成后暂停"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "run",
+      "action": "click",
+      "locator": {
+        "kind": "css",
+        "selector": "button[title^=发送任务]"
+      },
+      "timeout_ms": 9000
+    },
+    {
+      "step_id": "checkpoint",
+      "action": "wait_for_timeout",
+      "duration_ms": 2100
+    },
+    {
+      "step_id": "resume",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "继续研究"
+      },
+      "timeout_ms": 10500
+    },
+    {
+      "step_id": "delivery",
+      "action": "wait_for_timeout",
+      "duration_ms": 6500
+    },
+    {
+      "step_id": "reopen",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "研究探索空间 5 个待审批 · 6 个分支 查看探索树"
+      },
+      "timeout_ms": 6000
+    },
+    {
+      "step_id": "finalTree",
+      "action": "wait_for_timeout",
+      "duration_ms": 750
+    }
+  ],
+  "capture": {
+    "after_each_step": [
+      "accessibility",
+      "url"
+    ]
+  }
+}

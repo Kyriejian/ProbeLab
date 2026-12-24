@@ -1,0 +1,73 @@
+{
+  "browser": {
+    "mode": "launch",
+    "executable_path": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "headless": true
+  },
+  "start_url": {
+    "url": "http://127.0.0.1:18767/"
+  },
+  "actions": [
+    {
+      "step_id": "ready",
+      "action": "wait_for_timeout",
+      "duration_ms": 2700
+    },
+    {
+      "step_id": "open",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "全文与实验复现"
+      },
+      "timeout_ms": 30000
+    },
+    {
+      "step_id": "pause",
+      "action": "check",
+      "locator": {
+        "kind": "role",
+        "role": "checkbox",
+        "name": "制定计划后暂停，先查看原文位置"
+      },
+      "timeout_ms": 30000
+    },
+    {
+      "step_id": "start",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "开始复现"
+      },
+      "timeout_ms": 30000
+    },
+    {
+      "step_id": "compute",
+      "action": "wait_for_timeout",
+      "duration_ms": 12500
+    },
+    {
+      "step_id": "resume",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "继续研究"
+      },
+      "timeout_ms": 30000
+    },
+    {
+      "step_id": "report",
+      "action": "wait_for_timeout",
+      "duration_ms": 5600
+    }
+  ],
+  "capture": {
+    "after_each_step": [
+      "accessibility",
+      "url"
+    ]
+  }
+}

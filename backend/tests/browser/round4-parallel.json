@@ -1,0 +1,221 @@
+{
+  "browser": {
+    "mode": "launch",
+    "executable_path": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "headless": true
+  },
+  "start_url": {
+    "url": "http://127.0.0.1:18767/"
+  },
+  "actions": [
+    {
+      "step_id": "ready",
+      "action": "wait_for_timeout",
+      "duration_ms": 2600
+    },
+    {
+      "step_id": "auto",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "Auto-Discovery"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "treeReady",
+      "action": "wait_for_timeout",
+      "duration_ms": 650
+    },
+    {
+      "step_id": "open",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "研究探索空间 设置研究背景，发现候选任务 开始探索"
+      },
+      "timeout_ms": 6500
+    },
+    {
+      "step_id": "topic",
+      "action": "fill",
+      "locator": {
+        "kind": "css",
+        "selector": "input[placeholder^=如]"
+      },
+      "value": {
+        "source": "literal",
+        "value": "气象数据缺失率"
+      },
+      "timeout_ms": 6000
+    },
+    {
+      "step_id": "save",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "保存背景"
+      },
+      "timeout_ms": 8200
+    },
+    {
+      "step_id": "saved",
+      "action": "wait_for_timeout",
+      "duration_ms": 600
+    },
+    {
+      "step_id": "close",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "关闭探索空间"
+      },
+      "timeout_ms": 8200
+    },
+    {
+      "step_id": "watch",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "后台持续探索 未启用 设置与历史"
+      },
+      "timeout_ms": 8200
+    },
+    {
+      "step_id": "enable",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "启用计划"
+      },
+      "timeout_ms": 8200
+    },
+    {
+      "step_id": "refresh",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "立即刷新"
+      },
+      "timeout_ms": 8200
+    },
+    {
+      "step_id": "done",
+      "action": "wait_for_timeout",
+      "duration_ms": 900
+    },
+    {
+      "step_id": "stop",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "关闭并停止后台任务"
+      },
+      "timeout_ms": 8200
+    },
+    {
+      "step_id": "stopped",
+      "action": "wait_for_timeout",
+      "duration_ms": 500
+    },
+    {
+      "step_id": "return",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "关闭计划设置"
+      },
+      "timeout_ms": 8200
+    },
+    {
+      "step_id": "parallel",
+      "action": "check",
+      "locator": {
+        "kind": "role",
+        "role": "checkbox",
+        "name": "多智能体并行调度"
+      },
+      "timeout_ms": 8200
+    },
+    {
+      "step_id": "custom",
+      "action": "select_option",
+      "locator": {
+        "kind": "css",
+        "selector": "fieldset select:has(option[value=custom])"
+      },
+      "value": {
+        "source": "literal",
+        "value": "custom"
+      },
+      "timeout_ms": 8000
+    },
+    {
+      "step_id": "goal",
+      "action": "fill",
+      "locator": {
+        "kind": "css",
+        "selector": "textarea:not(fieldset textarea)"
+      },
+      "value": {
+        "source": "literal",
+        "value": "核对 sample.csv 的缺失率"
+      },
+      "timeout_ms": 8000
+    },
+    {
+      "step_id": "review",
+      "action": "check",
+      "locator": {
+        "kind": "role",
+        "role": "checkbox",
+        "name": "计划完成后暂停"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "step_id": "run",
+      "action": "click",
+      "locator": {
+        "kind": "css",
+        "selector": "button[title^=发送任务]"
+      },
+      "timeout_ms": 9000
+    },
+    {
+      "step_id": "checkpoint",
+      "action": "wait_for_timeout",
+      "duration_ms": 2100
+    },
+    {
+      "step_id": "resume",
+      "action": "click",
+      "locator": {
+        "kind": "role",
+        "role": "button",
+        "name": "继续研究"
+      },
+      "timeout_ms": 10500
+    },
+    {
+      "step_id": "delivery",
+      "action": "wait_for_timeout",
+      "duration_ms": 6500
+    }
+  ],
+  "capture": {
+    "after_each_step": [
+      "accessibility",
+      "url"
+    ]
+  }
+}
