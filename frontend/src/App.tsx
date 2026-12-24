@@ -1693,6 +1693,7 @@ export default function App() {
               {openPopover === 'strategy' && (
                 <RuntimeModelPicker
                   anchorRef={pickerTriggerRef}
+                  preferredSide={compact ? 'top' : 'bottom'}
                   config={config}
                   cliAgents={cliAgents}
                   refreshingCli={refreshingCli}
