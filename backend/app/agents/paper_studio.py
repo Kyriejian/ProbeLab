@@ -391,6 +391,8 @@ def extract_csv_ground_truth(file_path: Path) -> dict[str, Any]:
                 pass
 
     columns_summary: list[dict[str, Any]] = []
+    derived_nums: list[float] = []
+    seen_derived: set[float] = set()
     for idx, name in enumerate(headers):
         vals = col_values[idx]
         if vals:
@@ -403,6 +405,22 @@ def extract_csv_ground_truth(file_path: Path) -> dict[str, Any]:
                 if sv not in seen_nums:
                     seen_nums.add(sv)
                     all_nums.append(sv)
+            # Compute mathematically grounded pairwise deltas & ratios for compact benchmark tables
+            if 2 <= len(vals) <= 25:
+                for i_a in range(len(vals)):
+                    for i_b in range(i_a + 1, len(vals)):
+                        va, vb = vals[i_a], vals[i_b]
+                        for cand in (
+                            abs(va - vb),
+                            (abs(va - vb) / abs(vb) * 100.0) if abs(vb) > 1e-9 else None,
+                            (abs(va - vb) / abs(va) * 100.0) if abs(va) > 1e-9 else None,
+                            (max(abs(va), abs(vb)) / min(abs(va), abs(vb))) if min(abs(va), abs(vb)) > 1e-9 else None,
+                        ):
+                            if cand is not None:
+                                rc = round(cand, 4)
+                                if rc not in seen_derived and len(derived_nums) < 400:
+                                    seen_derived.add(rc)
+                                    derived_nums.append(rc)
             columns_summary.append(
                 {
                     "name": name,
@@ -432,6 +450,7 @@ def extract_csv_ground_truth(file_path: Path) -> dict[str, Any]:
         "columns": columns_summary,
         "sample_rows": [dict(zip(headers, r)) for r in data_rows[:6]],
         "ground_truth_numbers": all_nums[:800],
+        "derived_numbers": derived_nums[:400],
     }
 
 
@@ -559,6 +578,95 @@ def build_latex_skeleton(
 \\bibliography{{references}}
 \\end{{document}}
 """
+
+
+def sync_tex_metadata(
+    tex: str,
+    *,
+    title: str | None = None,
+    authors: str | None = None,
+    two_column: bool | None = None,
+) -> str:
+    """Keep \\documentclass, \\title{}, and \\author{} aligned in main.tex without touching body text."""
+    out = tex or ""
+    if two_column is not None:
+        want_cls = r"\documentclass[11pt,twocolumn]{article}" if two_column else r"\documentclass[11pt]{article}"
+        out = re.sub(r"\\documentclass(?:\[[^\]]*\])?\{article\}", lambda _: want_cls, out, count=1)
+    if title is not None:
+        safe_t = _tex_safe(title)
+        out = re.sub(r"\\title\{[^}]*\}", lambda _: f"\\title{{{safe_t}}}", out, count=1)
+    if authors is not None:
+        safe_a = _tex_safe(authors)
+        out = re.sub(r"\\author\{[^}]*\}", lambda _: f"\\author{{{safe_a}}}", out, count=1)
+    return out
+
+
+def rename_figure_label_in_tex(tex: str, old_label: str, new_label: str) -> str:
+    """Propagate a renamed figure label across \\label and \\ref/\\autoref/\\cref in main.tex."""
+    if not tex or not old_label or not new_label or old_label == new_label:
+        return tex
+    pat = re.compile(rf"(\\(?:label|ref|autoref|cref|Cref|eqref)\{{){re.escape(old_label)}(\}})")
+    return pat.sub(lambda m: f"{m.group(1)}{new_label}{m.group(2)}", tex)
+
+
+def cleanup_figure_files(cwd_str: str, candidate_paths: list[str], keep_paths: set[str]) -> None:
+    """Safely delete unreferenced figure/preview/CSV files inside a manuscript workspace."""
+    if not cwd_str:
+        return
+    root = Path(cwd_str).resolve()
+    for rel in candidate_paths:
+        if not rel or rel in keep_paths:
+            continue
+        try:
+            target = (root / rel).resolve()
+            target.relative_to(root)
+            if target.is_file():
+                target.unlink(missing_ok=True)
+        except Exception:
+            continue
+
+
+def cleanup_paper_directory(cwd_str: str) -> None:
+    """Remove a deleted manuscript's directory if it resides safely inside WORKSPACES_DIR."""
+    from ..config import WORKSPACES_DIR
+
+    if not cwd_str:
+        return
+    try:
+        target = Path(cwd_str).resolve()
+        ws_root = WORKSPACES_DIR.resolve()
+        target.relative_to(ws_root)
+        if target.is_dir() and "paper_studio" in target.parts:
+            shutil.rmtree(target, ignore_errors=True)
+    except Exception:
+        pass
+
+
+def sync_paper_to_conversation(paper: dict[str, Any], conv_cwd: Path) -> list[str]:
+    """Copy manuscript main.tex, references.bib, figures/*, and data/* into <conv_cwd>/paper/."""
+    sync_paper_workspace_files(paper)
+    src = Path(paper["cwd"]).resolve()
+    dst = (conv_cwd.resolve() / "paper")
+    dst.mkdir(parents=True, exist_ok=True)
+    copied: list[str] = []
+    for fname in ("main.tex", "references.bib", "paper_manifest.json"):
+        fp = src / fname
+        if fp.is_file():
+            shutil.copy2(fp, dst / fname)
+            copied.append(f"paper/{fname}")
+    for sub in ("figures", "data"):
+        sdir = src / sub
+        if sdir.is_dir():
+            ddir = dst / sub
+            ddir.mkdir(parents=True, exist_ok=True)
+            for item in sdir.rglob("*"):
+                if item.is_file():
+                    rel = item.relative_to(sdir)
+                    out_p = ddir / rel
+                    out_p.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(item, out_p)
+                    copied.append(f"paper/{sub}/{rel.as_posix()}")
+    return copied
 
 
 def sync_paper_workspace_files(paper: dict[str, Any]) -> None:

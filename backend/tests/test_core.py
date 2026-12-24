@@ -980,9 +980,11 @@ def test_round3_paper_studio_2_figures_vision_audit_and_bibtex(tmp_path: Path, m
             assert "\\begin{figure*}[t]" in tex_out
 
             # 9. Independent Review Auditor catches ungrounded number, StatCheck p>1, dangling ref & cite
+            #    while ignoring derived CSV gains (+5.6%), LaTeX dimensions (2.5mm), and version tokens (GPT-4.1)
             poisoned_tex = tex_out.replace(
                 "\\end{document}",
-                "\nIn extra tests (Figure~\\ref{fig:missing_panel}), accuracy reached 108.4\\% with 73.91\\% gain (p = 1.45) \\cite{ghost2099}.\n\\end{document}",
+                "\nUsing GPT-4.1 with 2.5mm spacing, ProbeNet improves by 5.6\\% (Figure~\\ref{fig:missing_panel}), "
+                "accuracy reached 108.4\\% with 73.91\\% gain (p = 1.45) \\cite{ghost2099}.\n\\end{document}",
             )
             client.patch(f"/api/papers/{paper_id}", json={"manuscript_tex": poisoned_tex})
             rev_res = client.post(f"/api/papers/{paper_id}/review", json={})
@@ -990,14 +992,17 @@ def test_round3_paper_studio_2_figures_vision_audit_and_bibtex(tmp_path: Path, m
             det = rev_res.json()["report"]["deterministic"]
             assert "fig:missing_panel" in det["dangling_fig_refs"]
             assert "ghost2099" in det["dangling_cites"]
-            assert any("73.91" in x["value"] for x in det["ungrounded_numbers"])
+            ungrounded_vals = [x["value"] for x in det["ungrounded_numbers"]]
+            assert any("73.91" in v for v in ungrounded_vals)
+            assert not any("5.6" in v for v in ungrounded_vals), f"Derived CSV gain +5.6% should be grounded: {ungrounded_vals}"
+            assert not any("4.1" in v or "2.5" in v for v in ungrounded_vals), f"Version/dimension tokens false-flagged: {ungrounded_vals}"
             assert any(x["code"] == "IMPOSSIBLE_P_VALUE" for x in det["stat_sanity_issues"])
             assert any(x["code"] == "IMPOSSIBLE_PERCENTAGE" for x in det["stat_sanity_issues"])
             assert rev_res.json()["report"]["peer_review"]["verdict"] == "Minor Revision"
 
-            # 10. BibTeX Hallucination, Mismatch & Retraction Verifier (mocked CrossRef/OpenAlex lookup)
+            # 10. BibTeX Hallucination, Mismatch & Retraction Verifier including "Last, First" author parsing
             sample_bib = (
-                "@article{real2024,\n  title = {{Attention Mechanisms}},\n  author = {Alice Smith},\n  year = {2024},\n  doi = {10.1000/real}\n}\n\n"
+                "@article{real2024,\n  title = {{Attention Mechanisms}},\n  author = {Smith, Alice and Doe, Jane},\n  year = {2024},\n  doi = {10.1000/real}\n}\n\n"
                 "@article{wrongyear2021,\n  title = {{Graph Catalysts}},\n  author = {Bob Lee},\n  year = {2021},\n  doi = {10.1000/wrong}\n}\n\n"
                 "@article{retracted2022,\n  title = {{Bad Superconductor}},\n  author = {Eve Chen},\n  year = {2022},\n  doi = {10.1000/retract}\n}\n\n"
                 "@article{fake2025,\n  title = {{Completely Fabricated Title}},\n  author = {Nobody},\n  year = {2025}\n}\n"
@@ -1020,7 +1025,52 @@ def test_round3_paper_studio_2_figures_vision_audit_and_bibtex(tmp_path: Path, m
             mismatch_entry = next(e for e in bib_rep["entries"] if e["key"] == "wrongyear2021")
             assert "2023" in mismatch_entry["fixed_bibtex"]
 
-            # 11. Submission ZIP export contains main.tex, figures, data, manifest & README
+            # 11. Label uniqueness, automatic \label/\ref propagation, metadata sync & SVG CSP sandbox
+            svg_asset = client.get(f"/api/papers/{paper_id}/figures/{fig3['id']}/asset?preview=true")
+            assert svg_asset.status_code == 200
+            assert svg_asset.headers.get("content-security-policy") == "sandbox"
+            assert svg_asset.headers.get("x-content-type-options") == "nosniff"
+
+            dup_lbl = client.patch(f"/api/papers/{paper_id}/figures/{fig3['id']}", json={"label": "fig:perf_curve"})
+            assert dup_lbl.status_code == 400
+
+            ren = client.patch(f"/api/papers/{paper_id}/figures/{fig1['id']}", json={"label": "fig:main_f1"})
+            assert ren.status_code == 200
+            ren_tex = ren.json()["paper"]["manuscript_tex"]
+            assert "\\ref{fig:main_f1}" in ren_tex and "\\label{fig:main_f1}" in ren_tex
+            assert "\\ref{fig:perf_curve}" not in ren_tex
+
+            meta_sync = client.patch(f"/api/papers/{paper_id}", json={"two_column": False, "title": "Updated Catalyst Study"})
+            assert meta_sync.status_code == 200
+            synced_tex = meta_sync.json()["paper"]["manuscript_tex"]
+            assert "\\documentclass[11pt]{article}" in synced_tex
+            assert "\\title{Updated Catalyst Study}" in synced_tex
+
+            # 12. Sandboxed Conversation Handoff copies main.tex, figures/*, and data/* into <conv.cwd>/paper/
+            handoff_cid = None
+            try:
+                ho = client.post(f"/api/papers/{paper_id}/handoff-conversation")
+                assert ho.status_code == 200
+                ho_data = ho.json()
+                handoff_cid = ho_data["conversation"]["id"]
+                assert ho_data["paper"]["linked_conversation_id"] == handoff_cid
+                assert "paper/main.tex" in ho_data["copied_files"]
+                assert any(p.startswith("paper/figures/") for p in ho_data["copied_files"])
+                assert any(p.startswith("paper/data/") for p in ho_data["copied_files"])
+                conv_dir = Path(ho_data["conversation"]["cwd"])
+                assert (conv_dir / "paper" / "main.tex").is_file()
+            finally:
+                if handoff_cid:
+                    client.post("/api/conversations/batch-delete", json={"ids": [handoff_cid]})
+
+            # 13. Deleting fig3 removes its disk file so it does NOT leak into Submission ZIP
+            paper_cwd = Path(meta_sync.json()["paper"]["cwd"])
+            fig3_disk = paper_cwd / fig3["file_path"]
+            assert fig3_disk.is_file()
+            del_f3 = client.delete(f"/api/papers/{paper_id}/figures/{fig3['id']}")
+            assert del_f3.status_code == 200 and not fig3_disk.exists()
+
+            # 14. Submission ZIP export contains main.tex, active figures, data, manifest & README (and NO deleted fig3)
             z_resp = client.get(f"/api/papers/{paper_id}/export-zip")
             assert z_resp.status_code == 200
             with zipfile.ZipFile(io.BytesIO(z_resp.content)) as zf:
@@ -1029,8 +1079,15 @@ def test_round3_paper_studio_2_figures_vision_audit_and_bibtex(tmp_path: Path, m
                 assert "references.bib" in names
                 assert "paper_manifest.json" in names
                 assert "README_compile.txt" in names
+                assert fig3["file_path"] not in names
                 assert any(n.startswith("figures/") and n.endswith(".png") for n in names)
                 assert any(n.startswith("data/") and n.endswith(".csv") for n in names)
+
+            # 15. Deleting paper project cleans up its local paper_studio directory
+            del_p = client.delete(f"/api/papers/{paper_id}")
+            assert del_p.status_code == 200 and del_p.json()["deleted"] is True
+            assert not paper_cwd.exists()
+            paper_id = None
         finally:
             if paper_id:
                 client.delete(f"/api/papers/{paper_id}")

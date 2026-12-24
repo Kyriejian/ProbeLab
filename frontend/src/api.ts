@@ -560,13 +560,19 @@ export const api = {
     paperId: string,
     payload: { mode?: 'results_discussion' | 'full' | 'adapt'; instructions?: string; model_profile_id?: string },
   ) =>
-    req<{ manuscript_tex: string; generated_snippet: string; mode: string; model: string; paper: PaperProject }>(
+    req<{ manuscript_tex: string; generated_snippet: string; mode: string; model: string; note?: string; paper: PaperProject }>(
       `/api/papers/${encodeURIComponent(paperId)}/draft`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       },
+    ),
+
+  handoffPaperConversation: (paperId: string) =>
+    req<{ conversation: ConversationItem; paper: PaperProject; copied_files: string[] }>(
+      `/api/papers/${encodeURIComponent(paperId)}/handoff-conversation`,
+      { method: 'POST' },
     ),
 
   reviewPaper: (paperId: string, payload: { reviewer_model_id?: string } = {}) =>

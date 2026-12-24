@@ -1657,14 +1657,14 @@ export default function App() {
             )}
           </div>
 
-          {/* Right: Unified Runtime & Model Picker (Screenshot-inspired) + Circular Send / Stop */}
-          <div className="flex items-center gap-1.5 min-w-0 relative">
-            <div className="relative min-w-0">
+          {/* Right: Unified Runtime & Model Picker + Circular Send / Stop */}
+          <div className="flex items-center justify-end gap-1.5 min-w-0 flex-1 relative">
+            <div className="relative min-w-0 max-w-[240px]">
               <button
                 ref={pickerTriggerRef}
                 type="button"
                 onClick={() => setOpenPopover((cur) => (cur === 'strategy' ? null : 'strategy'))}
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[13px] transition hover:bg-[var(--dl-hover)] max-w-[205px] sm:max-w-[250px] border whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[13px] transition hover:bg-[var(--dl-hover)] max-w-full min-w-0 overflow-hidden border whitespace-nowrap"
                 style={{
                   borderColor: openPopover === 'strategy' ? 'var(--dl-accent-border)' : 'var(--dl-border)',
                   backgroundColor: runtimeSelection.kind === 'cli' || roundtableEnabled ? 'var(--dl-subtle)' : 'transparent',
@@ -1680,10 +1680,10 @@ export default function App() {
                     />
                   )}
                 </span>
-                <span className="truncate font-medium" style={{ color: 'var(--dl-text)' }}>
+                <span className="truncate min-w-0 font-medium" style={{ color: 'var(--dl-text)' }}>
                   {effectiveModel}
                 </span>
-                <span style={{ color: 'var(--dl-text-muted)' }}>·</span>
+                <span className="shrink-0" style={{ color: 'var(--dl-text-muted)' }}>·</span>
                 <span className="shrink-0 font-medium" style={{ color: 'var(--dl-text-muted)' }}>
                   {shortStrategyLabel}
                 </span>
@@ -2365,6 +2365,18 @@ export default function App() {
                 onConsumeInitialTopic={() => setPaperSeed('')}
                 onShowToast={showToast}
                 onLaunchPaperTask={handleLaunchPaperTask}
+                onOpenHandoffConversation={async ({ conversationId, prompt, copiedFiles }) => {
+                  await refreshConversations();
+                  await openConversation(conversationId);
+                  setView('focused');
+                  setInputText(prompt);
+                  setSplitOpen(true);
+                  setSplitTab('preview');
+                  setSelectedFile('paper/main.tex');
+                  setFileRefreshSignal((n) => n + 1);
+                  showToast(`已同步 ${copiedFiles.length} 个论文资产至会话工作区，核对后直接发送`);
+                  window.setTimeout(() => textareaRef.current?.focus(), 80);
+                }}
               />
             </div>
           ) : view === 'images' ? (

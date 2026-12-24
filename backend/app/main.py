@@ -1320,6 +1320,13 @@ def api_update_paper(paper_id: str, req: UpdatePaperReq) -> dict[str, Any]:
         v = paper_studio.get_venue(str(payload["venue_id"]))
         if v:
             payload["two_column"] = paper_studio.is_venue_two_column(v)
+    if "manuscript_tex" not in payload and any(k in payload for k in ("title", "authors", "two_column")):
+        payload["manuscript_tex"] = paper_studio.sync_tex_metadata(
+            str(existing.get("manuscript_tex") or ""),
+            title=str(payload["title"]) if "title" in payload else None,
+            authors=str(payload["authors"]) if "authors" in payload else None,
+            two_column=bool(payload["two_column"]) if "two_column" in payload else None,
+        )
     updated = storage.update_paper_project(paper_id, **payload)
     assert updated is not None
     paper_studio.sync_paper_workspace_files(updated)
@@ -1328,7 +1335,11 @@ def api_update_paper(paper_id: str, req: UpdatePaperReq) -> dict[str, Any]:
 
 @app.delete("/api/papers/{paper_id}")
 def api_delete_paper(paper_id: str) -> dict[str, Any]:
-    return {"deleted": storage.delete_paper_project(paper_id)}
+    existing = storage.get_paper_project(paper_id)
+    deleted = storage.delete_paper_project(paper_id)
+    if deleted and existing:
+        paper_studio.cleanup_paper_directory(str(existing.get("cwd") or ""))
+    return {"deleted": deleted}
 
 
 @app.post("/api/papers/{paper_id}/figures")
@@ -1408,7 +1419,10 @@ def api_paper_figure_asset(paper_id: str, figure_id: str, preview: bool = True) 
     target = resolve_safe_path(paper["cwd"], rel)
     if not target.is_file():
         raise HTTPException(status_code=404, detail="图件文件不存在。")
-    return FileResponse(str(target))
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if target.suffix.lower() == ".svg":
+        headers["Content-Security-Policy"] = "sandbox"
+    return FileResponse(str(target), headers=headers)
 
 
 @app.patch("/api/papers/{paper_id}/figures/{figure_id}")
@@ -1416,13 +1430,26 @@ def api_update_paper_figure(paper_id: str, figure_id: str, req: UpdateFigureReq)
     fig = storage.get_paper_figure(figure_id)
     if not fig or fig["paper_id"] != paper_id:
         raise HTTPException(status_code=404, detail="找不到该图件。")
+    paper_before = storage.get_paper_project(paper_id)
+    if not paper_before:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
     payload = {k: v for k, v in req.model_dump().items() if v is not None}
+    old_label = str(fig["label"])
+    new_label = old_label
     if "label" in payload:
         raw_lbl = str(payload["label"]).strip()
-        if raw_lbl and not raw_lbl.startswith("fig:"):
+        if not raw_lbl:
+            raise HTTPException(status_code=400, detail="图件 LaTeX 标签不能为空。")
+        if not raw_lbl.startswith("fig:"):
             raw_lbl = "fig:" + re.sub(r"[^a-zA-Z0-9_:\-]+", "_", raw_lbl)
+        if any(f["id"] != figure_id and f["label"] == raw_lbl for f in (paper_before.get("figures") or [])):
+            raise HTTPException(status_code=400, detail=f"图件标签 `{raw_lbl}` 已被其他图件占用，请更换唯一标识。")
         payload["label"] = raw_lbl
+        new_label = raw_lbl
     updated_fig = storage.update_paper_figure(figure_id, **payload)
+    if new_label != old_label:
+        renamed_tex = paper_studio.rename_figure_label_in_tex(str(paper_before.get("manuscript_tex") or ""), old_label, new_label)
+        storage.update_paper_project(paper_id, manuscript_tex=renamed_tex)
     paper = storage.get_paper_project(paper_id)
     assert updated_fig is not None and paper is not None
     paper_studio.sync_paper_workspace_files(paper)
@@ -1439,7 +1466,17 @@ def api_delete_paper_figure(paper_id: str, figure_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="找不到该图件。")
     ok = storage.delete_paper_figure(figure_id)
     paper = storage.get_paper_project(paper_id)
-    if paper:
+    if ok and paper:
+        keep: set[str] = set()
+        for other in paper.get("figures") or []:
+            for k in ("file_path", "preview_path", "data_file_path"):
+                if other.get(k):
+                    keep.add(str(other[k]))
+        paper_studio.cleanup_figure_files(
+            str(paper.get("cwd") or ""),
+            [str(fig.get("file_path") or ""), str(fig.get("preview_path") or ""), str(fig.get("data_file_path") or "")],
+            keep,
+        )
         paper_studio.sync_paper_workspace_files(paper)
     return {"deleted": ok, "paper": _enrich_paper(paper) if paper else None}
 
@@ -1477,6 +1514,7 @@ async def api_attach_figure_data(paper_id: str, figure_id: str, file: UploadFile
     while target.exists():
         target = data_dir / f"{safe_stem}_{idx}{ext}"
         idx += 1
+    old_data = str(fig.get("data_file_path") or "")
     target.write_bytes(await file.read())
     summary = paper_studio.extract_csv_ground_truth(target)
     rel_data = target.relative_to(cwd.resolve()).as_posix()
@@ -1487,6 +1525,9 @@ async def api_attach_figure_data(paper_id: str, figure_id: str, file: UploadFile
     )
     updated_paper = storage.get_paper_project(paper_id)
     assert updated_fig is not None and updated_paper is not None
+    if old_data and old_data != rel_data:
+        keep = {str(o.get("data_file_path") or "") for o in (updated_paper.get("figures") or [])}
+        paper_studio.cleanup_figure_files(str(cwd), [old_data], keep)
     paper_studio.sync_paper_workspace_files(updated_paper)
     return {
         "figure": {**updated_fig, "latex_snippet": paper_studio.build_figure_latex(updated_fig, two_column=bool(updated_paper["two_column"]))},
@@ -1640,6 +1681,33 @@ def api_export_paper_zip(paper_id: str) -> Response:
         media_type="application/zip",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(slug + '_submission.zip')}"},
     )
+
+
+@app.post("/api/papers/{paper_id}/handoff-conversation")
+def api_handoff_paper_conversation(paper_id: str) -> dict[str, Any]:
+    """Create or reuse a linked paper conversation and sync main.tex, references.bib, figures/*, data/* into its sandbox."""
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    venue = paper_studio.get_venue(paper.get("venue_id", "")) or paper_studio.BUILTIN_VENUES[0]
+    conv = (
+        storage.get_conversation(str(paper.get("linked_conversation_id") or ""))
+        if paper.get("linked_conversation_id")
+        else None
+    )
+    if not conv:
+        conv = storage.create_conversation(
+            project_id=paper.get("project_id") or "default",
+            title=f"{venue['short_name']} · {paper['title'][:36]}",
+            workspace_mode="paper",
+            workflow_mode="paper_writing",
+            topology="novix_5_agent",
+            metadata={"paper_id": paper_id, "venue_id": venue["id"], "paper_action": paper.get("action", "draft")},
+        )
+        storage.update_paper_project(paper_id, linked_conversation_id=conv["id"])
+    copied = paper_studio.sync_paper_to_conversation(paper, Path(conv["cwd"]))
+    updated_paper = storage.get_paper_project(paper_id) or paper
+    return {"conversation": conv, "paper": _enrich_paper(updated_paper), "copied_files": copied}
 
 
 # ---- Scientific Brainstorm Studio (TapNow x AI Co-Scientist) ----

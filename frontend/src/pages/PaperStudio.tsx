@@ -56,9 +56,42 @@ interface Props {
     topic: string;
     files: File[];
   }) => void;
+  onOpenHandoffConversation?: (payload: {
+    conversationId: string;
+    prompt: string;
+    copiedFiles: string[];
+  }) => void;
 }
 
 type StudioTab = 'setup' | 'figures' | 'write' | 'audit';
+
+/** Brace-balanced BibTeX entry replacer (immune to nested {{...}}, indentation, or single-line blocks). */
+function replaceBibEntry(bibText: string, key: string, replacement: string): string {
+  const esc = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const headerRe = new RegExp(`@[A-Za-z]+\\s*([{(])\\s*${esc}\\s*,`, 'g');
+  const m = headerRe.exec(bibText);
+  if (!m) {
+    return `${bibText.trim() ? `${bibText.trim()}\n\n` : ''}${replacement.trim()}\n`;
+  }
+  const openCh = m[1];
+  const closeCh = openCh === '{' ? '}' : ')';
+  const start = m.index;
+  const openIdx = bibText.indexOf(openCh, start);
+  let depth = 0;
+  let end = bibText.length;
+  for (let i = openIdx; i < bibText.length; i++) {
+    const ch = bibText[i];
+    if (ch === openCh) depth += 1;
+    else if (ch === closeCh) {
+      depth -= 1;
+      if (depth === 0) {
+        end = i + 1;
+        break;
+      }
+    }
+  }
+  return bibText.slice(0, start) + replacement.trim() + bibText.slice(end);
+}
 
 export const PaperStudio: React.FC<Props> = ({
   projectId,
@@ -68,6 +101,7 @@ export const PaperStudio: React.FC<Props> = ({
   onConsumeInitialTopic,
   onShowToast,
   onLaunchPaperTask,
+  onOpenHandoffConversation,
 }) => {
   // ---- Catalog & Projects ----
   const [disciplines, setDisciplines] = useState<string[]>(['All disciplines']);
@@ -137,6 +171,8 @@ export const PaperStudio: React.FC<Props> = ({
   const [reviewerModelId, setReviewerModelId] = useState('primary');
   const [reviewing, setReviewing] = useState(false);
   const [verifyingBib, setVerifyingBib] = useState(false);
+  const [handingOff, setHandingOff] = useState(false);
+  const [draftNotice, setDraftNotice] = useState('');
 
   // ---- Metadata Edit State (Setup Tab) ----
   const [metaTitle, setMetaTitle] = useState('');
@@ -447,13 +483,28 @@ export const PaperStudio: React.FC<Props> = ({
       onShowToast(
         res.analysis.mode === 'vision_multimodal'
           ? `视觉读图完成（${res.analysis.model}），已提取子图、趋势与 LaTeX 图注`
-          : '已基于本地元数据与 CSV 统计生成结构化图件描述（FDV）',
+          : res.analysis.note || '已基于本地元数据与 CSV 统计生成结构化图件描述（FDV）',
       );
     } catch (err: any) {
       onShowToast(err.message || '视觉读图失败');
     } finally {
       setAnalyzingFigId(null);
     }
+  };
+
+  const applyVisionToDraft = () => {
+    if (!selectedFigure?.vision_analysis || !figDraft) return;
+    const va = selectedFigure.vision_analysis;
+    setFigDraft({
+      ...figDraft,
+      caption: va.suggested_caption || figDraft.caption,
+      subfigures: va.panels && va.panels.length > 0 ? va.panels.map((p) => ({ ...p })) : figDraft.subfigures,
+      key_findings_text:
+        va.quantitative_findings && va.quantitative_findings.length > 0
+          ? va.quantitative_findings.join('\n')
+          : figDraft.key_findings_text,
+    });
+    onShowToast('已将 FDV 提取结果填入表单，点击「保存图件标注」即可落盘');
   };
 
   const handleSaveTexAndBib = async () => {
@@ -487,12 +538,15 @@ export const PaperStudio: React.FC<Props> = ({
       setActivePaper(res.paper);
       setTexDraft(res.manuscript_tex);
       setEditorDoc('tex');
+      setDraftNotice(res.note || '');
       onShowToast(
-        mode === 'results_discussion'
-          ? `已完成图文联合起草 Results & Discussion（${res.model}）`
-          : mode === 'adapt'
-            ? `已按目标会场规范改排手稿（${res.model}）`
-            : `已起草完整论文 LaTeX 初稿（${res.model}）`,
+        res.note
+          ? res.note
+          : mode === 'results_discussion'
+            ? `已完成图文联合起草 Results & Discussion（${res.model}）`
+            : mode === 'adapt'
+              ? `已按目标会场规范改排手稿（${res.model}）`
+              : `已起草完整论文 LaTeX 初稿（${res.model}）`,
       );
     } catch (err: any) {
       onShowToast(err.message || '图文起草失败');
@@ -504,19 +558,26 @@ export const PaperStudio: React.FC<Props> = ({
   const insertAtTexCursor = (snippet: string) => {
     setEditorDoc('tex');
     const el = texAreaRef.current;
-    if (!el) {
-      setTexDraft((prev) => `${prev}\n${snippet}`);
-      return;
+    let start = el?.selectionStart ?? 0;
+    let end = el?.selectionEnd ?? start;
+    // Smart fallback: if cursor hasn't been placed inside the document body yet (pos 0 before \documentclass),
+    // insert cleanly inside Results & Discussion or right before \end{document} instead of corrupting preamble!
+    const docIdx = texDraft.indexOf('\\begin{document}');
+    if (docIdx >= 0 && start <= docIdx) {
+      const resultsMatch = /\\section\{Results[^}]*\}\r?\n/.exec(texDraft);
+      const endDocIdx = texDraft.lastIndexOf('\\end{document}');
+      start = resultsMatch ? resultsMatch.index + resultsMatch[0].length : endDocIdx >= 0 ? endDocIdx : texDraft.length;
+      end = start;
     }
-    const start = el.selectionStart ?? texDraft.length;
-    const end = el.selectionEnd ?? start;
     const next = texDraft.slice(0, start) + snippet + texDraft.slice(end);
     setTexDraft(next);
     window.requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(start + snippet.length, start + snippet.length);
+      if (texAreaRef.current) {
+        texAreaRef.current.focus();
+        texAreaRef.current.setSelectionRange(start + snippet.length, start + snippet.length);
+      }
     });
-    onShowToast('已插入至 main.tex 光标处');
+    onShowToast('已智能插入至 main.tex 正文');
   };
 
   const handleCompileCheck = async () => {
@@ -596,10 +657,7 @@ export const PaperStudio: React.FC<Props> = ({
 
   const handleApplyBibFix = async (entry: BibVerificationEntry) => {
     if (!activePaper || !entry.fixed_bibtex) return;
-    // Replace matching @type{key, ...} block cleanly
-    const escKey = entry.key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`@[A-Za-z]+\\s*\\{\\s*${escKey}\\s*,[\\s\\S]*?\\n\\}`, 'm');
-    const nextBib = re.test(bibDraft) ? bibDraft.replace(re, entry.fixed_bibtex) : `${bibDraft.trim()}\n\n${entry.fixed_bibtex}\n`;
+    const nextBib = replaceBibEntry(bibDraft, entry.key, entry.fixed_bibtex);
     setBibDraft(nextBib);
     try {
       const res = await api.updatePaper(activePaper.id, { references_bib: nextBib });
@@ -608,6 +666,74 @@ export const PaperStudio: React.FC<Props> = ({
     } catch (err: any) {
       onShowToast(err.message || '应用修复失败');
     }
+  };
+
+  const handleHandoffToConversation = async () => {
+    if (!activePaper || !activeVenueObj) return;
+    setHandingOff(true);
+    try {
+      // Save any pending edits before syncing into sandbox
+      await api.updatePaper(activePaper.id, {
+        title: metaTitle.trim() || activePaper.title,
+        authors: metaAuthors.trim() || 'Anonymous Submission',
+        abstract_notes: metaNotes,
+        two_column: metaTwoCol,
+        manuscript_tex: texDraft,
+        references_bib: bibDraft,
+      });
+      const res = await api.handoffPaperConversation(activePaper.id);
+      setActivePaper(res.paper);
+      const prompt = `已将论文项目《${res.paper.title}》（${activeVenueObj.short_name}）的 main.tex、references.bib 与全部 ${activeFigures.length} 张科研图件同步至工作区 \`paper/\` 目录（共 ${res.copied_files.length} 个文件）。请先阅读 \`paper/main.tex\` 与 \`paper/paper_manifest.json\`，按顶刊发表标准深入打磨正文逻辑与论证严谨性。`;
+      if (onOpenHandoffConversation) {
+        onOpenHandoffConversation({
+          conversationId: res.conversation.id,
+          prompt,
+          copiedFiles: res.copied_files,
+        });
+      } else {
+        onLaunchPaperTask({
+          venue: activeVenueObj,
+          action: activePaper.action,
+          files: [],
+          topic: prompt,
+        });
+      }
+    } catch (err: any) {
+      onShowToast(err.message || '同步至论文对话工作区失败');
+    } finally {
+      setHandingOff(false);
+    }
+  };
+
+  const texDirty = Boolean(
+    activePaper && (texDraft !== (activePaper.manuscript_tex || '') || bibDraft !== (activePaper.references_bib || '')),
+  );
+
+  // Ctrl+S / Cmd+S keyboard save shortcut inside Paper Studio
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (!activePaper || creatingMode) return;
+        e.preventDefault();
+        if (tab === 'write') void handleSaveTexAndBib();
+        else if (tab === 'figures' && selectedFigure && figDraft) void handleSaveFigure();
+        else if (tab === 'setup') void handleSaveMeta();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const switchTabSafe = async (next: StudioTab) => {
+    if (tab === 'write' && next !== 'write' && texDirty && activePaper) {
+      try {
+        const res = await api.updatePaper(activePaper.id, { manuscript_tex: texDraft, references_bib: bibDraft });
+        setActivePaper(res.paper);
+      } catch {
+        // non-blocking auto-save
+      }
+    }
+    setTab(next);
   };
 
   const handleAddCustomVenue = async (e: React.FormEvent) => {
@@ -735,7 +861,7 @@ export const PaperStudio: React.FC<Props> = ({
                 <button
                   key={id}
                   type="button"
-                  onClick={() => setTab(id)}
+                  onClick={() => void switchTabSafe(id)}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] transition whitespace-nowrap"
                   style={{
                     background: active ? 'var(--dl-card)' : 'transparent',
@@ -1061,20 +1187,17 @@ export const PaperStudio: React.FC<Props> = ({
                 {activeVenueObj && (
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      onLaunchPaperTask({
-                        venue: activeVenueObj,
-                        action: activePaper.action,
-                        files: [],
-                        topic: `请基于论文项目《${metaTitle || activePaper.title}》（目录：${activePaper.cwd}，已含 ${activeFigures.length} 张科研图件）进行 5-Agent 深度打磨与写作完善。\n\n研究要点：${metaNotes}`,
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-[13px] font-medium hover:bg-[var(--dl-hover)] transition"
+                    disabled={busy || handingOff}
+                    onClick={() => void handleHandoffToConversation()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-[13px] font-medium hover:bg-[var(--dl-hover)] transition disabled:opacity-50"
                     style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
                   >
-                    <Send className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
-                    转入 5-Agent 论文对话深度打磨
+                    {handingOff ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
+                    )}
+                    同步图件并转入 5-Agent 深度打磨
                   </button>
                 )}
               </div>
@@ -1409,12 +1532,27 @@ export const PaperStudio: React.FC<Props> = ({
                             style={{ background: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                           />
                           {selectedFigure.vision_analysis?.chart_type && (
-                            <div className="text-[12px] space-y-1 pt-1 border-t" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}>
-                              <div>
-                                <strong>识别类型：</strong>
-                                {selectedFigure.vision_analysis.chart_type} ·{' '}
-                                <span className="font-mono">{selectedFigure.vision_analysis.model}</span>
+                            <div className="text-[12px] space-y-1.5 pt-1.5 border-t" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}>
+                              <div className="flex items-center justify-between gap-2">
+                                <div>
+                                  <strong>识别类型：</strong>
+                                  {selectedFigure.vision_analysis.chart_type} ·{' '}
+                                  <span className="font-mono">{selectedFigure.vision_analysis.model}</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={applyVisionToDraft}
+                                  className="text-[11.5px] px-2 py-0.5 rounded-md border hover:bg-[var(--dl-hover)] shrink-0"
+                                  style={{ borderColor: 'var(--dl-border-strong)', background: 'var(--dl-card)', color: 'var(--dl-accent)' }}
+                                >
+                                  应用 FDV 建议
+                                </button>
                               </div>
+                              {selectedFigure.vision_analysis.note && (
+                                <div className="text-[11.5px] text-amber-700 dark:text-amber-300">
+                                  {selectedFigure.vision_analysis.note}
+                                </div>
+                              )}
                               {(selectedFigure.vision_analysis.quality_warnings || []).length > 0 && (
                                 <div className="text-amber-600 dark:text-amber-400">
                                   <strong>排版提醒：</strong>
@@ -1743,10 +1881,16 @@ export const PaperStudio: React.FC<Props> = ({
                     type="button"
                     disabled={savingPaper}
                     onClick={() => void handleSaveTexAndBib()}
-                    className="inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-[12.5px] font-medium hover:bg-[var(--dl-hover)]"
-                    style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[12.5px] font-medium hover:bg-[var(--dl-hover)]"
+                    style={{
+                      borderColor: texDirty ? '#f59e0b' : 'var(--dl-border)',
+                      color: 'var(--dl-text)',
+                    }}
+                    title="保存手稿（支持 Ctrl+S）"
                   >
-                    <Save className="h-3.5 w-3.5" /> 保存
+                    <Save className="h-3.5 w-3.5" />
+                    <span>保存</span>
+                    {texDirty && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" title="有未保存更改" />}
                   </button>
                   <button
                     type="button"
@@ -1783,6 +1927,15 @@ export const PaperStudio: React.FC<Props> = ({
                 className="w-full rounded-xl border px-3.5 py-2 text-[13px] outline-none"
                 style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
               />
+
+              {draftNotice && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-[12px] text-amber-700 dark:text-amber-300 flex items-center justify-between gap-2">
+                  <span>{draftNotice}</span>
+                  <button type="button" onClick={() => setDraftNotice('')} className="opacity-70 hover:opacity-100">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
 
               {compileResult && (
                 <div

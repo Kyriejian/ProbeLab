@@ -28,6 +28,26 @@ _PCT_BOUND_RE = re.compile(
 )
 
 
+_TEX_DIM_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:\.\d+)?\s*(?:pt|mm|cm|in|em|ex|px|bp|sp|pc)\b", re.I)
+_VERSION_TOKEN_RE = re.compile(
+    r"\b(?:v|ver\.?|gpt|claude|llama|qwen|deepseek|gemini|resnet|bert|vit|python|cuda|torch|revtex|arxiv)[\s\-_]*\d+(?:\.\d+)*\b",
+    re.I,
+)
+
+
+def _extract_surname(author_field: str) -> str:
+    """Extract first author's family name cleanly from both 'First Last' and 'Last, First' BibTeX forms."""
+    first = (author_field or "").split(" and ")[0].strip()
+    if not first:
+        return ""
+    if "," in first:
+        before_comma = first.split(",", 1)[0].strip()
+        parts = re.findall(r"[A-Za-z\u4e00-\u9fff\-']+", before_comma)
+        return parts[-1].lower() if parts else ""
+    parts = re.findall(r"[A-Za-z\u4e00-\u9fff\-']+", first)
+    return parts[-1].lower() if parts else ""
+
+
 def _strip_tex_comments(tex: str) -> str:
     lines = []
     for line in (tex or "").splitlines():
@@ -122,7 +142,7 @@ def _collect_ground_truth_numbers(paper: dict[str, Any], figures: list[dict[str,
         _harvest_text(str(va.get("suggested_caption") or ""))
 
         ds = fig.get("data_summary") or {}
-        for v in ds.get("ground_truth_numbers") or []:
+        for v in [*(ds.get("ground_truth_numbers") or []), *(ds.get("derived_numbers") or [])]:
             try:
                 fv = float(v)
                 floats.add(fv)
@@ -322,7 +342,7 @@ async def _lookup_crossref(
                     if year and parsed.get("year") == year:
                         score += 0.12
                     if author and parsed.get("authors"):
-                        first_last = re.split(r"[\s,]+", author.split(" and ")[0].strip())[-1].lower()
+                        first_last = _extract_surname(author)
                         if first_last and first_last in " ".join(parsed["authors"]).lower():
                             score += 0.12
                     if sim >= 0.72 and (best is None or score > best[0]):
@@ -393,7 +413,7 @@ async def _lookup_openalex(
                     if year and parsed.get("year") == year:
                         score += 0.12
                     if author and parsed.get("authors"):
-                        first_last = re.split(r"[\s,]+", author.split(" and ")[0].strip())[-1].lower()
+                        first_last = _extract_surname(author)
                         if first_last and first_last in " ".join(parsed["authors"]).lower():
                             score += 0.12
                     if sim >= 0.72 and (best is None or score > best[0]):
@@ -491,7 +511,7 @@ async def verify_bibtex_entries(
         if doi and matched.get("doi") and doi.lower() != str(matched["doi"]).lower():
             issues.append(f"DOI 不一致：BibTeX 为 {doi}，官方为 {matched['doi']}。")
         if entry["author"] and matched.get("authors"):
-            first_bib_last = re.split(r"[\s,]+", entry["author"].split(" and ")[0].strip())[-1].lower()
+            first_bib_last = _extract_surname(entry["author"])
             matched_author_blob = " ".join(matched["authors"]).lower()
             if first_bib_last and len(first_bib_last) >= 2 and first_bib_last not in matched_author_blob:
                 issues.append(f"第一作者姓氏「{first_bib_last}」未出现在官方作者列表（{', '.join(matched['authors'][:3])}）中。")
@@ -716,6 +736,8 @@ def _run_deterministic_audit(
             continue
         prose_only = _TEX_CMD_ARG_RE.sub(" ", stripped)
         prose_only = re.sub(r"\\[A-Za-z]+\*?(?:\[[^\]]*\])?", " ", prose_only)
+        prose_only = _TEX_DIM_RE.sub(" ", prose_only)
+        prose_only = _VERSION_TOKEN_RE.sub(" ", prose_only)
         for nm in _TEX_MATH_NUM_RE.finditer(prose_only):
             tok = nm.group(1).strip()
             if not tok:
