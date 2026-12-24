@@ -2,17 +2,20 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
+import importlib.util
 import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
 import uuid
 from defusedxml import ElementTree as ET
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 from urllib.parse import quote_plus, urlparse
 
 import httpx
@@ -26,6 +29,41 @@ from ..files.workspace_fs import (
 )
 
 MAX_TOOL_OUTPUT_CHARS = 16000
+
+_DESTRUCTIVE_PATTERNS = (
+    re.compile(r"\brm\s+-[a-z]*[rf]", re.I),
+    re.compile(r"\bremove-item\b.*(-recurse|-force)", re.I),
+    re.compile(r"\bdel\s+/[sfq]", re.I),
+    re.compile(r"\brmdir\s+/s", re.I),
+    re.compile(r"\b(format|diskpart|shutdown|restart-computer|stop-computer|mkfs|dd\s+if=)\b", re.I),
+    re.compile(r"\breg\s+delete\b", re.I),
+    re.compile(r"\bgit\s+(reset\s+--hard|clean\s+-[a-z]*f|push\s+.*--force)", re.I),
+    re.compile(r"\bsudo\b", re.I),
+)
+
+
+def is_destructive_command(command: str) -> bool:
+    """Return True if a shell command matches high-risk/destructive system or VCS patterns."""
+    raw = (command or "").strip()
+    return any(pat.search(raw) for pat in _DESTRUCTIVE_PATTERNS)
+
+
+def _unified_diff(old_text: str, new_text: str, rel_path: str, max_lines: int = 80) -> str:
+    diff_lines = list(
+        difflib.unified_diff(
+            old_text.splitlines(),
+            new_text.splitlines(),
+            fromfile=f"a/{rel_path}",
+            tofile=f"b/{rel_path}",
+            lineterm="",
+            n=2,
+        )
+    )
+    if not diff_lines:
+        return ""
+    if len(diff_lines) > max_lines:
+        diff_lines = diff_lines[:max_lines] + [f"... (+{len(diff_lines) - max_lines} diff lines truncated)"]
+    return "\n".join(diff_lines)
 
 
 def _truncate(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
@@ -118,15 +156,31 @@ def tool_definitions() -> list[dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "edit_file",
-                "description": "Replace an exact text snippet inside an existing workspace file.",
+                "description": "Replace an exact text snippet inside an existing workspace file and return a unified diff.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": {"type": "string"},
                         "target": {"type": "string"},
                         "replacement": {"type": "string"},
+                        "replace_all": {"type": "boolean", "description": "Replace every occurrence instead of only the first (default false)."},
                     },
                     "required": ["path", "target", "replacement"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "glob_files",
+                "description": "Find files matching a glob pattern (e.g. '**/*.py', 'data/*.csv', '**/*.cif') inside the workspace, sorted by latest modified.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pattern": {"type": "string", "description": "Glob pattern such as '**/*.py' or '*.csv'."},
+                        "path": {"type": "string", "description": "Optional relative subdirectory to search inside."},
+                    },
+                    "required": ["pattern"],
                 },
             },
         },
@@ -148,8 +202,41 @@ def tool_definitions() -> list[dict[str, Any]]:
         {
             "type": "function",
             "function": {
+                "name": "inspect_environment",
+                "description": "Probe installed local CLI tools (python, git, pytest, pdflatex, pymol, orca, vasp, pw.x, gmx, lmp, nvidia-smi, etc.) and key Python scientific libraries available on this host.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "update_plan",
+                "description": "Create or update your structured multi-step execution checklist displayed live to the user (like Claude Code TodoWrite). Call this before complex tasks and as each step finishes.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "todos": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "id": {"type": "string"},
+                                    "task": {"type": "string"},
+                                    "status": {"type": "string", "enum": ["pending", "in_progress", "done", "blocked"]},
+                                },
+                                "required": ["task", "status"],
+                            },
+                        }
+                    },
+                    "required": ["todos"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "run_python",
-                "description": "Run a Python script or code snippet in the workspace directory to perform data analysis, statistics, simulations, ML experiments, or generate publication plots.",
+                "description": "Run a Python script or code snippet in the workspace directory with live terminal output streaming to perform data analysis, statistics, simulations, ML experiments, or generate publication plots.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -164,11 +251,12 @@ def tool_definitions() -> list[dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "run_shell",
-                "description": "Run a local shell command inside the workspace directory (e.g., git, curl, python, pdflatex).",
+                "description": "Run a local terminal/shell command inside the workspace directory with live streaming output (e.g., git, pytest, python, pdflatex, pymol, DFT/MD binaries, CLI tools).",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "command": {"type": "string"},
+                        "cwd_subdir": {"type": "string", "description": "Optional workspace-relative subdirectory to run inside."},
                         "timeout_seconds": {"type": "integer", "description": "Timeout in seconds (default 60, max 240)."},
                     },
                     "required": ["command"],
@@ -288,6 +376,8 @@ class ToolExecutor:
         self.created_artifacts: list[dict[str, Any]] = []
         self.searches: list[dict] = []
         self.document_only = False
+        self.plan_todos: list[dict[str, str]] = []
+        self.last_diff: str = ""
 
     def save_bundle(self, kind: str, files: dict[str, str]) -> str:
         folder = f"{kind}/{uuid.uuid4().hex[:12]}"
@@ -327,9 +417,15 @@ class ToolExecutor:
         if not any(a["path"] == rel for a in self.created_artifacts):
             self.created_artifacts.append(entry)
 
-    async def execute(self, name: str, arguments: dict[str, Any]) -> tuple[str, bool, list[dict[str, Any]]]:
+    async def execute(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        on_output: Callable[[str], Awaitable[None]] | None = None,
+    ) -> tuple[str, bool, list[dict[str, Any]]]:
         """Execute one tool call. Returns (output_text, is_error, newly_created_artifacts)."""
         before = len(self.created_artifacts)
+        self.last_diff = ""
         try:
             if name == "search_literature":
                 result = await self.find_papers(arguments)
@@ -343,6 +439,8 @@ class ToolExecutor:
                 items = list_workspace_tree(self.workspace_root, str(arguments.get("path") or ""))
                 lines = [f"{'[DIR] ' if x['is_dir'] else ''}{x['path']} ({x['size']} B)" for x in items[:200]]
                 out = "\n".join(lines) if lines else "(workspace is empty)"
+            elif name == "glob_files":
+                out = self._tool_glob_files(arguments)
             elif name == "read_file":
                 out = self._tool_read_file(arguments)
             elif name == "write_file":
@@ -351,10 +449,14 @@ class ToolExecutor:
                 out = self._tool_edit_file(arguments)
             elif name == "grep_files":
                 out = self._tool_grep_files(arguments)
+            elif name == "inspect_environment":
+                out = self._tool_inspect_environment()
+            elif name == "update_plan":
+                out = self._tool_update_plan(arguments)
             elif name == "run_python":
-                out = await self._tool_run_python(arguments)
+                out = await self._tool_run_python(arguments, on_output=on_output)
             elif name == "run_shell":
-                out = await self._tool_run_shell(arguments)
+                out = await self._tool_run_shell(arguments, on_output=on_output)
             elif name == "search_arxiv":
                 out = await self._tool_search_arxiv(arguments)
             elif name == "search_openalex":
@@ -425,10 +527,16 @@ class ToolExecutor:
     def _tool_write_file(self, args: dict[str, Any]) -> str:
         target = resolve_safe_path(self.workspace_root, str(args["path"]))
         target.parent.mkdir(parents=True, exist_ok=True)
+        old = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
         content = str(args.get("content") or "")
         target.write_text(content, encoding="utf-8")
         self._record_artifact(target)
         rel = target.relative_to(self.workspace_root).as_posix()
+        if old:
+            self.last_diff = _unified_diff(old, content, rel)
+        else:
+            preview_lines = content.splitlines()[:40]
+            self.last_diff = "\n".join([f"--- /dev/null", f"+++ b/{rel}", *[f"+{ln}" for ln in preview_lines]])
         return f"Wrote {len(content.encode('utf-8'))} bytes to `{rel}`."
 
     def _tool_edit_file(self, args: dict[str, Any]) -> str:
@@ -439,10 +547,77 @@ class ToolExecutor:
         needle = str(args["target"])
         if needle not in old:
             raise ValueError("Target snippet not found in file.")
-        updated = old.replace(needle, str(args["replacement"]), 1)
+        replace_all = bool(args.get("replace_all", False))
+        updated = old.replace(needle, str(args["replacement"])) if replace_all else old.replace(needle, str(args["replacement"]), 1)
         target.write_text(updated, encoding="utf-8")
         self._record_artifact(target)
-        return f"Updated `{target.relative_to(self.workspace_root).as_posix()}`."
+        rel = target.relative_to(self.workspace_root).as_posix()
+        self.last_diff = _unified_diff(old, updated, rel)
+        return f"Updated `{rel}`." + (f"\n```diff\n{self.last_diff}\n```" if self.last_diff else "")
+
+    def _tool_glob_files(self, args: dict[str, Any]) -> str:
+        pattern = str(args.get("pattern") or "*").strip()
+        sub = resolve_safe_path(self.workspace_root, str(args.get("path") or ""))
+        if not sub.is_dir():
+            return f"Directory not found: {args.get('path')}"
+        skip = {".git", "__pycache__", "node_modules", ".venv", ".pytest_cache"}
+        matches: list[tuple[float, str, int]] = []
+        for p in sub.glob(pattern):
+            if not p.is_file() or any(part in skip for part in p.parts):
+                continue
+            try:
+                st = p.stat()
+                rel = p.relative_to(self.workspace_root).as_posix()
+                matches.append((st.st_mtime, rel, st.st_size))
+            except OSError:
+                continue
+        matches.sort(key=lambda x: x[0], reverse=True)
+        if not matches:
+            return f"No files matched `{pattern}`."
+        return "\n".join(f"{rel} ({size} B)" for _, rel, size in matches[:150])
+
+    def _tool_inspect_environment(self) -> str:
+        cli_names = [
+            "python", "git", "node", "npm", "uv", "pytest", "pdflatex", "xelatex", "bibtex",
+            "ffmpeg", "pymol", "orca", "vasp_std", "pw.x", "gmx", "lmp", "obabel", "nvidia-smi",
+        ]
+        found_tools = {name: shutil.which(name) for name in cli_names if shutil.which(name)}
+        py_pkgs = [
+            "numpy", "scipy", "pandas", "matplotlib", "sklearn", "torch",
+            "rdkit", "Bio", "ase", "pymatgen", "nibabel", "pydicom", "trimesh", "sympy", "statsmodels",
+        ]
+        found_pkgs = [pkg for pkg in py_pkgs if importlib.util.find_spec(pkg) is not None]
+        return json.dumps(
+            {
+                "workspace": str(self.workspace_root),
+                "python_executable": sys.executable,
+                "python_version": sys.version.split()[0],
+                "cli_tools": found_tools,
+                "python_packages": found_pkgs,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    def _tool_update_plan(self, args: dict[str, Any]) -> str:
+        raw = args.get("todos") or []
+        cleaned: list[dict[str, str]] = []
+        for idx, item in enumerate(raw[:20], 1):
+            if not isinstance(item, dict) or not str(item.get("task") or "").strip():
+                continue
+            status = str(item.get("status") or "pending")
+            if status not in {"pending", "in_progress", "done", "blocked"}:
+                status = "pending"
+            cleaned.append(
+                {
+                    "id": str(item.get("id") or f"step_{idx}"),
+                    "task": str(item["task"]).strip()[:200],
+                    "status": status,
+                }
+            )
+        self.plan_todos = cleaned
+        done_n = sum(1 for t in cleaned if t["status"] == "done")
+        return f"Plan updated ({done_n}/{len(cleaned)} completed)."
 
     def _tool_grep_files(self, args: dict[str, Any]) -> str:
         pattern = re.compile(str(args["pattern"]), re.I)
@@ -474,7 +649,11 @@ class ToolExecutor:
                     pass
         return snap
 
-    async def _tool_run_python(self, args: dict[str, Any]) -> str:
+    async def _tool_run_python(
+        self,
+        args: dict[str, Any],
+        on_output: Callable[[str], Awaitable[None]] | None = None,
+    ) -> str:
         timeout = max(5, min(300, int(args.get("timeout_seconds") or 90)))
         before = self._snapshot_mtimes()
         script_path = args.get("script_path")
@@ -487,23 +666,57 @@ class ToolExecutor:
                 raise ValueError("Provide either `code` or `script_path`.")
             cmd = [sys.executable, "-c", code]
 
-        return await self._run_process(cmd, timeout, before)
+        return await self._run_process(cmd, timeout, before, on_output=on_output)
 
-    async def _tool_run_shell(self, args: dict[str, Any]) -> str:
+    async def _tool_run_shell(
+        self,
+        args: dict[str, Any],
+        on_output: Callable[[str], Awaitable[None]] | None = None,
+    ) -> str:
         timeout = max(5, min(240, int(args.get("timeout_seconds") or 60)))
         command = str(args["command"])
+        run_cwd = (
+            resolve_safe_path(self.workspace_root, str(args["cwd_subdir"]))
+            if args.get("cwd_subdir")
+            else self.workspace_root
+        )
         cmd = ["powershell", "-NoProfile", "-NonInteractive", "-Command", command] if os.name == "nt" else ["/bin/sh", "-lc", command]
-        return await self._run_process(cmd, timeout, self._snapshot_mtimes())
+        return await self._run_process(cmd, timeout, self._snapshot_mtimes(), run_cwd=run_cwd, on_output=on_output)
 
-    async def _run_process(self, cmd: list[str], timeout: int, before: dict[Path, float]) -> str:
+    async def _run_process(
+        self,
+        cmd: list[str],
+        timeout: int,
+        before: dict[Path, float],
+        *,
+        run_cwd: Path | None = None,
+        on_output: Callable[[str], Awaitable[None]] | None = None,
+    ) -> str:
         env = {**os.environ, "PYTHONIOENCODING": "utf-8", "MPLBACKEND": "Agg"}
         proc = await asyncio.create_subprocess_exec(
-            *cmd, cwd=str(self.workspace_root), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            *cmd, cwd=str(run_cwd or self.workspace_root), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL, env=env, start_new_session=os.name != "nt",
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
+        stdout_chunks: list[bytes] = []
+        stderr_chunks: list[bytes] = []
+
+        async def _drain(stream: asyncio.StreamReader | None, bucket: list[bytes]) -> None:
+            if stream is None:
+                return
+            while True:
+                chunk = await stream.read(1024)
+                if not chunk:
+                    break
+                bucket.append(chunk)
+                if on_output:
+                    await on_output(chunk.decode("utf-8", errors="replace"))
+
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            await asyncio.wait_for(
+                asyncio.gather(_drain(proc.stdout, stdout_chunks), _drain(proc.stderr, stderr_chunks), proc.wait()),
+                timeout=timeout,
+            )
         except (asyncio.CancelledError, asyncio.TimeoutError):
             if proc.returncode is None:
                 if os.name == "nt":
@@ -520,8 +733,13 @@ class ToolExecutor:
                         proc.kill()
                     except ProcessLookupError:
                         pass
-            await proc.communicate()
+            try:
+                await proc.wait()
+            except Exception:
+                pass
             raise
+        stdout = b"".join(stdout_chunks)
+        stderr = b"".join(stderr_chunks)
         changed = [p for p, mtime in self._snapshot_mtimes().items() if before.get(p) != mtime]
         for path in changed:
             self._record_artifact(path)

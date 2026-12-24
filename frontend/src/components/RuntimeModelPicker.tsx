@@ -1,16 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
-  ChevronDown,
-  ChevronUp,
-  Cpu,
-  GitBranch,
   Loader2,
   RefreshCw,
   Search,
   Settings,
-  Shield,
-  SlidersHorizontal,
   Sparkles,
   Terminal,
   Users,
@@ -36,7 +30,7 @@ export interface ActiveRuntimeSelection {
 }
 
 interface RuntimeModelPickerProps {
-  compact: boolean;
+  anchorRef: React.RefObject<HTMLElement | null>;
   config: PublicConfig | null;
   cliAgents: CliAgentPublic[];
   refreshingCli: boolean;
@@ -52,19 +46,6 @@ interface RuntimeModelPickerProps {
   onChangeRoundtableParticipants: (ids: string[]) => void;
   roundtableCritique: boolean;
   onChangeRoundtableCritique: (v: boolean) => void;
-  // Advanced ProbeLab research strategy controls
-  viewIsDiscovery: boolean;
-  executionStyle: 'auto' | 'discuss' | 'task' | 'loop';
-  onChangeExecutionStyle: (s: 'auto' | 'discuss' | 'task' | 'loop') => void;
-  topology: 'single' | 'master_worker' | 'novix_5_agent';
-  onChangeTopology: (t: 'single' | 'master_worker' | 'novix_5_agent') => void;
-  computeTarget: 'cpu' | 'gpu';
-  onToggleCompute: () => void;
-  sources: string[];
-  onChangeSources: (sources: string[]) => void;
-  showLoopConfig: boolean;
-  loopMaxRounds: number;
-  onToggleLoopDrawer: () => void;
 }
 
 const EFFORT_STOPS: { id: ReasoningEffort; label: string; pct: number }[] = [
@@ -81,15 +62,13 @@ export const CliKindGlyph: React.FC<{ kind: CliAgentKind | 'api'; className?: st
   if (kind === 'api') return <Zap className={className} />;
   if (kind === 'claude') {
     return (
-      <span className="font-bold text-[15px] leading-none select-none" style={{ color: '#d97757' }}>
+      <span className="font-bold text-[16px] leading-none select-none" style={{ color: '#d97757' }}>
         ✳
       </span>
     );
   }
   if (kind === 'codex') {
-    return (
-      <span className="font-bold text-[15px] leading-none select-none">◎</span>
-    );
+    return <span className="font-bold text-[15px] leading-none select-none">◎</span>;
   }
   if (kind === 'opencode') {
     return (
@@ -110,8 +89,24 @@ export const CliKindGlyph: React.FC<{ kind: CliAgentKind | 'api'; className?: st
   return <Terminal className={className} />;
 };
 
+interface SelectableRow {
+  rowKey: string;
+  kind: 'api' | 'cli';
+  engineId: string;
+  model: string;
+  label: string;
+  badge: string;
+  isSelected: boolean;
+  permissionMode?: CliPermissionMode;
+}
+
+interface RowGroup {
+  header: string;
+  rows: SelectableRow[];
+}
+
 export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
-  compact,
+  anchorRef,
   config,
   cliAgents,
   refreshingCli,
@@ -126,26 +121,52 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
   onChangeRoundtableParticipants,
   roundtableCritique,
   onChangeRoundtableCritique,
-  viewIsDiscovery,
-  executionStyle,
-  onChangeExecutionStyle,
-  topology,
-  onChangeTopology,
-  computeTarget,
-  onToggleCompute,
-  sources,
-  onChangeSources,
-  showLoopConfig,
-  loopMaxRounds,
-  onToggleLoopDrawer,
 }) => {
   const [railEngine, setRailEngine] = useState<string>(() =>
-    selection.kind === 'cli' ? `cli:${selection.engineId}` : 'api',
+    roundtableEnabled ? 'roundtable' : selection.kind === 'cli' ? `cli:${selection.engineId}` : 'api',
   );
   const [search, setSearch] = useState('');
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [activeRowIdx, setActiveRowIdx] = useState(0);
+  const [placement, setPlacement] = useState<{ openUp: boolean; listMaxH: number }>({
+    openUp: false,
+    listMaxH: 290,
+  });
 
-  const enabledCliAgents = useMemo(() => cliAgents.filter((a) => a.enabled), [cliAgents]);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const rowRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  // Auto-focus search input on mount & rail switch (Traycer UX)
+  useEffect(() => {
+    window.setTimeout(() => searchRef.current?.focus(), 20);
+  }, [railEngine]);
+
+  // Viewport-aware auto-flip & height clamping so Effort slider NEVER clips off-screen
+  useLayoutEffect(() => {
+    const compute = () => {
+      const rect = anchorRef.current?.getBoundingClientRect();
+      const vh = window.innerHeight || 900;
+      if (!rect) return;
+      const spaceBelow = vh - rect.bottom - 16;
+      const spaceAbove = rect.top - 16;
+      const chromeHeight = 122; // search header (~56px) + effort footer (~46px) + borders
+      const openUp = spaceBelow < 340 && spaceAbove > spaceBelow;
+      const avail = Math.max(240, (openUp ? spaceAbove : spaceBelow) - chromeHeight);
+      setPlacement({
+        openUp,
+        listMaxH: Math.max(190, Math.min(340, Math.floor(avail))),
+      });
+    };
+    compute();
+    window.addEventListener('resize', compute);
+    return () => window.removeEventListener('resize', compute);
+  }, [anchorRef]);
+
+  // Sort enabled CLI agents: host-detected first, uninstalled after
+  const enabledCliAgents = useMemo(() => {
+    const list = cliAgents.filter((a) => a.enabled);
+    return [...list].sort((a, b) => Number(Boolean(b.detected)) - Number(Boolean(a.detected)));
+  }, [cliAgents]);
+
   const detectedCliCount = useMemo(() => enabledCliAgents.filter((a) => a.detected).length, [enabledCliAgents]);
 
   const activeCliAgent = useMemo(() => {
@@ -154,70 +175,186 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
     return enabledCliAgents.find((a) => a.id === id) || null;
   }, [railEngine, enabledCliAgents]);
 
-  // Build selectable models for currently viewed rail engine
-  const apiModels = useMemo(() => {
-    const items: {
-      id: string;
-      engineId: string;
-      model: string;
-      label: string;
-      badge: string;
-      isLocal?: boolean;
-      ready: boolean;
-    }[] = [];
-    if (config) {
-      const primaryLocal =
-        config.chat.base_url.startsWith('http://127.0.0.1') || config.chat.base_url.startsWith('http://localhost');
-      items.push({
-        id: 'primary',
-        engineId: 'primary',
-        model: config.chat.model,
-        label: config.chat.model || '主对话模型',
-        badge: `${Math.round((config.chat.context_window || 128000) / 1000)}k ctx · 主模型`,
-        isLocal: primaryLocal,
-        ready: config.chat.has_api_key || primaryLocal,
-      });
-      for (const mp of config.model_pool || []) {
-        if (!mp.enabled) continue;
-        items.push({
-          id: mp.id,
-          engineId: mp.id,
-          model: mp.model,
-          label: mp.name,
-          badge: mp.is_local
-            ? `本机零外发 · ${mp.model}`
-            : `${Math.round((mp.context_window || 128000) / 1000)}k ctx · ${mp.vendor}`,
-          isLocal: mp.is_local,
-          ready: mp.has_api_key || mp.is_local,
+  // Build grouped selectable rows for the currently active rail engine
+  const groups: RowGroup[] = useMemo(() => {
+    const q = search.trim().toLowerCase();
+
+    if (railEngine === 'api') {
+      const apiRows: SelectableRow[] = [];
+      if (config) {
+        const primaryLocal =
+          config.chat.base_url.startsWith('http://127.0.0.1') || config.chat.base_url.startsWith('http://localhost');
+        apiRows.push({
+          rowKey: 'api:primary',
+          kind: 'api',
+          engineId: 'primary',
+          model: config.chat.model,
+          label: config.chat.model || '主对话模型',
+          badge: `${Math.round((config.chat.context_window || 128000) / 1000)}k ctx · 主模型`,
+          isSelected:
+            !roundtableEnabled &&
+            selection.kind === 'api' &&
+            selection.engineId === 'primary' &&
+            (selection.model === config.chat.model || !selection.model),
+        });
+        if (primaryLocal) {
+          apiRows[0].badge = '本机零外发 · 主模型';
+        }
+        for (const mp of config.model_pool || []) {
+          if (!mp.enabled) continue;
+          apiRows.push({
+            rowKey: `api:${mp.id}`,
+            kind: 'api',
+            engineId: mp.id,
+            model: mp.model,
+            label: mp.name,
+            badge: mp.is_local
+              ? `本机零外发 · ${mp.model}`
+              : `${Math.round((mp.context_window || 128000) / 1000)}k ctx · ${mp.vendor}`,
+            isSelected: !roundtableEnabled && selection.kind === 'api' && selection.engineId === mp.id,
+          });
+        }
+      }
+      const filtered = q
+        ? apiRows.filter((r) => `${r.label} ${r.model} ${r.badge}`.toLowerCase().includes(q))
+        : apiRows;
+      const out: RowGroup[] = [];
+      if (filtered.length > 0) {
+        out.push({ header: 'PROBELAB NATIVE AGENT · API', rows: filtered });
+      }
+      if (q && !apiRows.some((r) => r.model.toLowerCase() === q)) {
+        out.push({
+          header: '自定义模型 ID',
+          rows: [
+            {
+              rowKey: `api:custom:${search.trim()}`,
+              kind: 'api',
+              engineId: 'primary',
+              model: search.trim(),
+              label: `使用模型「${search.trim()}」`,
+              badge: '临时覆盖',
+              isSelected: false,
+            },
+          ],
         });
       }
+      return out;
     }
-    if (!search.trim()) return items;
-    const q = search.toLowerCase();
-    return items.filter((m) => `${m.label} ${m.model} ${m.badge}`.toLowerCase().includes(q));
-  }, [config, search]);
 
-  const cliModels = useMemo(() => {
-    if (!activeCliAgent) return [];
-    const seen = new Set<string>();
-    const rawList = [activeCliAgent.default_model, ...(activeCliAgent.models || [])].filter((m) => {
-      const k = (m || '').trim();
-      if (!k || seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    });
-    const list = rawList.map((m) => ({
-      model: m,
-      badge: activeCliAgent.model_hints?.[m] || (m === activeCliAgent.default_model ? '默认模型' : ''),
-    }));
-    // Always include a "跟随 CLI 默认配置" option if agent has no explicit default model (e.g. AGY)
-    if (list.length === 0 || !activeCliAgent.default_model) {
-      list.unshift({ model: '', badge: '跟随本机 CLI 默认模型' });
+    if (activeCliAgent) {
+      const out: RowGroup[] = [];
+      const rawGroups = activeCliAgent.model_groups && activeCliAgent.model_groups.length > 0
+        ? activeCliAgent.model_groups
+        : [
+            {
+              provider: activeCliAgent.name,
+              models: [
+                ...(activeCliAgent.default_model
+                  ? [{ id: activeCliAgent.default_model, label: activeCliAgent.default_model, badge: '默认', is_default: true }]
+                  : [{ id: '', label: `${activeCliAgent.name} 本机默认模型`, badge: '跟随本机', is_default: true }]),
+                ...(activeCliAgent.models || [])
+                  .filter((m) => m && m !== activeCliAgent.default_model)
+                  .map((m) => ({ id: m, label: m, badge: activeCliAgent.model_hints?.[m] || '' })),
+              ],
+            },
+          ];
+
+      for (const grp of rawGroups) {
+        const rows: SelectableRow[] = grp.models
+          .filter((m) => !q || `${m.id} ${m.label} ${m.badge} ${grp.provider}`.toLowerCase().includes(q))
+          .map((m) => ({
+            rowKey: `cli:${activeCliAgent.id}:${grp.provider}:${m.id}`,
+            kind: 'cli' as const,
+            engineId: activeCliAgent.id,
+            model: m.id,
+            label: m.label || m.id || `${activeCliAgent.name} 默认模型`,
+            badge: m.badge || '',
+            permissionMode: activeCliAgent.permission_mode,
+            isSelected:
+              !roundtableEnabled &&
+              selection.kind === 'cli' &&
+              selection.engineId === activeCliAgent.id &&
+              selection.model === m.id,
+          }));
+        if (rows.length > 0) {
+          out.push({ header: grp.provider.toUpperCase(), rows });
+        }
+      }
+
+      if (q && !out.some((g) => g.rows.some((r) => r.model.toLowerCase() === q))) {
+        out.push({
+          header: '自定义模型 ID',
+          rows: [
+            {
+              rowKey: `cli:${activeCliAgent.id}:custom:${search.trim()}`,
+              kind: 'cli',
+              engineId: activeCliAgent.id,
+              model: search.trim(),
+              label: `在 ${activeCliAgent.name} 中指定「${search.trim()}」`,
+              badge: '自定义',
+              permissionMode: activeCliAgent.permission_mode,
+              isSelected: false,
+            },
+          ],
+        });
+      }
+      return out;
     }
-    if (!search.trim()) return list;
-    const q = search.toLowerCase();
-    return list.filter((x) => `${x.model} ${x.badge}`.toLowerCase().includes(q));
-  }, [activeCliAgent, search]);
+
+    return [];
+  }, [railEngine, config, activeCliAgent, search, selection, roundtableEnabled]);
+
+  const flatRows = useMemo(() => groups.flatMap((g) => g.rows), [groups]);
+
+  useEffect(() => {
+    const selectedPos = flatRows.findIndex((r) => r.isSelected);
+    setActiveRowIdx(selectedPos >= 0 ? selectedPos : 0);
+  }, [railEngine, search]);
+
+  const commitRow = (row: SelectableRow) => {
+    onToggleRoundtable(false);
+    onChangeSelection({
+      ...selection,
+      kind: row.kind,
+      engineId: row.engineId,
+      model: row.model,
+      permissionMode: row.permissionMode ?? selection.permissionMode,
+    });
+    onClose();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onClose();
+      return;
+    }
+    if (railEngine === 'roundtable' || flatRows.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const next = (activeRowIdx + 1) % flatRows.length;
+      setActiveRowIdx(next);
+      rowRefs.current[flatRows[next].rowKey]?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const next = (activeRowIdx - 1 + flatRows.length) % flatRows.length;
+      setActiveRowIdx(next);
+      rowRefs.current[flatRows[next].rowKey]?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      setActiveRowIdx(0);
+      rowRefs.current[flatRows[0].rowKey]?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      const last = flatRows.length - 1;
+      setActiveRowIdx(last);
+      rowRefs.current[flatRows[last].rowKey]?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const picked = flatRows[activeRowIdx];
+      if (picked) commitRow(picked);
+    }
+  };
 
   const effortIdx = Math.max(
     0,
@@ -233,16 +370,38 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
     );
   };
 
+  const railTitle =
+    railEngine === 'roundtable'
+      ? '搜索可加入圆桌的模型或 CLI…'
+      : activeCliAgent
+        ? `Search ${activeCliAgent.name} models`
+        : 'Search ProbeLab API models';
+
+  // Status banner text matching Traycer's crisp "3 providers connected · Connected to ..." pill
+  const statusPillText = useMemo(() => {
+    if (railEngine === 'api') {
+      const poolN = (config?.model_pool || []).filter((m) => m.enabled).length;
+      return `${poolN + 1} 个 API 模型 · ${detectedCliCount} 个本机 CLI 就绪`;
+    }
+    if (!activeCliAgent) return '';
+    if (!activeCliAgent.detected) return '未在 PATH 中检测到 · 点左下角齿轮配置';
+    if (activeCliAgent.status_note) return activeCliAgent.status_note;
+    return `本机就绪 ${activeCliAgent.version || ''} · ${activeCliAgent.has_api_key ? '独立密钥' : '本机登录/环境'}`;
+  }, [railEngine, config, detectedCliCount, activeCliAgent]);
+
   return (
     <div
-      className={`dl-popover dl-pop-in absolute right-0 z-40 w-[370px] sm:w-[448px] max-w-[calc(100vw-32px)] rounded-[20px] overflow-hidden flex flex-col ${
-        compact ? 'bottom-11' : 'top-11'
+      role="dialog"
+      aria-label="选择执行引擎与模型"
+      onKeyDown={handleKeyDown}
+      className={`dl-popover dl-pop-in absolute right-0 z-50 w-[396px] sm:w-[460px] max-w-[calc(100vw-28px)] rounded-[20px] overflow-hidden flex flex-col ${
+        placement.openUp ? 'bottom-11' : 'top-11'
       }`}
     >
-      {/* Top Search Bar (matching screenshot teal/accent framed search box) */}
-      <div className="p-2.5 border-b" style={{ borderColor: 'var(--dl-border)' }}>
+      {/* Top Search Bar (Traycer exact teal-framed search input) */}
+      <div className="p-2.5 border-b shrink-0" style={{ borderColor: 'var(--dl-border)' }}>
         <div
-          className="flex items-center gap-2 rounded-xl border-[1.5px] px-3 py-2 transition"
+          className="flex items-center gap-2 rounded-xl border-[1.5px] px-3 h-9 transition"
           style={{
             borderColor: 'var(--dl-accent-border)',
             backgroundColor: 'var(--dl-bg)',
@@ -250,15 +409,10 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
         >
           <Search className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
           <input
+            ref={searchRef}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder={
-              railEngine === 'roundtable'
-                ? '搜索可加入圆桌的 API 模型或 CLI 智能体…'
-                : activeCliAgent
-                  ? `Search ${activeCliAgent.name} models…`
-                  : 'Search API models (DeepSeek / GPT / Claude / Ollama)…'
-            }
+            placeholder={railTitle}
             className="flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-[var(--dl-text-muted)]"
             style={{ color: 'var(--dl-text)' }}
           />
@@ -275,23 +429,23 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
         </div>
       </div>
 
-      {/* Middle Split: Left Engine Icon Rail + Right Model List */}
-      <div className="flex min-h-[215px] max-h-[272px]">
-        {/* Left Vertical Icon Rail */}
+      {/* Middle Split: Left Engine Icon Rail + Right Grouped Model List */}
+      <div className="flex min-h-0" style={{ height: placement.listMaxH }}>
+        {/* Left Vertical Engine Rail (Traycer ergonomics — crisp spacing, zero dot collision) */}
         <div
-          className="w-[50px] shrink-0 border-r py-2 flex flex-col items-center justify-between gap-2 select-none"
+          className="w-[48px] shrink-0 border-r py-1.5 flex flex-col items-center justify-between select-none"
           style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
         >
-          <div className="flex flex-col items-center gap-1 overflow-y-auto px-1.5 w-full">
-            {/* Built-in API Pool Engine */}
+          <div className="flex flex-col items-center gap-0.5 overflow-y-auto px-1 w-full">
+            {/* ProbeLab Native Agent / API Engine */}
             <button
               type="button"
               onClick={() => {
                 setRailEngine('api');
                 setSearch('');
               }}
-              title="内置 API 模型池 (DeepSeek / GPT / Claude / Ollama)"
-              className="relative h-9 w-9 rounded-xl flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
+              title="ProbeLab 原生智能体 & API 模型池 (支持自主终端/工具调用)"
+              className="relative h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)] shrink-0"
               style={{
                 backgroundColor: railEngine === 'api' ? 'var(--dl-accent-soft)' : 'transparent',
                 color: railEngine === 'api' ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
@@ -300,15 +454,15 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
               <CliKindGlyph kind="api" />
               {selection.kind === 'api' && !roundtableEnabled && (
                 <span
-                  className="absolute -right-0.5 top-1.5 h-2 w-2 rounded-full"
+                  className="absolute left-0.5 top-1.5 bottom-1.5 w-[3px] rounded-full"
                   style={{ backgroundColor: 'var(--dl-accent)' }}
                 />
               )}
             </button>
 
-            <div className="w-6 border-t my-0.5" style={{ borderColor: 'var(--dl-border)' }} />
+            <div className="w-5 border-t my-0.5 shrink-0" style={{ borderColor: 'var(--dl-border)' }} />
 
-            {/* External CLI Agents */}
+            {/* External CLI Harnesses */}
             {enabledCliAgents.map((agent) => {
               const key = `cli:${agent.id}`;
               const active = railEngine === key;
@@ -321,24 +475,18 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
                     setRailEngine(key);
                     setSearch('');
                   }}
-                  title={`${agent.name} (${agent.detected ? `已探测 ${agent.version || ''}` : '未探测到本机安装'})`}
-                  className="relative h-9 w-9 rounded-xl flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
+                  title={`${agent.name} · ${agent.detected ? `本机就绪 ${agent.version || ''}` : '未检测到安装'}`}
+                  className="relative h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)] shrink-0"
                   style={{
                     backgroundColor: active ? 'var(--dl-accent-soft)' : 'transparent',
                     color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                    opacity: agent.detected ? 1 : 0.55,
+                    opacity: agent.detected ? 1 : 0.4,
                   }}
                 >
                   <CliKindGlyph kind={agent.kind} />
-                  {agent.detected && (
-                    <span
-                      className="absolute bottom-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500"
-                      title="本机已安装"
-                    />
-                  )}
                   {selectedNow && (
                     <span
-                      className="absolute -left-0.5 top-2 bottom-2 w-[3px] rounded-full"
+                      className="absolute left-0.5 top-1.5 bottom-1.5 w-[3px] rounded-full"
                       style={{ backgroundColor: 'var(--dl-accent)' }}
                     />
                   )}
@@ -346,9 +494,9 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
               );
             })}
 
-            <div className="w-6 border-t my-0.5" style={{ borderColor: 'var(--dl-border)' }} />
+            <div className="w-5 border-t my-0.5 shrink-0" style={{ borderColor: 'var(--dl-border)' }} />
 
-            {/* Multi-Model / Multi-Agent Roundtable Rail Tab */}
+            {/* Multi-Model / Multi-Agent Roundtable Mode */}
             <button
               type="button"
               onClick={() => {
@@ -356,7 +504,7 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
                 setSearch('');
               }}
               title="多模型 / 多 CLI 智能体圆桌讨论"
-              className="relative h-9 w-9 rounded-xl flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
+              className="relative h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)] shrink-0"
               style={{
                 backgroundColor: railEngine === 'roundtable' || roundtableEnabled ? 'var(--dl-accent-soft)' : 'transparent',
                 color: railEngine === 'roundtable' || roundtableEnabled ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
@@ -365,20 +513,20 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
               <Users className="h-4 w-4" />
               {roundtableEnabled && (
                 <span
-                  className="absolute bottom-1 right-1 h-1.5 w-1.5 rounded-full"
+                  className="absolute left-0.5 top-1.5 bottom-1.5 w-[3px] rounded-full"
                   style={{ backgroundColor: 'var(--dl-accent)' }}
                 />
               )}
             </button>
           </div>
 
-          {/* Bottom Rail Actions: Refresh & Settings */}
-          <div className="flex flex-col items-center gap-1 pt-1 border-t w-full" style={{ borderColor: 'var(--dl-border)' }}>
+          {/* Bottom Pinned Rail Utilities: Refresh & Settings */}
+          <div className="flex flex-col items-center gap-1 pt-1.5 border-t w-full shrink-0" style={{ borderColor: 'var(--dl-border)' }}>
             <button
               type="button"
               onClick={onRefreshCli}
               disabled={refreshingCli}
-              title="重新扫描本机 CLI 智能体"
+              title="重新探测本机 CLI 与动态模型清单"
               className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
               style={{ color: 'var(--dl-text-muted)' }}
             >
@@ -390,7 +538,7 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
                 onClose();
                 onOpenSettings(railEngine.startsWith('cli:') ? 'cli' : 'pool');
               }}
-              title="配置 API 密钥、多模型池与 CLI 智能体"
+              title="配置模型池、CLI 路径与独立密钥"
               className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
               style={{ color: 'var(--dl-text-muted)' }}
             >
@@ -399,10 +547,10 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
           </div>
         </div>
 
-        {/* Right Model / Roundtable List Panel */}
-        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        {/* Right Model List / Roundtable Selector (100% pure scrollable list, zero overflow clutter) */}
+        <div className="flex-1 min-w-0 overflow-y-auto px-2.5 py-2 space-y-2.5">
           {railEngine === 'roundtable' ? (
-            <div className="flex-1 overflow-y-auto p-3 space-y-3">
+            <div className="space-y-3 p-1">
               <div className="flex items-center justify-between gap-2">
                 <label className="inline-flex items-center gap-2 text-[13.5px] font-semibold cursor-pointer" style={{ color: 'var(--dl-text)' }}>
                   <input
@@ -422,20 +570,29 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
                     }}
                     style={{ accentColor: 'var(--dl-accent)' }}
                   />
-                  <span>启用多模型 / 多 Agent 圆桌讨论</span>
+                  <span>多模型 / 多 Agent 圆桌讨论</span>
                 </label>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="dl-btn-primary text-[12px] px-2.5 py-1 rounded-lg font-medium"
+                >
+                  完成
+                </button>
               </div>
-              <p className="text-[12px] leading-relaxed" style={{ color: 'var(--dl-text-muted)' }}>
-                可自由混搭 API 模型（DeepSeek/GPT/Claude）与本机 CLI 智能体（Claude Code / Codex / AGY / Pi）并发研讨与交叉质询。
-              </p>
 
-              {/* API Models group */}
-              <div className="space-y-1.5">
-                <div className="text-[11.5px] font-medium uppercase tracking-wider" style={{ color: 'var(--dl-text-muted)' }}>
+              <div className="space-y-1">
+                <div className="px-1.5 text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--dl-text-muted)' }}>
                   API 模型
                 </div>
-                <div className="space-y-1">
-                  {apiModels.map((m) => {
+                {[
+                  ...(config ? [{ id: 'primary', label: `主模型 · ${config.chat.model}` }] : []),
+                  ...(config?.model_pool || [])
+                    .filter((m) => m.enabled)
+                    .map((m) => ({ id: m.id, label: m.name })),
+                ]
+                  .filter((x) => !search.trim() || x.label.toLowerCase().includes(search.toLowerCase()))
+                  .map((m) => {
                     const picked = roundtableParticipants.includes(m.id);
                     return (
                       <button
@@ -448,196 +605,100 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
                         className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left text-[13px] transition hover:bg-[var(--dl-hover)]"
                         style={{ backgroundColor: picked ? 'var(--dl-accent-soft)' : undefined }}
                       >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Zap className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-accent)' }} />
-                          <span className="truncate font-medium" style={{ color: 'var(--dl-text)' }}>
-                            {m.label}
-                          </span>
-                        </div>
-                        {picked && <Check className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />}
+                        <span className="truncate font-medium" style={{ color: 'var(--dl-text)' }}>
+                          {m.label}
+                        </span>
+                        {picked && <Check className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />}
                       </button>
                     );
                   })}
-                </div>
               </div>
 
-              {/* CLI Agents group */}
-              <div className="space-y-1.5">
-                <div className="text-[11.5px] font-medium uppercase tracking-wider" style={{ color: 'var(--dl-text-muted)' }}>
-                  本机 CLI 智能体 ({detectedCliCount} 已就绪)
+              <div className="space-y-1">
+                <div className="px-1.5 text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--dl-text-muted)' }}>
+                  本机 CLI 智能体 ({detectedCliCount} 就绪)
                 </div>
-                <div className="space-y-1">
-                  {enabledCliAgents
-                    .filter((a) => !search.trim() || `${a.name} ${a.kind} ${a.default_model}`.toLowerCase().includes(search.toLowerCase()))
-                    .map((a) => {
-                      const pid = `cli:${a.id}`;
-                      const picked = roundtableParticipants.includes(pid);
-                      return (
-                        <button
-                          key={a.id}
-                          type="button"
-                          onClick={() => {
-                            if (!roundtableEnabled) onToggleRoundtable(true);
-                            toggleParticipant(pid);
-                          }}
-                          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left text-[13px] transition hover:bg-[var(--dl-hover)]"
-                          style={{
-                            backgroundColor: picked ? 'var(--dl-accent-soft)' : undefined,
-                            opacity: a.detected ? 1 : 0.6,
-                          }}
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <CliKindGlyph kind={a.kind} className="h-3.5 w-3.5 shrink-0" />
-                            <span className="truncate font-medium" style={{ color: 'var(--dl-text)' }}>
-                              {a.name}
-                            </span>
-                            <span
-                              className="text-[11.5px] px-1.5 py-0.5 rounded-md shrink-0"
-                              style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-muted)' }}
-                            >
-                              {a.detected ? a.version || 'CLI' : '未安装'}
-                            </span>
-                          </div>
-                          {picked && <Check className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />}
-                        </button>
-                      );
-                    })}
-                </div>
+                {enabledCliAgents
+                  .filter((a) => !search.trim() || `${a.name} ${a.kind}`.toLowerCase().includes(search.toLowerCase()))
+                  .map((a) => {
+                    const pid = `cli:${a.id}`;
+                    const picked = roundtableParticipants.includes(pid);
+                    return (
+                      <button
+                        key={a.id}
+                        type="button"
+                        onClick={() => {
+                          if (!roundtableEnabled) onToggleRoundtable(true);
+                          toggleParticipant(pid);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left text-[13px] transition hover:bg-[var(--dl-hover)]"
+                        style={{
+                          backgroundColor: picked ? 'var(--dl-accent-soft)' : undefined,
+                          opacity: a.detected ? 1 : 0.55,
+                        }}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <CliKindGlyph kind={a.kind} className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate font-medium" style={{ color: 'var(--dl-text)' }}>
+                            {a.name}
+                          </span>
+                          <span
+                            className="text-[11px] px-1.5 py-0.5 rounded-md shrink-0"
+                            style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-muted)' }}
+                          >
+                            {a.detected ? a.version || 'CLI' : '未安装'}
+                          </span>
+                        </div>
+                        {picked && <Check className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />}
+                      </button>
+                    );
+                  })}
               </div>
 
-              <label className="inline-flex items-center gap-2 text-[12.5px] pt-1 cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
+              <label className="inline-flex items-center gap-2 px-1.5 text-[12.5px] cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
                 <input
                   type="checkbox"
                   checked={roundtableCritique}
                   onChange={(e) => onChangeRoundtableCritique(e.target.checked)}
                   style={{ accentColor: 'var(--dl-accent)' }}
                 />
-                <span>启用多智能体间交叉质询与互评</span>
+                <span>启用模型/Agent 间交叉质询</span>
               </label>
             </div>
-          ) : railEngine === 'api' ? (
-            <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
-              <div className="px-2 py-1 flex items-center justify-between gap-2 text-[12px]">
-                <span
-                  className="px-2 py-0.5 rounded-md"
-                  style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
-                >
-                  {apiModels.length} 个 API 模型 · {detectedCliCount} 个 CLI 就绪
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenSettings('pool');
-                  }}
-                  className="hover:underline"
-                  style={{ color: 'var(--dl-accent)' }}
-                >
-                  + 配置密钥
-                </button>
-              </div>
-
-              <div className="px-2 pt-0.5 text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--dl-text-muted)' }}>
-                PROBELAB API MODELS
-              </div>
-
-              <div className="space-y-0.5">
-                {apiModels.map((m) => {
-                  const isSelected =
-                    !roundtableEnabled &&
-                    selection.kind === 'api' &&
-                    selection.engineId === m.engineId &&
-                    (selection.model === m.model || (!selection.model && m.engineId === 'primary'));
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => {
-                        onToggleRoundtable(false);
-                        onChangeSelection({
-                          ...selection,
-                          kind: 'api',
-                          engineId: m.engineId,
-                          model: m.model,
-                        });
-                        onClose();
-                      }}
-                      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition hover:bg-[var(--dl-hover)]"
-                      style={{ backgroundColor: isSelected ? 'var(--dl-subtle)' : undefined }}
-                    >
-                      <span className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
-                        {m.label}
-                      </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span
-                          className="text-[11.5px] px-2 py-0.5 rounded-md"
-                          style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-muted)' }}
-                        >
-                          {m.badge}
-                        </span>
-                        {isSelected && <Check className="h-4 w-4 text-teal-600 dark:text-teal-400" />}
-                      </div>
-                    </button>
-                  );
-                })}
-
-                {search.trim() && !apiModels.some((m) => m.model === search.trim()) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onToggleRoundtable(false);
-                      onChangeSelection({
-                        ...selection,
-                        kind: 'api',
-                        engineId: 'primary',
-                        model: search.trim(),
-                      });
-                      onClose();
-                    }}
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left text-[13px] transition hover:bg-[var(--dl-hover)]"
-                    style={{ color: 'var(--dl-accent)' }}
-                  >
-                    <span>使用自定义模型 ID「{search.trim()}」</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : activeCliAgent ? (
-            <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
-              <div className="px-2 py-1 flex items-center justify-between gap-2 text-[12px]">
+          ) : (
+            <>
+              {/* Compact Provider Connection Banner (Traycer "3 providers connected..." style) */}
+              <div className="px-1.5 pt-0.5 flex items-center justify-between gap-2 text-[12px]">
                 <span
                   className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md truncate"
                   style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+                  title={statusPillText}
                 >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                      activeCliAgent.detected ? 'bg-emerald-500' : 'bg-amber-500'
-                    }`}
-                  />
-                  {activeCliAgent.detected
-                    ? `本机就绪 ${activeCliAgent.version || ''} · ${activeCliAgent.has_api_key ? '自定义密钥' : '本机登录/环境'}`
-                    : '未在 PATH 中检测到'}
+                  {activeCliAgent && (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                        activeCliAgent.detected ? 'bg-emerald-500' : 'bg-amber-500'
+                      }`}
+                    />
+                  )}
+                  <span className="truncate">{statusPillText}</span>
                 </span>
                 <button
                   type="button"
                   onClick={() => {
                     onClose();
-                    onOpenSettings('cli');
+                    onOpenSettings(railEngine.startsWith('cli:') ? 'cli' : 'pool');
                   }}
                   className="hover:underline shrink-0"
                   style={{ color: 'var(--dl-accent)' }}
                 >
-                  配置密钥/路径
+                  配置密钥
                 </button>
               </div>
 
-              <div className="px-2 pt-0.5 text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--dl-text-muted)' }}>
-                {activeCliAgent.name} · CLI AGENT
-              </div>
-
-              {!activeCliAgent.detected && activeCliAgent.install_hint && (
+              {activeCliAgent && !activeCliAgent.detected && activeCliAgent.install_hint && (
                 <div
-                  className="mx-2 rounded-xl p-2.5 text-[12px] border"
+                  className="mx-1.5 rounded-xl p-2.5 text-[12px] border"
                   style={{
                     backgroundColor: 'var(--dl-subtle)',
                     borderColor: 'var(--dl-border)',
@@ -648,244 +709,69 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
                 </div>
               )}
 
-              <div className="space-y-0.5">
-                {cliModels.map((item) => {
-                  const isSelected =
-                    !roundtableEnabled &&
-                    selection.kind === 'cli' &&
-                    selection.engineId === activeCliAgent.id &&
-                    selection.model === item.model;
-                  return (
-                    <button
-                      key={item.model || '__default__'}
-                      type="button"
-                      onClick={() => {
-                        onToggleRoundtable(false);
-                        onChangeSelection({
-                          ...selection,
-                          kind: 'cli',
-                          engineId: activeCliAgent.id,
-                          model: item.model,
-                          permissionMode: activeCliAgent.permission_mode,
-                        });
-                        onClose();
-                      }}
-                      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition hover:bg-[var(--dl-hover)]"
-                      style={{ backgroundColor: isSelected ? 'var(--dl-subtle)' : undefined }}
-                    >
-                      <span className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
-                        {item.model || `${activeCliAgent.name} 默认模型`}
-                      </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {item.badge && (
-                          <span
-                            className="text-[11.5px] px-2 py-0.5 rounded-md"
-                            style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-muted)' }}
-                          >
-                            {item.badge}
-                          </span>
-                        )}
-                        {isSelected && <Check className="h-4 w-4 text-teal-600 dark:text-teal-400" />}
-                      </div>
-                    </button>
-                  );
-                })}
-
-                {search.trim() && !cliModels.some((m) => m.model === search.trim()) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onToggleRoundtable(false);
-                      onChangeSelection({
-                        ...selection,
-                        kind: 'cli',
-                        engineId: activeCliAgent.id,
-                        model: search.trim(),
-                        permissionMode: activeCliAgent.permission_mode,
-                      });
-                      onClose();
-                    }}
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left text-[13px] transition hover:bg-[var(--dl-hover)]"
-                    style={{ color: 'var(--dl-accent)' }}
+              {/* Grouped Model Lists */}
+              {groups.map((grp) => (
+                <div key={grp.header} className="space-y-0.5">
+                  <div
+                    className="px-2 pt-1 pb-0.5 text-[11px] font-semibold uppercase tracking-wider"
+                    style={{ color: 'var(--dl-text-muted)' }}
                   >
-                    <span>在 {activeCliAgent.name} 中指定模型「{search.trim()}」</span>
-                  </button>
-                )}
-              </div>
-
-              {/* Bridge Note */}
-              <div
-                className="mx-2 mt-1 rounded-xl px-2.5 py-2 text-[11.5px] leading-relaxed"
-                style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-muted)' }}
-              >
-                通过 ProbeLab Bridge 自动注入工作区与文献接口，该 CLI 可直接调用本机 DFT / MD / PyMOL / Python，产物自动同步至分屏工作台。
-              </div>
-            </div>
-          ) : null}
-
-          {/* Collapsible Advanced Strategy Bar */}
-          <div className="border-t px-3 py-1.5" style={{ borderColor: 'var(--dl-border)' }}>
-            <button
-              type="button"
-              onClick={() => setShowAdvanced((v) => !v)}
-              className="w-full flex items-center justify-between text-[12px] py-0.5 transition hover:opacity-80"
-              style={{ color: 'var(--dl-text-muted)' }}
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                {selection.kind === 'cli' ? 'CLI 权限 / Worktree 隔离' : '科研策略 / 算力 / 文献库'}
-              </span>
-              {showAdvanced ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-            </button>
-
-            {showAdvanced && (
-              <div className="pt-2 pb-1 space-y-2.5 text-[12.5px]">
-                {selection.kind === 'cli' ? (
-                  <div className="space-y-2">
-                    <div className="grid grid-cols-3 gap-1 p-1 rounded-xl" style={{ backgroundColor: 'var(--dl-subtle)' }}>
-                      {(
-                        [
-                          ['ask', '只读规划'],
-                          ['workspace', '工作区自主'],
-                          ['full_access', '完全权限'],
-                        ] as const
-                      ).map(([val, lbl]) => {
-                        const active = selection.permissionMode === val;
-                        return (
-                          <button
-                            key={val}
-                            type="button"
-                            onClick={() => onChangeSelection({ ...selection, permissionMode: val })}
-                            className="py-1 rounded-lg transition"
-                            style={{
-                              backgroundColor: active ? 'var(--dl-card)' : 'transparent',
-                              color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                              fontWeight: active ? 500 : 400,
-                            }}
-                          >
-                            {lbl}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <label className="inline-flex items-center gap-2 cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
-                      <input
-                        type="checkbox"
-                        checked={selection.useWorktree}
-                        onChange={(e) => onChangeSelection({ ...selection, useWorktree: e.target.checked })}
-                        style={{ accentColor: 'var(--dl-accent)' }}
-                      />
-                      <GitBranch className="h-3.5 w-3.5" />
-                      <span>ORCA 风格 Git Worktree 独立隔离目录运行</span>
-                    </label>
+                    {grp.header}
                   </div>
-                ) : (
-                  <div className="space-y-2">
-                    <div className="grid grid-cols-4 gap-1 p-1 rounded-xl" style={{ backgroundColor: 'var(--dl-subtle)' }}>
-                      {(
-                        [
-                          ['auto', '自动'],
-                          ['discuss', '探讨'],
-                          ['task', '执行'],
-                          ['loop', '迭代'],
-                        ] as const
-                      ).map(([val, lbl]) => {
-                        const cur = viewIsDiscovery ? 'loop' : executionStyle;
-                        const active = cur === val;
-                        return (
-                          <button
-                            key={val}
-                            type="button"
-                            disabled={viewIsDiscovery}
-                            onClick={() => onChangeExecutionStyle(val)}
-                            className="py-1 rounded-lg transition disabled:opacity-50"
-                            style={{
-                              backgroundColor: active ? 'var(--dl-card)' : 'transparent',
-                              color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                              fontWeight: active ? 500 : 400,
-                            }}
-                          >
-                            {lbl}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <select
-                        disabled={viewIsDiscovery || executionStyle === 'loop'}
-                        value={viewIsDiscovery ? 'novix_5_agent' : executionStyle === 'loop' ? 'single' : topology}
-                        onChange={(e) => onChangeTopology(e.target.value as 'single' | 'master_worker' | 'novix_5_agent')}
-                        className="rounded-lg px-2 py-1.5 border outline-none"
-                        style={{
-                          backgroundColor: 'var(--dl-subtle)',
-                          borderColor: 'var(--dl-border)',
-                          color: 'var(--dl-text)',
-                        }}
-                      >
-                        <option value="single">单智能体</option>
-                        <option value="master_worker">主从并行</option>
-                        <option value="novix_5_agent">五角色闭环</option>
-                      </select>
+                  {grp.rows.map((row) => {
+                    const flatIdx = flatRows.indexOf(row);
+                    const isFocused = flatIdx === activeRowIdx;
+                    return (
                       <button
+                        key={row.rowKey}
+                        ref={(el) => {
+                          rowRefs.current[row.rowKey] = el;
+                        }}
                         type="button"
-                        onClick={onToggleCompute}
-                        className="inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 border font-mono"
+                        onMouseEnter={() => setActiveRowIdx(flatIdx)}
+                        onClick={() => commitRow(row)}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition"
                         style={{
-                          backgroundColor: computeTarget === 'gpu' ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
-                          borderColor: computeTarget === 'gpu' ? 'var(--dl-accent-border)' : 'var(--dl-border)',
-                          color: 'var(--dl-text)',
+                          backgroundColor: row.isSelected
+                            ? 'var(--dl-subtle)'
+                            : isFocused
+                              ? 'var(--dl-hover)'
+                              : 'transparent',
                         }}
                       >
-                        <Cpu className="h-3.5 w-3.5" />
-                        {computeTarget.toUpperCase()}
-                      </button>
-                    </div>
-
-                    <div className="flex flex-wrap gap-2">
-                      {['OpenAlex', 'arXiv', 'PubMed', 'Crossref'].map((name) => (
-                        <label key={name} className="inline-flex items-center gap-1 cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
-                          <input
-                            type="checkbox"
-                            checked={sources.includes(name)}
-                            onChange={(e) =>
-                              onChangeSources(e.target.checked ? [...sources, name] : sources.filter((s) => s !== name))
-                            }
-                            style={{ accentColor: 'var(--dl-accent)' }}
-                          />
-                          <span>{name}</span>
-                        </label>
-                      ))}
-                    </div>
-
-                    {showLoopConfig && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onToggleLoopDrawer();
-                        }}
-                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg border hover:bg-[var(--dl-hover)]"
-                        style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                      >
-                        <span className="inline-flex items-center gap-1.5">
-                          <Shield className="h-3.5 w-3.5" />
-                          迭代轮次与验收标准
+                        <span className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                          {row.label}
                         </span>
-                        <span style={{ color: 'var(--dl-text-muted)' }}>最多 {loopMaxRounds} 轮</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {row.badge && (
+                            <span
+                              className="text-[11.5px] px-2 py-0.5 rounded-md whitespace-nowrap"
+                              style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-muted)' }}
+                            >
+                              {row.badge}
+                            </span>
+                          )}
+                          {row.isSelected && <Check className="h-4 w-4 text-teal-600 dark:text-teal-400 shrink-0" />}
+                        </div>
                       </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+                    );
+                  })}
+                </div>
+              ))}
+
+              {groups.length === 0 && (
+                <div className="py-10 text-center text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
+                  未找到匹配「{search}」的模型
+                </div>
+              )}
+            </>
+          )}
         </div>
       </div>
 
-      {/* Bottom Gradient Effort / Reasoning Slider (signature visual from user screenshot!) */}
+      {/* Bottom Gradient Effort / Reasoning Slider (always visible, never clipped!) */}
       <div
-        className="px-3.5 py-2.5 border-t flex items-center gap-3 select-none"
+        className="px-3.5 py-2.5 border-t flex items-center gap-3 select-none shrink-0"
         style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
       >
         <div className="relative flex-1 h-4 flex items-center">
@@ -895,7 +781,6 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
               background: 'linear-gradient(90deg, #1b6b68 0%, #4b7fb9 48%, #9b7fe6 100%)',
             }}
           >
-            {/* Subtle sparkle dots along gradient track */}
             <span className="absolute left-[18%] top-1 h-1 w-1 rounded-full bg-white/50" />
             <span className="absolute left-[46%] top-1.5 h-1 w-1 rounded-full bg-white/60" />
             <span className="absolute left-[74%] top-1 h-1 w-1 rounded-full bg-white/70" />

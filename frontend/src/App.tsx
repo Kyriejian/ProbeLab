@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Clock,
   Compass,
+  Cpu,
   FileSpreadsheet,
   FileText,
   FlaskConical,
@@ -35,6 +36,7 @@ import {
   Settings,
   Shield,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Square,
   SquarePen,
@@ -120,6 +122,7 @@ type ActivePopover =
   | 'plus'
   | 'mode'
   | 'permission'
+  | 'advanced'
   | 'strategy'
   | 'skills'
   | 'project'
@@ -227,6 +230,7 @@ export default function App() {
 
   const workspaceRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
+  const pickerTriggerRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const appearanceSyncTimer = useRef<number | null>(null);
@@ -773,9 +777,10 @@ export default function App() {
                   cli_permission: runtimeSelection.permissionMode,
                   cli_worktree: runtimeSelection.useWorktree,
                 }
-              : runtimeSelection.engineId !== 'primary'
-                ? { model_profile_id: runtimeSelection.engineId }
-                : {}),
+              : {
+                  permission_mode: runtimeSelection.permissionMode,
+                  ...(runtimeSelection.engineId !== 'primary' ? { model_profile_id: runtimeSelection.engineId } : {}),
+                }),
           ...(supportsLoop && researchEnabled
             ? {
                 ...loopOptions,
@@ -933,10 +938,19 @@ export default function App() {
     runtimeSelection.kind === 'api' && runtimeSelection.engineId !== 'primary'
       ? (config?.model_pool || []).find((m) => m.id === runtimeSelection.engineId) || null
       : null;
+  const activeCliModelLabel = useMemo(() => {
+    if (runtimeSelection.kind !== 'cli' || !activeCliObj) return '';
+    if (!runtimeSelection.model) return activeCliObj.name;
+    for (const grp of activeCliObj.model_groups || []) {
+      const hit = grp.models.find((m) => m.id === runtimeSelection.model);
+      if (hit?.label) return hit.label;
+    }
+    return runtimeSelection.model;
+  }, [runtimeSelection.kind, runtimeSelection.model, activeCliObj]);
   const effectiveModel = roundtableEnabled
     ? `多 Agent 圆桌 (${roundtableModels.length || '自动'})`
     : runtimeSelection.kind === 'cli'
-      ? `${activeCliObj?.name || runtimeSelection.engineId}${runtimeSelection.model ? ` · ${runtimeSelection.model}` : ''}`
+      ? activeCliModelLabel || activeCliObj?.name || runtimeSelection.engineId
       : activePoolObj
         ? activePoolObj.name
         : modelOverride.trim() || config?.chat.model || '未配置模型';
@@ -1430,8 +1444,8 @@ export default function App() {
               )}
             </div>
 
-            {/* CLI Permission Pill (matching screenshot "Full access ⌄" when CLI runtime is selected) */}
-            {runtimeSelection.kind === 'cli' && !roundtableEnabled && (
+            {/* Unified Permission Pill (governs BOTH ProbeLab Native Agent & External CLI Agents — Traycer style!) */}
+            {!roundtableEnabled && (
               <div className="relative shrink-0">
                 <button
                   type="button"
@@ -1444,14 +1458,14 @@ export default function App() {
                         : 'var(--dl-text-secondary)',
                     backgroundColor: 'var(--dl-subtle)',
                   }}
-                  title="本机 CLI 智能体执行权限"
+                  title="智能体终端与文件操作权限（同时作用于 ProbeLab 原生 Agent 与外部 CLI）"
                 >
                   <Shield className="h-3.5 w-3.5" />
                   <span>
                     {runtimeSelection.permissionMode === 'full_access'
                       ? '完全权限'
                       : runtimeSelection.permissionMode === 'ask'
-                        ? '只读规划'
+                        ? '逐次审批'
                         : '工作区自主'}
                   </span>
                   <ChevronDown className="h-3 w-3 opacity-70" />
@@ -1459,15 +1473,15 @@ export default function App() {
 
                 {openPopover === 'permission' && (
                   <div
-                    className={`dl-popover dl-pop-in absolute left-0 z-40 w-56 rounded-2xl p-1.5 space-y-0.5 ${
+                    className={`dl-popover dl-pop-in absolute left-0 z-50 w-64 rounded-2xl p-1.5 space-y-0.5 ${
                       compact ? 'bottom-10' : 'top-10'
                     }`}
                   >
                     {(
                       [
-                        ['ask', '只读规划 (Ask)', '仅分析规划，不直接改动文件'],
-                        ['workspace', '工作区自主 (Workspace)', '允许读写工作区文件与常规脚本'],
-                        ['full_access', '完全权限 (Full access)', '允许直接调用 DFT/MD/PyMOL 等本机工具'],
+                        ['ask', '逐次审批 (Ask)', '每次运行终端或 Python 脚本前弹窗确认'],
+                        ['workspace', '工作区自主 (Workspace)', '推荐：自主读写文件与运行安全脚本，破坏性命令仍审批'],
+                        ['full_access', '完全权限 (Full access)', '像 Claude Code 一样完全自主调用终端与本机科研工具'],
                       ] as [CliPermissionMode, string, string][]
                     ).map(([val, title, desc]) => (
                       <button
@@ -1498,6 +1512,144 @@ export default function App() {
               </div>
             )}
 
+            {/* Dedicated Compact Advanced Strategy Popover Button (keeps Model Picker 100% pure like Traycer) */}
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                aria-label="科研策略与终端选项"
+                onClick={() => setOpenPopover((cur) => (cur === 'advanced' ? null : 'advanced'))}
+                className="h-8 w-8 rounded-full flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
+                style={{
+                  color: openPopover === 'advanced' ? 'var(--dl-accent)' : 'var(--dl-text-muted)',
+                  backgroundColor: openPopover === 'advanced' ? 'var(--dl-accent-soft)' : undefined,
+                }}
+                title="科研策略、算力设备、公开文献库与 Worktree 隔离"
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+              </button>
+
+              {openPopover === 'advanced' && (
+                <div
+                  className={`dl-popover dl-pop-in absolute left-0 z-50 w-72 rounded-2xl p-3.5 space-y-3 text-[12.5px] ${
+                    compact ? 'bottom-10' : 'top-10'
+                  }`}
+                >
+                  <div className="space-y-1.5">
+                    <div className="font-medium" style={{ color: 'var(--dl-text)' }}>
+                      执行深度
+                    </div>
+                    <div className="grid grid-cols-4 gap-1 p-1 rounded-xl" style={{ backgroundColor: 'var(--dl-subtle)' }}>
+                      {(
+                        [
+                          ['auto', '自动'],
+                          ['discuss', '探讨'],
+                          ['task', '执行'],
+                          ['loop', '迭代'],
+                        ] as const
+                      ).map(([val, lbl]) => {
+                        const cur = view === 'auto_discovery' ? 'loop' : executionStyle;
+                        const active = cur === val;
+                        return (
+                          <button
+                            key={val}
+                            type="button"
+                            disabled={view === 'auto_discovery'}
+                            onClick={() => setExecutionStyle(val)}
+                            className="py-1 rounded-lg transition disabled:opacity-50"
+                            style={{
+                              backgroundColor: active ? 'var(--dl-card)' : 'transparent',
+                              color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                              fontWeight: active ? 500 : 400,
+                            }}
+                          >
+                            {lbl}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      disabled={view === 'auto_discovery' || executionStyle === 'loop'}
+                      value={view === 'auto_discovery' ? 'novix_5_agent' : executionStyle === 'loop' ? 'single' : topology}
+                      onChange={(e) => setTopology(e.target.value as 'single' | 'master_worker' | 'novix_5_agent')}
+                      className="rounded-xl px-2.5 py-1.5 border outline-none"
+                      style={{
+                        backgroundColor: 'var(--dl-subtle)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    >
+                      <option value="single">单智能体</option>
+                      <option value="master_worker">主从并行</option>
+                      <option value="novix_5_agent">五角色闭环</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setComputeTarget((c) => (c === 'cpu' ? 'gpu' : 'cpu'))}
+                      className="inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 border font-mono"
+                      style={{
+                        backgroundColor: computeTarget === 'gpu' ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
+                        borderColor: computeTarget === 'gpu' ? 'var(--dl-accent-border)' : 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    >
+                      <Cpu className="h-3.5 w-3.5" />
+                      {computeTarget.toUpperCase()}
+                    </button>
+                  </div>
+
+                  {runtimeSelection.kind === 'cli' && (
+                    <label className="inline-flex items-center gap-2 cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
+                      <input
+                        type="checkbox"
+                        checked={runtimeSelection.useWorktree}
+                        onChange={(e) => setRuntimeSelection((s) => ({ ...s, useWorktree: e.target.checked }))}
+                        style={{ accentColor: 'var(--dl-accent)' }}
+                      />
+                      <GitBranch className="h-3.5 w-3.5" />
+                      <span>CLI 使用 Git Worktree 独立目录</span>
+                    </label>
+                  )}
+
+                  <div className="space-y-1">
+                    <div style={{ color: 'var(--dl-text-secondary)' }}>公开文献库（/search）</div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {['OpenAlex', 'arXiv', 'PubMed', 'Crossref'].map((name) => (
+                        <label key={name} className="inline-flex items-center gap-1.5 cursor-pointer py-0.5" style={{ color: 'var(--dl-text-secondary)' }}>
+                          <input
+                            type="checkbox"
+                            checked={sources.includes(name)}
+                            onChange={(e) =>
+                              setSources(e.target.checked ? [...sources, name] : sources.filter((s) => s !== name))
+                            }
+                            style={{ accentColor: 'var(--dl-accent)' }}
+                          />
+                          <span>{name}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  {researchEnabled && supportsLoop && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenPopover(null);
+                        setLoopDrawerOpen((v) => !v);
+                      }}
+                      className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl border hover:bg-[var(--dl-hover)]"
+                      style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                    >
+                      <span>迭代轮次与验收标准</span>
+                      <span style={{ color: 'var(--dl-text-muted)' }}>最多 {loopOptions.max_rounds} 轮</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
             {uploading && (
               <span className="text-[13px] pl-1 flex items-center gap-1" style={{ color: 'var(--dl-text-muted)' }}>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" /> 上传中…
@@ -1509,6 +1661,7 @@ export default function App() {
           <div className="flex items-center gap-1.5 min-w-0 relative">
             <div className="relative min-w-0">
               <button
+                ref={pickerTriggerRef}
                 type="button"
                 onClick={() => setOpenPopover((cur) => (cur === 'strategy' ? null : 'strategy'))}
                 className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[13px] transition hover:bg-[var(--dl-hover)] max-w-[205px] sm:max-w-[250px] border whitespace-nowrap"
@@ -1539,7 +1692,7 @@ export default function App() {
 
               {openPopover === 'strategy' && (
                 <RuntimeModelPicker
-                  compact={compact}
+                  anchorRef={pickerTriggerRef}
                   config={config}
                   cliAgents={cliAgents}
                   refreshingCli={refreshingCli}
@@ -1564,18 +1717,6 @@ export default function App() {
                   onChangeRoundtableParticipants={setRoundtableModels}
                   roundtableCritique={roundtableCritique}
                   onChangeRoundtableCritique={setRoundtableCritique}
-                  viewIsDiscovery={view === 'auto_discovery'}
-                  executionStyle={executionStyle}
-                  onChangeExecutionStyle={setExecutionStyle}
-                  topology={topology}
-                  onChangeTopology={setTopology}
-                  computeTarget={computeTarget}
-                  onToggleCompute={() => setComputeTarget((c) => (c === 'cpu' ? 'gpu' : 'cpu'))}
-                  sources={sources}
-                  onChangeSources={setSources}
-                  showLoopConfig={researchEnabled && supportsLoop}
-                  loopMaxRounds={loopOptions.max_rounds}
-                  onToggleLoopDrawer={() => setLoopDrawerOpen((v) => !v)}
                 />
               )}
             </div>

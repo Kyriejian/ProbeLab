@@ -172,8 +172,198 @@ def _probe_version(resolved: str, kind: str) -> str:
         return "installed"
 
 
+def _friendly_model_label(model_id: str) -> str:
+    """Turn slugs like 'opencode/deepseek-v4.1-flash-free' into crisp display labels."""
+    tail = model_id.split("/")[-1]
+    parts = [p for p in tail.split("-") if p]
+    out: list[str] = []
+    for p in parts:
+        low = p.lower()
+        if low == "deepseek":
+            out.append("DeepSeek")
+        elif low == "gpt":
+            out.append("GPT")
+        elif low == "claude":
+            out.append("Claude")
+        elif low == "qwen" or low.startswith("qwen"):
+            out.append("Qwen" + p[4:])
+        elif low == "glm":
+            out.append("GLM")
+        elif low == "hy3" or low.startswith("hy"):
+            out.append("Hy" + p[2:])
+        elif low in {"vl", "r1", "ai"}:
+            out.append(low.upper())
+        elif re.fullmatch(r"v?\d+(?:\.\d+)*", low):
+            out.append(p.upper() if low.startswith("v") else p)
+        else:
+            out.append(p.capitalize())
+    return " ".join(out) if out else model_id
+
+
+def _discover_live_catalog(agent: CliAgentConfig, resolved: str | None) -> dict[str, Any]:
+    """Safely discover real connected providers & models exposed by installed host CLIs (no secrets read)."""
+    providers: list[str] = []
+    groups: list[dict[str, Any]] = []
+    discovered_models: list[str] = []
+    host_default = ""
+    status_note = ""
+
+    def _add_group(provider_name: str, model_entries: list[dict[str, Any]]) -> None:
+        if not model_entries:
+            return
+        if provider_name not in providers:
+            providers.append(provider_name)
+        groups.append({"provider": provider_name, "models": model_entries})
+        for entry in model_entries:
+            mid = entry["id"]
+            if mid and mid not in discovered_models:
+                discovered_models.append(mid)
+
+    if agent.kind == "opencode" and resolved:
+        try:
+            proc = subprocess.run(
+                _wrap_executable_argv(resolved) + ["models"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=6,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                by_prov: dict[str, list[dict[str, Any]]] = {}
+                for line in proc.stdout.splitlines():
+                    mid = line.strip()
+                    if not mid or " " in mid or mid.startswith(("#", "Warning", "INFO", "ERROR")):
+                        continue
+                    prov = mid.split("/", 1)[0] if "/" in mid else "opencode"
+                    badge = _MODEL_META_HINTS.get(mid, "")
+                    if not badge:
+                        if "free" in mid.lower():
+                            badge = "Free"
+                        elif "vision" in mid.lower() or "vl" in mid.lower():
+                            badge = "Vision"
+                        elif "pro" in mid.lower() or "reasoner" in mid.lower():
+                            badge = "Reasoning"
+                    by_prov.setdefault(prov, []).append(
+                        {"id": mid, "label": _friendly_model_label(mid), "badge": badge, "is_default": False}
+                    )
+                for prov, items in by_prov.items():
+                    _add_group(prov, items)
+                if providers:
+                    shown = " + ".join(providers[:2])
+                    more = f" + {len(providers) - 2} more" if len(providers) > 2 else ""
+                    status_note = f"{len(providers)} providers connected · {shown}{more}"
+        except Exception:
+            pass
+
+    elif agent.kind == "claude":
+        settings_file = Path.home() / ".claude" / "settings.json"
+        if settings_file.is_file():
+            try:
+                data = json.loads(settings_file.read_text(encoding="utf-8", errors="replace"))
+                if isinstance(data, dict) and isinstance(data.get("model"), str) and data["model"].strip():
+                    host_default = data["model"].strip()
+                    status_note = f"本机 Claude 配置模型：{host_default}"
+            except Exception:
+                pass
+
+    elif agent.kind == "codex":
+        cfg_file = Path.home() / ".codex" / "config.toml"
+        if cfg_file.is_file():
+            try:
+                raw_toml = cfg_file.read_text(encoding="utf-8", errors="replace")
+                m_mod = re.search(r'^\s*model\s*=\s*"([^"]+)"', raw_toml, flags=re.M)
+                if m_mod:
+                    host_default = m_mod.group(1).strip()
+                prov_hits = re.findall(r"^\s*\[model_providers\.([A-Za-z0-9_\-]+)\]", raw_toml, flags=re.M)
+                for p in prov_hits:
+                    if p not in providers:
+                        providers.append(p)
+                if host_default:
+                    status_note = f"本机 Codex 默认：{host_default}" + (
+                        f" · {len(providers)} providers" if providers else ""
+                    )
+            except Exception:
+                pass
+
+    elif agent.kind == "pi" and resolved:
+        try:
+            proc = subprocess.run(
+                _wrap_executable_argv(resolved) + ["--list-models"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            if "No models available" in combined:
+                status_note = "未登录提供商 · 请运行 pi /login 或填写独立 API Key"
+            else:
+                by_prov: dict[str, list[dict[str, Any]]] = {}
+                for line in (proc.stdout or "").splitlines():
+                    tok = line.strip().split()
+                    if not tok or tok[0].lower() in {"provider", "warning:", "no"} or tok[0].startswith("-"):
+                        continue
+                    mid = tok[0]
+                    if "/" in mid:
+                        prov = mid.split("/", 1)[0]
+                        by_prov.setdefault(prov, []).append(
+                            {"id": mid, "label": _friendly_model_label(mid), "badge": "", "is_default": False}
+                        )
+                for prov, items in by_prov.items():
+                    _add_group(prov, items)
+                if providers:
+                    status_note = f"{len(providers)} providers connected · {' + '.join(providers[:2])}"
+        except Exception:
+            pass
+
+    # Merge host_default + user configured models cleanly into groups when not already covered
+    merged_configured: list[dict[str, Any]] = []
+    seen_ids = set(discovered_models)
+    if host_default and host_default not in seen_ids:
+        seen_ids.add(host_default)
+        merged_configured.append(
+            {
+                "id": host_default,
+                "label": host_default,
+                "badge": "本机默认",
+                "is_default": True,
+            }
+        )
+    for m in [agent.default_model, *(agent.models or [])]:
+        clean = (m or "").strip()
+        if not clean or clean in seen_ids:
+            continue
+        seen_ids.add(clean)
+        merged_configured.append(
+            {
+                "id": clean,
+                "label": clean,
+                "badge": _MODEL_META_HINTS.get(clean, "默认" if clean == agent.default_model else ""),
+                "is_default": clean == agent.default_model and not host_default,
+            }
+        )
+    if merged_configured:
+        label = agent.name.upper()
+        if not groups:
+            _add_group(label, merged_configured)
+        elif agent.kind != "opencode":
+            _add_group(label, merged_configured)
+
+    return {
+        "connected_providers": providers,
+        "model_groups": groups,
+        "discovered_models": discovered_models,
+        "host_default_model": host_default,
+        "status_note": status_note,
+    }
+
+
 def detect_agent(agent: CliAgentConfig, force_refresh: bool = False) -> dict[str, Any]:
-    cache_key = f"{agent.id}:{agent.kind}:{agent.executable}"
+    cache_key = f"{agent.id}:{agent.kind}:{agent.executable}:{','.join(agent.models)}:{agent.default_model}"
     now = time.monotonic()
     if not force_refresh and cache_key in _PROBE_CACHE:
         ts, cached = _PROBE_CACHE[cache_key]
@@ -184,12 +374,14 @@ def detect_agent(agent: CliAgentConfig, force_refresh: bool = False) -> dict[str
     resolved = _resolve_binary(agent)
     detected = bool(resolved)
     version = _probe_version(resolved, agent.kind) if resolved else ""
+    catalog = _discover_live_catalog(agent, resolved)
     probe_info = {
         "detected": detected,
         "resolved_path": resolved or "",
         "version": version,
         "install_hint": _INSTALL_HINTS.get(agent.kind, ""),
         "model_hints": {m: _MODEL_META_HINTS.get(m, "") for m in agent.models},
+        **catalog,
     }
     _PROBE_CACHE[cache_key] = (now, probe_info)
     return {**public_cli_agent(agent), **probe_info}

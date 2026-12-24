@@ -649,6 +649,145 @@ def test_round2_cli_agents_bridge_and_hybrid_council(tmp_path: Path) -> None:
             client.put("/api/config", json={"cli_agents": orig_cli})
 
 
+def test_traycer_catalog_and_native_agent_tools(tmp_path: Path, monkeypatch):
+    """Verify dynamic CLI catalog fields, Claude-Code-grade native tools, live streaming & workspace autonomy."""
+    import asyncio
+    import os
+    import sys
+    import time as _time
+    from fastapi.testclient import TestClient
+    from app.agents import runtime
+    from app.agents.llm_client import LLMResponse, ToolCallItem
+    from app.agents.tools import ToolExecutor, is_destructive_command
+    from app.main import app
+
+    # 1. Dynamic CLI catalog API exposes grouped provider models & connection status
+    with TestClient(app) as client:
+        res = client.get("/api/cli-agents")
+        assert res.status_code == 200
+        agents = res.json()["agents"]
+        assert len(agents) >= 5
+        for ag in agents:
+            assert isinstance(ag.get("model_groups"), list)
+            assert isinstance(ag.get("connected_providers"), list)
+            assert "status_note" in ag
+            assert "host_default_model" in ag
+
+    # 2. Destructive command detector
+    assert is_destructive_command("rm -rf /tmp/foo") is True
+    assert is_destructive_command("Remove-Item -Recurse -Force C:\\temp") is True
+    assert is_destructive_command("git reset --hard HEAD~1") is True
+    assert is_destructive_command("python -c \"print(42)\"") is False
+    assert is_destructive_command("pytest -q") is False
+
+    # 3. ToolExecutor: glob_files, inspect_environment, update_plan, edit_file diff, streaming run_shell
+    (tmp_path / "src").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "src" / "calc.py").write_text("x = 1\ny = 2\nprint(x + y)\n", encoding="utf-8")
+    ex = ToolExecutor(tmp_path)
+
+    async def _exercise_tools():
+        g_out, g_err, _ = await ex.execute("glob_files", {"pattern": "**/*.py"})
+        assert not g_err and "src/calc.py" in g_out
+
+        env_out, env_err, _ = await ex.execute("inspect_environment", {})
+        assert not env_err and "python_executable" in env_out and "cli_tools" in env_out
+
+        p_out, p_err, _ = await ex.execute(
+            "update_plan",
+            {"todos": [{"id": "s1", "task": "Inspect dataset", "status": "done"}, {"id": "s2", "task": "Run simulation", "status": "in_progress"}]},
+        )
+        assert not p_err and len(ex.plan_todos) == 2 and ex.plan_todos[0]["status"] == "done"
+
+        e_out, e_err, _ = await ex.execute(
+            "edit_file",
+            {"path": "src/calc.py", "target": "y = 2", "replacement": "y = 40"},
+        )
+        assert not e_err
+        assert "-y = 2" in ex.last_diff and "+y = 40" in ex.last_diff
+
+        chunks: list[str] = []
+
+        async def _collect(delta: str) -> None:
+            chunks.append(delta)
+
+        shell_cmd = (
+            "Write-Output 'LIVE_STREAM_OK'; Set-Content -Path out.txt -Value '42'"
+            if os.name == "nt"
+            else "echo LIVE_STREAM_OK && echo 42 > out.txt"
+        )
+        sh_out, sh_err, sh_arts = await ex.execute(
+            "run_shell",
+            {"command": shell_cmd},
+            on_output=_collect,
+        )
+        assert not sh_err, f"run_shell failed: {sh_out}"
+        assert "LIVE_STREAM_OK" in sh_out
+        assert "LIVE_STREAM_OK" in "".join(chunks)
+        assert any(a["path"] == "out.txt" for a in sh_arts)
+
+    asyncio.run(_exercise_tools())
+
+    # 4. End-to-end Native ProbeLab Agent autonomous execution in permission_mode='workspace'
+    calls = {"n": 0}
+
+    async def fake_complete_chat(*, cfg, messages, tools, on_text_delta=None, on_reasoning_delta=None, stream=True, max_tokens=8192):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return LLMResponse(
+                text="",
+                tool_calls=[
+                    ToolCallItem(
+                        id="tc_plan",
+                        name="update_plan",
+                        arguments={"todos": [{"id": "t1", "task": "Run Python verification", "status": "in_progress"}]},
+                    ),
+                    ToolCallItem(
+                        id="tc_py",
+                        name="run_python",
+                        arguments={"code": "print('NATIVE_AGENT_AUTONOMOUS_42')\nopen('native_out.csv','w').write('a,b\\n1,2\\n')"},
+                    ),
+                ],
+                finish_reason="tool_calls",
+            )
+        return LLMResponse(text="本机自主终端验证完成：已生成 `native_out.csv`。", tool_calls=[], finish_reason="stop")
+
+    monkeypatch.setattr(runtime, "complete_chat", fake_complete_chat)
+    with TestClient(app) as client:
+        orig_cfg = client.get("/api/config").json()["config"]
+        # Use local Ollama-like URL so test needs no real API key
+        client.put("/api/config", json={"chat": {"base_url": "http://127.0.0.1:11434/v1", "model": "mock-native"}})
+        cid = None
+        try:
+            conv = client.post(
+                "/api/conversations",
+                json={"project_id": "default", "title": "Native Agent Test", "workspace_mode": "chat"},
+            ).json()["conversation"]
+            cid = conv["id"]
+            send = client.post(
+                f"/api/conversations/{cid}/messages",
+                json={
+                    "text": "请规划步骤并直接执行 Python 生成 native_out.csv",
+                    "mode_params": {"permission_mode": "workspace"},
+                },
+            )
+            assert send.status_code == 200
+            for _ in range(50):
+                st = client.get(f"/api/conversations/{cid}").json()
+                if not st["conversation"]["running"]:
+                    break
+                _time.sleep(0.1)
+            amsg = next(m for m in st["messages"] if m["role"] == "assistant")
+            assert "native_out.csv" in amsg["content"]
+            assert any(p.get("type") == "agent_plan" and len(p.get("todos") or []) == 1 for p in amsg["parts"])
+            assert any(p.get("type") == "tool" and p.get("name") == "run_python" and p.get("status") == "done" and "NATIVE_AGENT_AUTONOMOUS_42" in (p.get("output") or "") for p in amsg["parts"])
+            assert any(p.get("type") == "artifact" and p.get("path") == "native_out.csv" for p in amsg["parts"])
+        finally:
+            if cid:
+                client.post("/api/conversations/batch-delete", json={"ids": [cid]})
+            client.put("/api/config", json={"chat": {"base_url": orig_cfg["chat"]["base_url"], "model": orig_cfg["chat"]["model"]}})
+
+
+
 
 
 

@@ -173,6 +173,18 @@ export type CliAgentKind = 'claude' | 'codex' | 'opencode' | 'agy' | 'pi' | 'gem
 export type CliPermissionMode = 'ask' | 'workspace' | 'full_access';
 export type ReasoningEffort = 'low' | 'medium' | 'high' | 'max';
 
+export interface CliModelEntry {
+  id: string;
+  label: string;
+  badge: string;
+  is_default?: boolean;
+}
+
+export interface CliModelGroup {
+  provider: string;
+  models: CliModelEntry[];
+}
+
 export interface CliAgentPublic {
   id: string;
   name: string;
@@ -200,6 +212,11 @@ export interface CliAgentPublic {
   version?: string;
   install_hint?: string;
   model_hints?: Record<string, string>;
+  connected_providers?: string[];
+  model_groups?: CliModelGroup[];
+  discovered_models?: string[];
+  host_default_model?: string;
+  status_note?: string;
 }
 
 export interface CliAgentInput {
@@ -371,6 +388,12 @@ export interface LiteratureResult {
   }[];
 }
 
+export interface AgentPlanTodo {
+  id: string;
+  task: string;
+  status: 'pending' | 'in_progress' | 'done' | 'blocked';
+}
+
 export interface MessagePart {
   evidence_id?: string;
   seconds?: number;
@@ -387,8 +410,11 @@ export interface MessagePart {
     | 'research_progress'
     | 'parallel_task'
     | 'council'
-    | 'cli_run';
+    | 'cli_run'
+    | 'agent_plan';
   council?: CouncilState;
+  todos?: AgentPlanTodo[];
+  diff?: string;
   agent_id?: string;
   kind?: string;
   model?: string;

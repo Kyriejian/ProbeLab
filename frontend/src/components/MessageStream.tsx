@@ -5,12 +5,14 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Circle,
   Copy,
   Download,
   FileCode2,
   FileSpreadsheet,
   FileText,
   Image as ImageIcon,
+  ListChecks,
   Loader2,
   Paperclip,
   Presentation,
@@ -19,7 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
-import type { MessageItem, MessagePart } from '../types';
+import type { AgentPlanTodo, MessageItem, MessagePart } from '../types';
 import { CouncilView } from './CouncilView';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { LoopProgress, type Progress } from './ResearchLoop';
@@ -42,15 +44,109 @@ const ArtifactIcon: React.FC<{ kind?: string }> = ({ kind }) => {
   return <FileText className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />;
 };
 
+const DiffBlock: React.FC<{ diff: string }> = ({ diff }) => {
+  const lines = diff.split('\n');
+  return (
+    <div
+      className="rounded-xl border overflow-x-auto font-mono text-[12px] leading-relaxed py-2"
+      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+    >
+      {lines.map((line, i) => {
+        const isAdd = line.startsWith('+') && !line.startsWith('+++');
+        const isDel = line.startsWith('-') && !line.startsWith('---');
+        const isHunk = line.startsWith('@@');
+        return (
+          <div
+            key={i}
+            className="px-3 whitespace-pre"
+            style={{
+              backgroundColor: isAdd
+                ? 'rgba(16, 185, 129, 0.14)'
+                : isDel
+                  ? 'rgba(244, 63, 94, 0.14)'
+                  : undefined,
+              color: isAdd
+                ? '#059669'
+                : isDel
+                  ? '#e11d48'
+                  : isHunk
+                    ? 'var(--dl-accent)'
+                    : 'var(--dl-text-secondary)',
+            }}
+          >
+            {line || ' '}
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+const AgentPlanCard: React.FC<{ todos: AgentPlanTodo[] }> = ({ todos }) => {
+  if (!todos.length) return null;
+  const doneCount = todos.filter((t) => t.status === 'done').length;
+  return (
+    <div
+      className="my-2 rounded-2xl border p-3.5 space-y-2"
+      style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-subtle)' }}
+    >
+      <div className="flex items-center justify-between gap-2 text-[13px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+        <span className="inline-flex items-center gap-1.5">
+          <ListChecks className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+          <span>执行计划</span>
+        </span>
+        <span className="font-mono text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+          {doneCount}/{todos.length}
+        </span>
+      </div>
+      <div className="space-y-1.5">
+        {todos.map((item) => (
+          <div key={item.id} className="flex items-start gap-2 text-[13px]">
+            {item.status === 'done' ? (
+              <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
+            ) : item.status === 'in_progress' ? (
+              <Loader2 className="h-4 w-4 animate-spin shrink-0 mt-0.5" style={{ color: 'var(--dl-accent)' }} />
+            ) : item.status === 'blocked' ? (
+              <XCircle className="h-4 w-4 text-rose-500 shrink-0 mt-0.5" />
+            ) : (
+              <Circle className="h-4 w-4 shrink-0 mt-0.5" style={{ color: 'var(--dl-text-muted)' }} />
+            )}
+            <span
+              className={item.status === 'done' ? 'line-through opacity-70' : ''}
+              style={{ color: item.status === 'in_progress' ? 'var(--dl-text)' : 'var(--dl-text-secondary)' }}
+            >
+              {item.task}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
 const ToolPartCard: React.FC<{ part: MessagePart }> = ({ part }) => {
-  const [open, setOpen] = useState(false);
+  const isTerminalTool = part.name === 'run_shell' || part.name === 'run_python';
   const running = part.status === 'running';
+  const [open, setOpen] = useState(Boolean((isTerminalTool && running) || part.diff));
   const failed = part.status !== 'done' || part.error;
+
+  const summaryHint = (() => {
+    if (!part.input) return '';
+    if (part.name === 'run_shell' && typeof part.input.command === 'string') return `$ ${part.input.command}`;
+    if (part.name === 'run_python' && typeof part.input.script_path === 'string') return `python ${part.input.script_path}`;
+    if (typeof part.input.path === 'string') return part.input.path;
+    if (typeof part.input.pattern === 'string') return part.input.pattern;
+    if (typeof part.input.query === 'string') return part.input.query;
+    return Object.values(part.input)
+      .map((v) => (typeof v === 'string' ? v : JSON.stringify(v)))
+      .join(' · ')
+      .slice(0, 80);
+  })();
 
   return (
     <div
       className="my-2 rounded-2xl border overflow-hidden"
-      style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-subtle)' }}
+      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
     >
       <button
         type="button"
@@ -66,16 +162,13 @@ const ToolPartCard: React.FC<{ part: MessagePart }> = ({ part }) => {
             <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
           )}
           <Terminal className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
-          <span className="font-mono font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+          <span className="font-mono font-medium shrink-0" style={{ color: 'var(--dl-text)' }}>
             {part.evidence_id && `[${part.evidence_id}] `}
             {part.name}
           </span>
-          {part.input && (
-            <span className="truncate max-w-[280px] text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
-              {Object.values(part.input)
-                .map((v) => (typeof v === 'string' ? v : JSON.stringify(v)))
-                .join(' · ')
-                .slice(0, 80)}
+          {summaryHint && (
+            <span className="font-mono truncate max-w-[340px] text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+              {summaryHint}
             </span>
           )}
         </div>
@@ -85,12 +178,20 @@ const ToolPartCard: React.FC<{ part: MessagePart }> = ({ part }) => {
           <ChevronRight className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
         )}
       </button>
-      {open && (
+      {(open || (isTerminalTool && running && Boolean(part.output))) && (
         <div
           className="border-t px-4 py-3 text-[13px] space-y-2.5"
-          style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-card)' }}
+          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
         >
-          {part.input && (
+          {part.diff && (
+            <div>
+              <div className="text-[12px] font-medium mb-1" style={{ color: 'var(--dl-text-muted)' }}>
+                文件变更 Diff
+              </div>
+              <DiffBlock diff={part.diff} />
+            </div>
+          )}
+          {part.input && !part.diff && (
             <div>
               <div className="text-[12px] font-medium mb-1" style={{ color: 'var(--dl-text-muted)' }}>
                 输入参数
@@ -105,12 +206,16 @@ const ToolPartCard: React.FC<{ part: MessagePart }> = ({ part }) => {
           )}
           {part.output && (
             <div>
-              <div className="text-[12px] font-medium mb-1" style={{ color: 'var(--dl-text-muted)' }}>
-                输出结果
+              <div className="text-[12px] font-medium mb-1 flex items-center justify-between" style={{ color: 'var(--dl-text-muted)' }}>
+                <span>{isTerminalTool ? (running ? '实时终端输出…' : '终端输出') : '输出结果'}</span>
               </div>
               <pre
-                className="font-mono text-[12.5px] whitespace-pre-wrap break-all max-h-60 overflow-auto"
-                style={{ color: 'var(--dl-text-secondary)' }}
+                className="font-mono text-[12.5px] whitespace-pre-wrap break-words max-h-64 overflow-auto rounded-xl p-2.5 border"
+                style={{
+                  borderColor: 'var(--dl-border)',
+                  backgroundColor: 'var(--dl-subtle)',
+                  color: 'var(--dl-text-secondary)',
+                }}
               >
                 {part.output}
               </pre>
@@ -279,6 +384,9 @@ const AssistantPartsView: React.FC<{
         }
         if (part.type === 'cli_run') {
           return <CliRunCard key={part.id} part={part} />;
+        }
+        if (part.type === 'agent_plan' && part.todos) {
+          return <AgentPlanCard key={part.id} todos={part.todos} />;
         }
         if (part.type === 'tool' && part.status === 'pending') {
           return <CommandDecision key={part.id} cid={cid} part={part} />;

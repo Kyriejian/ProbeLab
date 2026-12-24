@@ -24,7 +24,7 @@ from ..files.workspace_fs import resolve_safe_path
 from .paper_studio import build_latex_skeleton, get_venue
 from .pipelines import get_workflow_mode
 from . import cli_agents, council, discovery, exploration, parallel, pacing, stages
-from .tools import ToolExecutor, tool_definitions
+from .tools import ToolExecutor, is_destructive_command, tool_definitions
 
 
 def _auto_title(text: str) -> str:
@@ -47,24 +47,32 @@ def _build_base_system_prompt(
                 "不得访问本地文件或命令。调度器自动保存报告。")
     style = conv.get("execution_style", "auto")
     compute = conv.get("compute_target", "cpu")
+    perm = str(mode_params.get("permission_mode") or "ask")
+    perm_desc = {
+        "ask": "逐次审批模式（执行终端/Python 命令前须等待用户确认）",
+        "workspace": "工作区自主模式（可直接在工作区自主读写文件、检索代码、运行 Python 与非破坏性终端命令，破坏性命令仍须确认）",
+        "full_access": "完全权限模式（可自主调用本机终端、Python、Git、DFT/MD/PyMOL 等本地科学工具并迭代验证）",
+    }.get(perm, "逐次审批模式")
     style_hints = {
-        "auto": "Decide whether to discuss briefly or immediately run tools, literature searches, and workspace artifact generation.",
+        "auto": "Decide whether to discuss briefly or immediately run tools, literature searches, terminal commands, and workspace artifact generation.",
         "discuss": "Focus on deep interactive brainstorming, critical questioning, and clarifying methodology before heavy execution.",
-        "task": "Execute the requested task directly and thoroughly using workspace tools and verified citations.",
+        "task": "Execute the requested task directly and thoroughly like an autonomous coding & scientific CLI agent (Claude Code / Codex style) using terminal, file search/edit, and verified citations.",
         "loop": "Operate in iterative self-critique mode: plan -> execute -> verify metrics/evidence -> refine until high quality.",
     }
     params_str = json.dumps(mode_params, ensure_ascii=False) if mode_params else "{}"
     sections = [
-        "你是 **ProbeLab Scientific Research Agent**（融合头脑风暴孵化、多智能体科研编排、本地实验复现与科学交付能力的科研助手）。默认使用中文回复，专业术语和论文引用保留规范英文。",
-        f"当前工作目录（命令以当前系统用户权限执行，须逐次确认）：`{conv['cwd']}`",
+        "你是 **ProbeLab Scientific Research Agent**（具备与 Claude Code / Codex 同等级别的本机终端、代码编辑、科学计算、文献核验与交付能力的全自主科研智能体）。默认使用中文回复，专业术语和论文引用保留规范英文。",
+        f"当前工作目录：`{conv['cwd']}` | 权限等级：`{perm}`（{perm_desc}）",
         f"当前工作流模式：`{workflow_meta['name']}` ({workflow_meta['label_zh']}) | 执行风格：`{style}` | 算力目标：`{compute.upper()}` | 模式参数：`{params_str}`",
         workflow_meta["system_prompt"],
         style_hints.get(style, style_hints["auto"]),
         (
-            "【科研严谨性规则】\n"
-            "1. 绝不编造论文标题、作者、DOI、实验数据或未运行过的代码结果。\n"
-            "2. 生成报告、论文、代码、CSV、SVG 图表或 PPTX 时，务必通过 `write_file` / `run_python` / `create_presentation` 写入当前工作目录，以便用户在右侧分屏预览器直接查看和导出。\n"
-            "3. 结论必须明确区分「已核验观测」、「推理假设」与「未覆盖局限」。"
+            "【自主科研与终端执行工作规范（Claude Code 风格）】\n"
+            "1. 面对多步骤编码、数据分析或实验复现任务，先调用 `update_plan` 建立清晰步骤清单，并在推进中实时更新状态；需要了解本机可用工具（Python 包、Git、LaTeX、DFT/MD/PyMOL、GPU 等）时先调用 `inspect_environment`。\n"
+            "2. 检索文件优先用 `glob_files` / `grep_files` / `read_file`；修改既有文件优先用 `edit_file` 进行精确最小 Diff 修改，避免整文件盲目覆写。\n"
+            "3. 敢于并善于通过 `run_shell` / `run_python` 运行真实脚本、单元测试或本机科研工具验证你的结论；报错时主动读取 stderr 并迭代修复直至通过。\n"
+            "4. 绝不编造论文标题、作者、DOI、实验数据或未运行过的代码结果；生成报告、代码、CSV、SVG/PNG 图表、3D 结构或 PPTX 时务必写入当前工作目录，以便用户在右侧分屏预览器直接查看和导出。\n"
+            "5. 结论必须明确区分「已核验观测」、「推理假设」与「未覆盖局限」。"
         ),
     ]
     sections.append(
@@ -92,6 +100,7 @@ async def _run_react_loop(
     max_turns: int,
     stage_prefix: str = "",
     model_profile_id: str = "",
+    permission_mode: str = "ask",
 ) -> str:
     app_cfg = load_config()
     cfg = app_cfg.chat
@@ -264,24 +273,67 @@ async def _run_react_loop(
                     "input": tc.arguments, "stage": stage_prefix or None}
             allowed = tc.name in allowed_tools
             if allowed and tc.name in {"run_python", "run_shell"}:
-                allowed = not executor.document_only and await request_execution(run_state, tool, executor)
+                if executor.document_only:
+                    allowed = False
+                elif permission_mode == "full_access":
+                    allowed = True
+                elif permission_mode == "workspace":
+                    cmd_str = str(tc.arguments.get("command") or "")
+                    if tc.name == "run_shell" and is_destructive_command(cmd_str):
+                        allowed = await request_execution(run_state, tool, executor)
+                    else:
+                        allowed = True
+                else:
+                    allowed = await request_execution(run_state, tool, executor)
             if allowed:
                 if run_state.progress:
                     discovery.publish(run_state, activity=f"调用 {tc.name}")
-                event_bus.upsert_part(conversation_id, {**tool, "status": "running"})
+                event_bus.upsert_part(conversation_id, {**tool, "status": "running", "output": ""})
                 if isinstance(executor, parallel.WorkerTools):
                     parallel.request_event(run_state,stage_prefix,activity="调用 "+tc.name)
-                output_text, is_error, new_artifacts = await executor.execute(tc.name, tc.arguments)
+
+                live_buf: list[str] = []
+                last_stream_emit = 0.0
+
+                async def _on_tool_output(delta: str) -> None:
+                    nonlocal last_stream_emit
+                    live_buf.append(delta)
+                    now_t = time.monotonic()
+                    if now_t - last_stream_emit > 0.12:
+                        last_stream_emit = now_t
+                        event_bus.upsert_part(
+                            conversation_id,
+                            {**tool, "status": "running", "output": "".join(live_buf)[-8000:]},
+                        )
+
+                if tc.name in {"run_python", "run_shell"} and not isinstance(executor, parallel.WorkerTools):
+                    output_text, is_error, new_artifacts = await executor.execute(
+                        tc.name,
+                        tc.arguments,
+                        on_output=_on_tool_output,
+                    )
+                else:
+                    output_text, is_error, new_artifacts = await executor.execute(tc.name, tc.arguments)
             elif tc.name not in allowed_tools:
                 output_text, is_error, new_artifacts = "当前阶段不允许此工具。请根据已有证据回答。", True, []
             else:
                 output_text, is_error, new_artifacts = "用户未授权运行、脚本已更改或确认超时。请停止此操作。", True, []
             observation = discovery.evidence(run_state, tc.name, output_text, is_error, executor, tc.arguments)
+            extra_fields: dict[str, Any] = {}
+            last_diff = getattr(executor, "last_diff", "")
+            if last_diff and tc.name in {"edit_file", "write_file"}:
+                extra_fields["diff"] = last_diff
             event_bus.upsert_part(conversation_id, {
                 **tool, "status": "error" if is_error else "done",
-                "output": output_text[:4000], "error": is_error,
+                "output": output_text[:6000], "error": is_error,
+                **extra_fields,
                 **observation,
             })
+            if tc.name == "update_plan" and not is_error:
+                event_bus.upsert_part(
+                    conversation_id,
+                    {"id": f"{stage_prefix}agent_plan", "type": "agent_plan", "todos": list(getattr(executor, "plan_todos", []))},
+                )
             if tc.name == "search_literature" and not is_error:
                 search_event(run_state, executor.searches[-1])
             artifact_events(run_state, new_artifacts)
@@ -679,6 +731,9 @@ async def _run_background_turn(
             return
 
         topology = conv.get("topology", "single")
+        native_perm = str(mode_params.get("permission_mode") or "ask")
+        if native_perm not in {"ask", "workspace", "full_access"}:
+            native_perm = "ask"
         paper_action = None
         if conv.get("workspace_mode") == "paper" and not run_state.progress:
             executor.document_only = True
@@ -734,13 +789,15 @@ async def _run_background_turn(
                             conversation_id=conversation_id, run_state=run_state, executor=local,
                             system_prompt=system_prompt+"\n"+policy+"并行子任务只能在专属目录写文件。禁止执行系统命令。",
                             messages=messages+[{"role":"user","content":instruction+"\n"+task}],
-                            max_turns=min(12,cfg.chat.max_turns), stage_prefix=task_prefix)
+                            max_turns=min(12,cfg.chat.max_turns), stage_prefix=task_prefix,
+                            model_profile_id=selected_pool_id, permission_mode=native_perm)
                     return await parallel.dispatch(run_state,executor,worker)
                 messages.append({"role": "user", "content": instruction})
                 return await _run_react_loop(
                     conversation_id=conversation_id, run_state=run_state, executor=executor,
                     system_prompt=system_prompt + "\n" + policy,
                     messages=messages, max_turns=min(cfg.chat.max_turns, 16), stage_prefix=prefix,
+                    model_profile_id=selected_pool_id, permission_mode=native_perm,
                 )
 
             final_text = await discovery.run(
@@ -756,6 +813,7 @@ async def _run_background_turn(
                 executor=executor,
                 max_turns=cfg.chat.max_turns,
                 model_profile_id=selected_pool_id,
+                permission_mode=native_perm,
             )
 
         status = "stopped" if run_state.cancel_event.is_set() else (
