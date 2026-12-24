@@ -14,6 +14,7 @@ import {
   Loader2,
   Paperclip,
   Presentation,
+  ShieldCheck,
   Terminal,
   XCircle,
 } from 'lucide-react';
@@ -121,6 +122,92 @@ const ToolPartCard: React.FC<{ part: MessagePart }> = ({ part }) => {
   );
 };
 
+const CliRunCard: React.FC<{ part: MessagePart }> = ({ part }) => {
+  const [open, setOpen] = useState(part.status === 'running');
+  const running = part.status === 'running';
+  const failed = part.status === 'error' || part.error;
+
+  return (
+    <div
+      className="my-2 rounded-2xl border overflow-hidden"
+      style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-subtle)' }}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[13.5px] transition hover:bg-[var(--dl-hover)]"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          {running ? (
+            <Loader2 className="h-4 w-4 animate-spin shrink-0" style={{ color: 'var(--dl-accent)' }} />
+          ) : failed ? (
+            <XCircle className="h-4 w-4 text-rose-500 shrink-0" />
+          ) : (
+            <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
+          )}
+          <Terminal className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+          <span className="font-semibold" style={{ color: 'var(--dl-text)' }}>
+            {part.agent || 'CLI Agent'}
+          </span>
+          {part.model && (
+            <span
+              className="font-mono text-[12px] px-2 py-0.5 rounded-md"
+              style={{ backgroundColor: 'var(--dl-card)', color: 'var(--dl-text-secondary)' }}
+            >
+              {part.model}
+            </span>
+          )}
+          {part.effort && (
+            <span className="text-[12px] uppercase" style={{ color: 'var(--dl-text-muted)' }}>
+              {part.effort}
+            </span>
+          )}
+          {part.privacy?.total_masked ? (
+            <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+              <ShieldCheck className="h-3 w-3" /> 护盾脱敏 {part.privacy.total_masked} 处
+            </span>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-2 text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+          {part.elapsed_ms ? <span>{(part.elapsed_ms / 1000).toFixed(1)}s</span> : null}
+          {part.exit_code !== null && part.exit_code !== undefined && <span>exit {part.exit_code}</span>}
+          {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+        </div>
+      </button>
+
+      {open && (
+        <div
+          className="border-t px-4 py-3 text-[12.5px] space-y-2"
+          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+        >
+          {part.command && (
+            <div className="font-mono text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+              $ {part.command}
+            </div>
+          )}
+          {part.worktree_path && (
+            <div className="font-mono text-[12px]" style={{ color: 'var(--dl-accent)' }}>
+              Worktree 隔离目录：{part.worktree_path}
+            </div>
+          )}
+          {part.output && (
+            <pre
+              className="font-mono text-[12px] whitespace-pre-wrap break-words max-h-72 overflow-y-auto rounded-xl p-3 border"
+              style={{
+                backgroundColor: 'var(--dl-subtle)',
+                borderColor: 'var(--dl-border)',
+                color: 'var(--dl-text-secondary)',
+              }}
+            >
+              {part.output}
+            </pre>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const ReasoningAccordion: React.FC<{ text: string }> = ({ text }) => {
   const [open, setOpen] = useState(false);
   return (
@@ -189,6 +276,9 @@ const AssistantPartsView: React.FC<{
         }
         if (part.type === 'council' && part.council) {
           return <CouncilView key={part.id} council={part.council} showSynthesis={false} />;
+        }
+        if (part.type === 'cli_run') {
+          return <CliRunCard key={part.id} part={part} />;
         }
         if (part.type === 'tool' && part.status === 'pending') {
           return <CommandDecision key={part.id} cid={cid} part={part} />;

@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
+  Terminal,
   Trash2,
   Users,
   X,
@@ -34,6 +35,9 @@ import {
 } from '../theme';
 import type {
   AppearanceSettings,
+  CliAgentInput,
+  CliAgentPublic,
+  CliPermissionMode,
   HardwareInfo,
   ModelProfileInput,
   PrivacyAuditEntry,
@@ -54,7 +58,17 @@ declare global {
   }
 }
 
-export type SettingsTab = 'appearance' | 'chat' | 'pool' | 'privacy' | 'image' | 'workspace';
+export type SettingsTab = 'appearance' | 'chat' | 'pool' | 'cli' | 'privacy' | 'image' | 'workspace';
+
+interface EditableCliAgent extends CliAgentInput {
+  has_api_key?: boolean;
+  api_key_preview?: string;
+  detected?: boolean;
+  resolved_path?: string;
+  version?: string;
+  install_hint?: string;
+  models_text?: string;
+}
 
 const DEFAULT_PRIVACY: PrivacySettings = {
   mode: 'shield',
@@ -121,6 +135,11 @@ export const SettingsModal: React.FC<Props> = ({
   const [modelPool, setModelPool] = useState<EditableModelProfile[]>([]);
   const [testingPoolId, setTestingPoolId] = useState<string | null>(null);
 
+  // External CLI Agents state
+  const [cliAgents, setCliAgents] = useState<EditableCliAgent[]>([]);
+  const [testingCliId, setTestingCliId] = useState<string | null>(null);
+  const [refreshingCli, setRefreshingCli] = useState(false);
+
   // Research Privacy Shield state
   const [privacy, setPrivacy] = useState<PrivacySettings>(DEFAULT_PRIVACY);
   const [newTermText, setNewTermText] = useState('');
@@ -149,6 +168,41 @@ export const SettingsModal: React.FC<Props> = ({
       api
         .listPrivacyAudits(15)
         .then((res) => setAudits(res.audits))
+        .catch(() => {});
+      api
+        .listCliAgents()
+        .then((res) => {
+          setCliAgents(
+            res.agents.map((a: CliAgentPublic) => ({
+              id: a.id,
+              name: a.name,
+              kind: a.kind,
+              executable: a.executable,
+              enabled: a.enabled,
+              default_model: a.default_model,
+              models: a.models,
+              models_text: (a.models || []).join(', '),
+              permission_mode: a.permission_mode,
+              effort: a.effort,
+              role_hint: a.role_hint,
+              api_key: '',
+              api_key_env: a.api_key_env,
+              base_url: a.base_url,
+              base_url_env: a.base_url_env,
+              extra_args: a.extra_args,
+              extra_env: a.extra_env,
+              command_template: a.command_template,
+              timeout_sec: a.timeout_sec,
+              is_local: a.is_local,
+              has_api_key: a.has_api_key,
+              api_key_preview: a.api_key_preview,
+              detected: a.detected,
+              resolved_path: a.resolved_path,
+              version: a.version,
+              install_hint: a.install_hint,
+            })),
+          );
+        })
         .catch(() => {});
     }
   }, [open, initialTab]);
@@ -329,6 +383,82 @@ export const SettingsModal: React.FC<Props> = ({
     setNewTermAlias('');
   };
 
+  const updateCliItem = (id: string, patch: Partial<EditableCliAgent>) => {
+    setCliAgents((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
+  };
+
+  const addCustomCliAgent = () => {
+    const suffix = Math.random().toString(36).slice(2, 6);
+    setCliAgents((prev) => [
+      ...prev,
+      {
+        id: `custom_${suffix}`,
+        name: `自定义 CLI Agent`,
+        kind: 'custom',
+        executable: '',
+        enabled: true,
+        default_model: '',
+        models: [],
+        models_text: '',
+        permission_mode: 'workspace',
+        effort: 'high',
+        role_hint: '自定义科研 CLI / 科学计算工具编排',
+        api_key: '',
+        api_key_env: 'OPENAI_API_KEY',
+        base_url: '',
+        base_url_env: 'OPENAI_BASE_URL',
+        extra_args: [],
+        extra_env: {},
+        command_template: '--model {model}',
+        timeout_sec: 600,
+        is_local: false,
+      },
+    ]);
+  };
+
+  const handleRefreshCli = async () => {
+    setRefreshingCli(true);
+    try {
+      const res = await api.refreshCliAgents();
+      const map = new Map(res.agents.map((a) => [a.id, a]));
+      setCliAgents((prev) =>
+        prev.map((item) => {
+          const fresh = map.get(item.id);
+          return fresh
+            ? {
+                ...item,
+                detected: fresh.detected,
+                resolved_path: fresh.resolved_path,
+                version: fresh.version,
+              }
+            : item;
+        }),
+      );
+      const count = res.agents.filter((a) => a.detected).length;
+      setFeedback({ ok: true, text: `已重新扫描本机环境，检测到 ${count} 个可用 CLI 智能体。` });
+    } catch (e: any) {
+      setFeedback({ ok: false, text: e.message || '刷新探测失败' });
+    } finally {
+      setRefreshingCli(false);
+    }
+  };
+
+  const handleTestCli = async (agent: EditableCliAgent) => {
+    setTestingCliId(agent.id);
+    setFeedback(null);
+    try {
+      const res = await api.testCliAgent(agent.id, false);
+      setFeedback({
+        ok: true,
+        text: `已检测到「${res.name}」(${res.version || 'installed'})：${res.resolved_path}`,
+      });
+    } catch (e: any) {
+      setFeedback({ ok: false, text: `检测失败：${e.message}` });
+    } finally {
+      setTestingCliId(null);
+    }
+  };
+
   const handleSave = async () => {
     setSaving(true);
     setFeedback(null);
@@ -363,6 +493,34 @@ export const SettingsModal: React.FC<Props> = ({
           enabled: m.enabled,
           is_local: m.is_local,
         })),
+        ...(cliAgents.length > 0
+          ? {
+              cli_agents: cliAgents.map((a) => ({
+                id: a.id,
+                name: a.name.trim() || a.id,
+                kind: a.kind,
+                executable: (a.executable || '').trim(),
+                enabled: a.enabled,
+                default_model: (a.default_model || '').trim(),
+                models: (a.models_text ?? (a.models || []).join(','))
+                  .split(/[,，\n]/)
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+                permission_mode: a.permission_mode,
+                effort: a.effort,
+                role_hint: (a.role_hint || '').trim(),
+                ...(a.api_key?.trim() ? { api_key: a.api_key.trim() } : {}),
+                api_key_env: (a.api_key_env || '').trim(),
+                base_url: (a.base_url || '').trim(),
+                base_url_env: (a.base_url_env || '').trim(),
+                extra_args: a.extra_args || [],
+                extra_env: a.extra_env || {},
+                command_template: (a.command_template || '').trim(),
+                timeout_sec: a.timeout_sec || 600,
+                is_local: a.is_local,
+              })),
+            }
+          : {}),
         privacy,
         default_workspace: workspaceDir,
         theme: themeMode,
@@ -371,7 +529,7 @@ export const SettingsModal: React.FC<Props> = ({
       onSaved(res.config);
       setApiKey('');
       setImgApiKey('');
-      setFeedback({ ok: true, text: '外观、多模型池与科研隐私护盾设置均已保存生效。' });
+      setFeedback({ ok: true, text: '外观、多模型池、CLI 智能体与隐私护盾设置均已保存生效。' });
     } catch (e: any) {
       setFeedback({ ok: false, text: e.message || '保存失败' });
     } finally {
@@ -401,6 +559,7 @@ export const SettingsModal: React.FC<Props> = ({
     { id: 'appearance', label: '外观与配色', icon: <Palette className="h-4 w-4" /> },
     { id: 'chat', label: '主对话模型', icon: <Plug className="h-4 w-4" /> },
     { id: 'pool', label: '多模型池', icon: <Users className="h-4 w-4" /> },
+    { id: 'cli', label: 'CLI 智能体', icon: <Terminal className="h-4 w-4" /> },
     { id: 'privacy', label: '数据隐私护盾', icon: <ShieldCheck className="h-4 w-4" /> },
     { id: 'image', label: '科研生图模型', icon: <ImageIcon className="h-4 w-4" /> },
     { id: 'workspace', label: '工作区与环境', icon: <Cpu className="h-4 w-4" /> },
@@ -1195,6 +1354,250 @@ export const SettingsModal: React.FC<Props> = ({
               </div>
             )}
 
+            {tab === 'cli' && (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <h3 className="text-[15.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                      本机 CLI 智能体与科学计算桥接
+                    </h3>
+                    <p className="text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                      直接在 ProbeLab 输入框与头脑风暴圆桌中调用本机 Claude Code、Codex、OpenCode、AGY、Pi 等 CLI，可留空复用本机登录或填写独立 API Key；CLI 调起 DFT / MD / PyMOL 等本机工具生成的图件与结构将自动同步到右侧分屏预览。
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={refreshingCli}
+                      onClick={() => void handleRefreshCli()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[13px] transition hover:bg-[var(--dl-hover)]"
+                      style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${refreshingCli ? 'animate-spin' : ''}`} />
+                      重新探测
+                    </button>
+                    <button
+                      type="button"
+                      onClick={addCustomCliAgent}
+                      className="dl-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[13px] font-medium whitespace-nowrap"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      自定义 CLI
+                    </button>
+                  </div>
+                </div>
+
+                {/* ProbeLab Bridge Info Banner */}
+                <div
+                  className="rounded-2xl border p-3.5 space-y-1.5 text-[12.5px]"
+                  style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                >
+                  <div className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
+                    <Terminal className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
+                    ProbeLab Bridge 已启用（自动向 CLI 进程注入桥接上下文）
+                  </div>
+                  <div className="font-mono text-[12px] leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
+                    工作区 `.probelab/bridge.json` · 文献检索 `/api/bridge/literature` · 产物推送 `/api/bridge/artifacts` · 隐私脱敏 `/api/bridge/privacy/sanitize`
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  {cliAgents.map((agent) => (
+                    <div
+                      key={agent.id}
+                      className="rounded-2xl border p-4 space-y-3"
+                      style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={agent.enabled}
+                            onChange={(e) => updateCliItem(agent.id, { enabled: e.target.checked })}
+                            style={{ accentColor: 'var(--dl-accent)' }}
+                            title="在模型选择器与圆桌中启用"
+                          />
+                          <input
+                            value={agent.name}
+                            onChange={(e) => updateCliItem(agent.id, { name: e.target.value })}
+                            className="bg-transparent text-[14.5px] font-semibold outline-none min-w-[120px]"
+                            style={{ color: 'var(--dl-text)' }}
+                          />
+                          <span
+                            className={`text-[11.5px] px-2 py-0.5 rounded-full ${
+                              agent.detected
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            {agent.detected ? `已探测 ${agent.version || ''}` : '未检测到'}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={testingCliId === agent.id}
+                            onClick={() => void handleTestCli(agent)}
+                            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12.5px] hover:bg-[var(--dl-hover)]"
+                            style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                          >
+                            {testingCliId === agent.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Play className="h-3 w-3" />
+                            )}
+                            探测
+                          </button>
+                          {agent.kind === 'custom' && (
+                            <button
+                              type="button"
+                              onClick={() => setCliAgents((prev) => prev.filter((a) => a.id !== agent.id))}
+                              className="p-1.5 rounded-lg hover:text-rose-500"
+                              style={{ color: 'var(--dl-text-muted)' }}
+                              title="移除自定义 CLI"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {agent.resolved_path ? (
+                        <div className="text-[12px] font-mono truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                          路径：{agent.resolved_path}
+                        </div>
+                      ) : agent.install_hint ? (
+                        <div className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                          安装提示：<code className="font-mono">{agent.install_hint}</code>
+                        </div>
+                      ) : null}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <label className="block space-y-1">
+                          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                            默认模型 ID
+                          </span>
+                          <input
+                            value={agent.default_model}
+                            onChange={(e) => updateCliItem(agent.id, { default_model: e.target.value })}
+                            placeholder="留空则跟随本机 CLI 默认配置"
+                            className={`${inputCls} font-mono !py-2 !text-[13px]`}
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                            可选模型清单（逗号分隔）
+                          </span>
+                          <input
+                            value={agent.models_text ?? (agent.models || []).join(', ')}
+                            onChange={(e) => updateCliItem(agent.id, { models_text: e.target.value })}
+                            placeholder="claude-sonnet-4-6, claude-opus-4-6"
+                            className={`${inputCls} font-mono !py-2 !text-[13px]`}
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                            独立 API Key（可选，留空复用本机登录）{agent.has_api_key ? ` · ${agent.api_key_preview}` : ''}
+                          </span>
+                          <input
+                            type="password"
+                            value={agent.api_key || ''}
+                            onChange={(e) => updateCliItem(agent.id, { api_key: e.target.value })}
+                            placeholder={agent.has_api_key ? '留空保持已保存密钥' : `注入到 ${agent.api_key_env || 'OPENAI_API_KEY'}`}
+                            className={`${inputCls} font-mono !py-2 !text-[13px]`}
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                            自定义 Base URL（可选，注入 {agent.base_url_env || 'OPENAI_BASE_URL'}）
+                          </span>
+                          <input
+                            value={agent.base_url}
+                            onChange={(e) => updateCliItem(agent.id, { base_url: e.target.value })}
+                            placeholder="留空走官方/本机配置（如中转或 DeepSeek 地址）"
+                            className={`${inputCls} font-mono !py-2 !text-[13px]`}
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                            默认执行权限
+                          </span>
+                          <select
+                            value={agent.permission_mode}
+                            onChange={(e) =>
+                              updateCliItem(agent.id, { permission_mode: e.target.value as CliPermissionMode })
+                            }
+                            className={`${inputCls} !py-2 !text-[13px]`}
+                          >
+                            <option value="ask">只读规划 / 审批 (Ask)</option>
+                            <option value="workspace">工作区自主读写 (Workspace)</option>
+                            <option value="full_access">完全本机工具权限 (Full Access)</option>
+                          </select>
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                            可执行文件路径覆盖（留空自动探测）
+                          </span>
+                          <input
+                            value={agent.executable}
+                            onChange={(e) => updateCliItem(agent.id, { executable: e.target.value })}
+                            placeholder={agent.resolved_path || '自动从系统 PATH 查找'}
+                            className={`${inputCls} font-mono !py-2 !text-[13px]`}
+                          />
+                        </label>
+                      </div>
+
+                      {agent.kind === 'custom' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <label className="block space-y-1">
+                            <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                              命令参数模板（支持 {'{model}'} / {'{prompt}'} / {'{cwd}'}）
+                            </span>
+                            <input
+                              value={agent.command_template || ''}
+                              onChange={(e) => updateCliItem(agent.id, { command_template: e.target.value })}
+                              placeholder="--model {model} -p {prompt}"
+                              className={`${inputCls} font-mono !py-2 !text-[13px]`}
+                            />
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                              密钥环境变量名
+                            </span>
+                            <input
+                              value={agent.api_key_env}
+                              onChange={(e) => updateCliItem(agent.id, { api_key_env: e.target.value })}
+                              placeholder="OPENAI_API_KEY / DEEPSEEK_API_KEY"
+                              className={`${inputCls} font-mono !py-2 !text-[13px]`}
+                            />
+                          </label>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <input
+                          value={agent.role_hint}
+                          onChange={(e) => updateCliItem(agent.id, { role_hint: e.target.value })}
+                          placeholder="圆桌研讨角色设定…"
+                          className={`${inputCls} flex-1 min-w-[200px] !py-1.5 !text-[12.5px]`}
+                        />
+                        <label className="inline-flex items-center gap-1.5 text-[12.5px] cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
+                          <input
+                            type="checkbox"
+                            checked={agent.is_local}
+                            onChange={(e) => updateCliItem(agent.id, { is_local: e.target.checked })}
+                            style={{ accentColor: 'var(--dl-accent)' }}
+                          />
+                          <span>本机私有模型（允许在纯本地隐私模式下运行）</span>
+                        </label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {tab === 'privacy' && (
               <div className="space-y-5">
                 <div className="space-y-1.5">
@@ -1518,25 +1921,30 @@ export const SettingsModal: React.FC<Props> = ({
               </div>
             )}
 
-            {feedback && (
-              <div
-                className={`rounded-2xl border px-4 py-3 text-[13.5px] flex items-center gap-2 ${
-                  feedback.ok
-                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                    : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                }`}
-              >
-                {feedback.ok && <CheckCircle2 className="h-4 w-4 shrink-0" />}
-                <span>{feedback.text}</span>
-              </div>
-            )}
           </div>
         </div>
+
+        {/* Always-Visible Feedback Banner (pinned above footer so test/probe feedback is never scrolled off-screen) */}
+        {feedback && (
+          <div
+            className={`mx-6 my-2.5 rounded-2xl border px-4 py-2.5 text-[13.5px] flex items-center gap-2 shrink-0 ${
+              feedback.ok
+                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+            }`}
+          >
+            {feedback.ok && <CheckCircle2 className="h-4 w-4 shrink-0" />}
+            <span className="flex-1 break-words">{feedback.text}</span>
+            <button type="button" onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Footer */}
         <div
           className="flex items-center justify-end gap-2.5 px-6 py-4 border-t shrink-0"
-          style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-card)' }}
+          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
         >
           <button
             type="button"
@@ -1550,8 +1958,7 @@ export const SettingsModal: React.FC<Props> = ({
             type="button"
             onClick={handleSave}
             disabled={saving}
-            className="rounded-xl px-5 py-2 text-[14px] font-medium transition hover:opacity-90 disabled:opacity-50"
-            style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+            className="dl-btn-primary rounded-xl px-5 py-2 text-[14px] font-medium transition hover:opacity-90 disabled:opacity-50"
           >
             {saving ? '保存中…' : '保存设置'}
           </button>

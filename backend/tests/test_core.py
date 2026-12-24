@@ -507,5 +507,148 @@ def test_round1_model_pool_privacy_shield_and_roundtable() -> None:
         client.post("/api/conversations/batch-delete", json={"ids": [cid]})
 
 
+def test_round2_cli_agents_bridge_and_hybrid_council(tmp_path: Path) -> None:
+    import sys
+    import time as _time
+    from app.agents import cli_agents
+    from app.agents.privacy import PrivacyBlockedError
+    from app.config import CliAgentConfig, PrivacyConfig
+
+    # Create a deterministic fake scientific CLI script that checks ProbeLab Bridge env,
+    # verifies custom API key injection, writes a result CSV artifact, and prints summary
+    fake_cli = tmp_path / "mock_sci_agent.py"
+    fake_cli.write_text(
+        "import json, os, pathlib, sys\n"
+        "prompt = sys.stdin.read()\n"
+        "ws = pathlib.Path(os.environ['PROBELAB_WORKSPACE'])\n"
+        "bridge = json.loads(pathlib.Path(os.environ['PROBELAB_BRIDGE_FILE']).read_text(encoding='utf-8'))\n"
+        "assert bridge['api_base'] == os.environ['PROBELAB_API_URL']\n"
+        "assert os.environ.get('MY_CLI_KEY') == 'sk-cli-secret-777'\n"
+        "(ws / 'dft_energy.csv').write_text('step,energy_ev\\n1,-142.31\\n2,-142.89\\n', encoding='utf-8')\n"
+        "print('CLI_BRIDGE_OK model=' + (sys.argv[1] if len(sys.argv) > 1 else '') + ' prompt_len=' + str(len(prompt)))\n",
+        encoding="utf-8",
+    )
+
+    with TestClient(app) as client:
+        health = client.get("/api/health").json()
+        assert health["cli_agents"] is True and health["cli_bridge"] is True
+
+        orig_cli = client.get("/api/config").json()["config"]["cli_agents"]
+        listed = client.get("/api/cli-agents")
+        assert listed.status_code == 200
+        kinds = {a["kind"] for a in listed.json()["agents"]}
+        assert {"claude", "codex", "opencode", "agy", "pi", "gemini"} <= kinds
+
+        # Register custom CLI agent with its own secret API key
+        custom_entry = {
+            "id": "mock_sci_cli",
+            "name": "Mock Science CLI",
+            "kind": "custom",
+            "executable": sys.executable,
+            "enabled": True,
+            "default_model": "sci-dft-v1",
+            "models": ["sci-dft-v1"],
+            "permission_mode": "workspace",
+            "effort": "max",
+            "role_hint": "DFT 自动化计算专家",
+            "api_key": "sk-cli-secret-777",
+            "api_key_env": "MY_CLI_KEY",
+            "base_url": "",
+            "base_url_env": "",
+            "command_template": f'"{fake_cli}" {{model}}',
+            "timeout_sec": 60,
+            "is_local": True,
+        }
+        try:
+            upd = client.put("/api/config", json={"cli_agents": orig_cli + [custom_entry]})
+            assert upd.status_code == 200
+            saved_mock = next(a for a in upd.json()["config"]["cli_agents"] if a["id"] == "mock_sci_cli")
+            assert saved_mock["has_api_key"] is True
+            assert "secret" not in saved_mock["api_key_preview"]
+
+            # Re-save without api_key -> secret must remain preserved!
+            custom_no_key = {k: v for k, v in custom_entry.items() if k != "api_key"}
+            upd2 = client.put("/api/config", json={"cli_agents": orig_cli + [custom_no_key]})
+            assert upd2.status_code == 200
+            assert next(a for a in upd2.json()["config"]["cli_agents"] if a["id"] == "mock_sci_cli")["has_api_key"] is True
+
+            # 1. Direct CLI execution in a conversation + auto-artifact discovery
+            c_resp = client.post("/api/conversations", json={"title": "CLI DFT Test"})
+            cid = c_resp.json()["conversation"]["id"]
+            send = client.post(
+                f"/api/conversations/{cid}/messages",
+                json={
+                    "text": "请运行 DFT 能量收敛计算并输出 CSV 结果",
+                    "mode_params": {
+                        "runtime_kind": "cli",
+                        "cli_agent_id": "mock_sci_cli",
+                        "cli_model": "sci-dft-v1",
+                        "cli_effort": "max",
+                        "cli_permission": "workspace",
+                    },
+                },
+            )
+            assert send.status_code == 200
+            for _ in range(50):
+                st = client.get(f"/api/conversations/{cid}").json()
+                if not st["conversation"]["running"]:
+                    break
+                _time.sleep(0.1)
+            amsg = next(m for m in st["messages"] if m["role"] == "assistant")
+            assert "CLI_BRIDGE_OK model=sci-dft-v1" in amsg["content"]
+            assert any(p.get("type") == "cli_run" and p.get("exit_code") == 0 for p in amsg["parts"])
+            assert any(p.get("type") == "artifact" and p.get("path") == "dft_energy.csv" for p in amsg["parts"])
+
+            # 2. ProbeLab Bridge APIs
+            bctx = client.get(f"/api/bridge/context?project_id=default&conversation_id={cid}")
+            assert bctx.status_code == 200
+            assert bctx.json()["conversation"]["id"] == cid
+
+            bart = client.post("/api/bridge/artifacts", json={"conversation_id": cid, "path": "dft_energy.csv"})
+            assert bart.status_code == 200 and bart.json()["registered"] is True
+
+            bsan = client.post("/api/bridge/privacy/sanitize", json={"text": r"分析 C:\Users\Lab\dft_energy.csv，联系 a@b.edu"})
+            assert bsan.status_code == 200 and bsan.json()["total_masked"] >= 2
+
+            # 3. Hybrid Multi-Agent Roundtable in Brainstorm Studio with live CLI participant
+            bs = client.post(
+                "/api/brainstorm",
+                json={"topic": "高通量 DFT 预测界面能垒", "discipline": "物理与材料科学", "ground_literature": False},
+            ).json()["session"]
+            rt = client.post(
+                f"/api/brainstorm/{bs['id']}/roundtable",
+                json={"profile_ids": ["cli:mock_sci_cli"], "question": "如何降低 DFT 计算开销？", "enable_critique": False},
+            )
+            assert rt.status_code == 200
+            entries = rt.json()["roundtable"]["entries"]
+            assert len(entries) == 1
+            assert entries[0]["engine"] == "cli"
+            assert entries[0]["source"] == "live_cli"
+            assert "CLI_BRIDGE_OK" in entries[0]["statement"]
+
+            client.delete(f"/api/brainstorm/{bs['id']}")
+            client.post("/api/conversations/batch-delete", json={"ids": [cid]})
+
+            # 4. Local-Only Privacy Firewall must block non-local CLI agent
+            cloud_cli = CliAgentConfig(id="cloud_test", name="Cloud CLI", kind="custom", executable=sys.executable, is_local=False)
+            import asyncio
+            try:
+                asyncio.run(
+                    cli_agents.run_cli_agent(
+                        agent=cloud_cli,
+                        prompt="hello",
+                        cwd=tmp_path,
+                        privacy=PrivacyConfig(mode="local_only"),
+                    )
+                )
+                assert False, "Expected PrivacyBlockedError for non-local CLI in local_only mode"
+            except PrivacyBlockedError:
+                pass
+        finally:
+            # Always restore original cli_agents list cleanly
+            client.put("/api/config", json={"cli_agents": orig_cli})
+
+
+
 
 

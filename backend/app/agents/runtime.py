@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import storage
-from ..config import load_config
+from ..config import load_config, resolve_model_profile
 from ..skills.manager import resolve_turn_skills
 from ..sse.bus import ActiveRunState, event_bus
 from .context import compact, history_messages
@@ -23,7 +23,7 @@ from .privacy import is_local_url
 from ..files.workspace_fs import resolve_safe_path
 from .paper_studio import build_latex_skeleton, get_venue
 from .pipelines import get_workflow_mode
-from . import council, discovery, exploration, parallel, pacing, stages
+from . import cli_agents, council, discovery, exploration, parallel, pacing, stages
 from .tools import ToolExecutor, tool_definitions
 
 
@@ -91,8 +91,14 @@ async def _run_react_loop(
     executor: ToolExecutor,
     max_turns: int,
     stage_prefix: str = "",
+    model_profile_id: str = "",
 ) -> str:
-    cfg = load_config().chat
+    app_cfg = load_config()
+    cfg = app_cfg.chat
+    if model_profile_id and model_profile_id != "primary":
+        resolved = resolve_model_profile(app_cfg, model_profile_id)
+        if resolved:
+            cfg = resolved[0]
     if run_state.model:
         cfg.model = run_state.model
     if run_state.progress.get("phase") == "review" and run_state.progress.get("review_model"):
@@ -508,6 +514,7 @@ async def _run_background_turn(
                 profile_ids=[str(x) for x in roundtable_models],
                 enable_critique=bool(mode_params.get("roundtable_critique", True)),
                 synthesizer_id=str(mode_params.get("roundtable_synthesizer") or ""),
+                cwd=conv["cwd"],
                 on_progress=_on_council_progress,
                 cfg=cfg,
             )
@@ -531,8 +538,129 @@ async def _run_background_turn(
             event_bus.finish_run(conversation_id, status="completed", message=saved)
             return
 
-        # Check API Key before launching LLM calls (allow local Ollama/vLLM endpoints without API key)
-        if not cfg.chat.api_key.strip() and not is_local_url(cfg.chat.base_url) and not mode_params.get("audit_doi") and not mode_params.get("replication"):
+        # Direct External CLI Agent Execution (Claude Code / Codex / OpenCode / AGY / Pi / Custom)
+        if mode_params.get("runtime_kind") == "cli" and mode_params.get("cli_agent_id"):
+            agent_id = str(mode_params["cli_agent_id"])
+            agent_cfg = cli_agents.get_cli_agent(cfg, agent_id)
+            if not agent_cfg:
+                raise ValueError(f"未找到编号为 `{agent_id}` 的 CLI 智能体配置。")
+            cli_model = str(mode_params.get("cli_model") or agent_cfg.default_model or "")
+            cli_effort = str(mode_params.get("cli_effort") or agent_cfg.effort or "high")
+            cli_perm = str(mode_params.get("cli_permission") or agent_cfg.permission_mode or "workspace")
+            use_wt = bool(mode_params.get("cli_worktree", False))
+            part_id = f"cli_{uuid.uuid4().hex[:8]}"
+            streamed_buf: list[str] = []
+            last_emit = 0.0
+
+            cli_part: dict[str, Any] = {
+                "id": part_id,
+                "type": "cli_run",
+                "agent": agent_cfg.name,
+                "agent_id": agent_cfg.id,
+                "kind": agent_cfg.kind,
+                "model": cli_model or agent_cfg.kind,
+                "effort": cli_effort,
+                "permission_mode": cli_perm,
+                "cwd": conv["cwd"],
+                "status": "running",
+                "output": "",
+                "command": "",
+                "exit_code": None,
+                "elapsed_ms": 0,
+            }
+            event_bus.upsert_part(conversation_id, dict(cli_part))
+
+            async def _on_cli_chunk(delta: str) -> None:
+                nonlocal last_emit
+                streamed_buf.append(delta)
+                now = time.monotonic()
+                if now - last_emit > 0.12:
+                    last_emit = now
+                    cli_part["output"] = "".join(streamed_buf)[-12000:]
+                    event_bus.upsert_part(conversation_id, dict(cli_part))
+
+            # Include compact prior conversation context if follow-up turn
+            recent_ctx = ""
+            if len(chat_messages) > 1:
+                recent_lines = [
+                    f"{'用户' if m.get('role') == 'user' else '助手'}：{str(m.get('content') or '')[:420]}"
+                    for m in chat_messages[:-1][-6:]
+                ]
+                recent_ctx = "【对话前序上下文】\n" + "\n".join(recent_lines) + "\n\n【本轮科研指令】\n"
+            cli_prompt = recent_ctx + prompt_with_attachments
+
+            res = await cli_agents.run_cli_agent(
+                agent=agent_cfg,
+                prompt=cli_prompt,
+                cwd=conv["cwd"],
+                model_override=cli_model,
+                effort_override=cli_effort,
+                permission_override=cli_perm,
+                include_bridge=True,
+                use_worktree=use_wt,
+                project_id=conv.get("project_id") or "default",
+                conversation_id=conversation_id,
+                privacy=cfg.privacy,
+                cancel_event=run_state.cancel_event,
+                on_output=_on_cli_chunk,
+            )
+            cli_part.update(
+                {
+                    "status": "stopped"
+                    if run_state.cancel_event.is_set()
+                    else ("done" if res.exit_code == 0 and not res.error else "error"),
+                    "output": (res.stdout or res.stderr)[-16000:],
+                    "command": res.command_preview,
+                    "exit_code": res.exit_code,
+                    "elapsed_ms": res.elapsed_ms,
+                    "privacy": res.privacy_report,
+                    "worktree_path": res.worktree_path,
+                    "error": bool(res.error and not res.text),
+                }
+            )
+            event_bus.upsert_part(conversation_id, dict(cli_part))
+
+            # Surface all newly generated scientific figures / 3D structures / tables into ProbeLab Workbench!
+            for art in res.artifacts:
+                event_bus.upsert_part(
+                    conversation_id,
+                    {
+                        "id": f"artifact_{art['path']}",
+                        "type": "artifact",
+                        "path": art["path"],
+                        "name": art["name"],
+                        "preview_kind": art["preview_kind"],
+                    },
+                )
+
+            final_text = res.text or (f"CLI 执行异常：{res.error}" if res.error else "CLI 智能体已执行完成。")
+            event_bus.upsert_part(
+                conversation_id,
+                {"id": f"text_{part_id}", "type": "text", "text": final_text, "error": bool(res.error and not res.text)},
+            )
+            status = "stopped" if run_state.cancel_event.is_set() else ("completed" if not (res.error and not res.text) else "error")
+            saved = storage.update_message(
+                run_state.assistant_message_id,
+                content=final_text,
+                parts=list(run_state.parts),
+                metadata={
+                    "status": status,
+                    "runtime_kind": "cli",
+                    "cli_agent_id": agent_cfg.id,
+                    "model": f"cli:{agent_cfg.id}:{res.model}",
+                    "artifacts": [a["path"] for a in res.artifacts],
+                    "privacy": res.privacy_report,
+                },
+            )
+            storage.update_conversation(conversation_id, status="idle", running_since=None)
+            event_bus.finish_run(conversation_id, status=status, message=saved)
+            return
+
+        # Check API Key before launching LLM calls (allow local Ollama/vLLM or model_pool profile)
+        selected_pool_id = str(mode_params.get("model_profile_id") or "")
+        pool_pair = resolve_model_profile(cfg, selected_pool_id) if selected_pool_id and selected_pool_id != "primary" else None
+        active_chat_cfg = pool_pair[0] if pool_pair else cfg.chat
+        if not active_chat_cfg.api_key.strip() and not is_local_url(active_chat_cfg.base_url) and not mode_params.get("audit_doi") and not mode_params.get("replication"):
             demo_msg = (
                 "尚未配置对话模型。请在 **AI 模型配置** 中保存接口和密钥后重试。"
                 "\n\n无需密钥也能输入 `/search graph neural networks` 检索公开文献，或上传 CSV / TSV 后输入 `/analyze` 做本地统计。"
@@ -627,6 +755,7 @@ async def _run_background_turn(
                 messages=chat_messages,
                 executor=executor,
                 max_turns=cfg.chat.max_turns,
+                model_profile_id=selected_pool_id,
             )
 
         status = "stopped" if run_state.cancel_event.is_set() else (

@@ -47,9 +47,12 @@ export interface HealthResponse {
   replication?: boolean;
   brainstorm?: boolean;
   multi_model_council?: boolean;
+  cli_agents?: boolean;
+  cli_bridge?: boolean;
   privacy_shield?: boolean;
   privacy_mode?: PrivacyMode;
   model_pool_count?: number;
+  cli_agents_count?: number;
   research_tree?: boolean;
   research_loop?: boolean;
   lab_v2?: boolean;
@@ -166,15 +169,72 @@ export interface PrivacyAuditEntry {
   blocked: boolean;
 }
 
+export type CliAgentKind = 'claude' | 'codex' | 'opencode' | 'agy' | 'pi' | 'gemini' | 'custom';
+export type CliPermissionMode = 'ask' | 'workspace' | 'full_access';
+export type ReasoningEffort = 'low' | 'medium' | 'high' | 'max';
+
+export interface CliAgentPublic {
+  id: string;
+  name: string;
+  kind: CliAgentKind;
+  executable: string;
+  enabled: boolean;
+  default_model: string;
+  models: string[];
+  permission_mode: CliPermissionMode;
+  effort: ReasoningEffort;
+  role_hint: string;
+  has_api_key: boolean;
+  api_key_preview: string;
+  api_key_env: string;
+  base_url: string;
+  base_url_env: string;
+  extra_args: string[];
+  extra_env: Record<string, string>;
+  command_template: string;
+  timeout_sec: number;
+  is_local: boolean;
+  // Live detection metadata from /api/cli-agents
+  detected?: boolean;
+  resolved_path?: string;
+  version?: string;
+  install_hint?: string;
+  model_hints?: Record<string, string>;
+}
+
+export interface CliAgentInput {
+  id: string;
+  name: string;
+  kind: CliAgentKind;
+  executable: string;
+  enabled: boolean;
+  default_model: string;
+  models: string[];
+  permission_mode: CliPermissionMode;
+  effort: ReasoningEffort;
+  role_hint: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  api_key_env: string;
+  base_url: string;
+  base_url_env: string;
+  extra_args?: string[];
+  extra_env?: Record<string, string>;
+  command_template?: string;
+  timeout_sec?: number;
+  is_local: boolean;
+}
+
 export interface CouncilEntry {
   profile_id: string;
+  engine?: 'api' | 'cli';
   name: string;
   vendor: string;
   model: string;
   role: string;
   is_local: boolean;
   status: 'thinking' | 'done' | 'error' | 'blocked';
-  source: 'live_model' | 'offline_role';
+  source: 'live_model' | 'live_cli' | 'offline_role';
   statement: string;
   critique: string;
   reasoning: string;
@@ -226,6 +286,7 @@ export interface PublicConfig {
     default_count: number;
   };
   model_pool?: ModelProfilePublic[];
+  cli_agents?: CliAgentPublic[];
   vendor_presets?: VendorPreset[];
   privacy?: PrivacySettings;
   default_workspace: string;
@@ -256,6 +317,7 @@ export interface ConfigPatchPayload {
   }>;
   appearance?: Partial<AppearanceSettings>;
   model_pool?: ModelProfileInput[];
+  cli_agents?: CliAgentInput[];
   privacy?: Partial<PrivacySettings>;
   default_workspace?: string;
   theme?: 'dark' | 'light' | 'system';
@@ -315,8 +377,29 @@ export interface MessagePart {
   preview?: string;
   result?: LiteratureResult;
   id: string;
-  type: 'reasoning' | 'tool' | 'text' | 'agent_stage' | 'artifact' | 'sources' | 'research_progress' | 'parallel_task' | 'council';
+  type:
+    | 'reasoning'
+    | 'tool'
+    | 'text'
+    | 'agent_stage'
+    | 'artifact'
+    | 'sources'
+    | 'research_progress'
+    | 'parallel_task'
+    | 'council'
+    | 'cli_run';
   council?: CouncilState;
+  agent_id?: string;
+  kind?: string;
+  model?: string;
+  effort?: string;
+  permission_mode?: string;
+  cwd?: string;
+  command?: string;
+  exit_code?: number | null;
+  elapsed_ms?: number;
+  worktree_path?: string;
+  privacy?: { mode?: string; total_masked?: number; is_local?: boolean; restored?: boolean };
   text?: string;
   stage?: string | null;
   name?: string;

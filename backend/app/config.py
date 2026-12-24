@@ -50,6 +50,115 @@ class ModelProfile(BaseModel):
     is_local: bool = False
 
 
+class CliAgentConfig(BaseModel):
+    id: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=80)
+    kind: Literal["claude", "codex", "opencode", "agy", "pi", "gemini", "custom"] = "custom"
+    executable: str = Field(default="", max_length=260)
+    enabled: bool = True
+    default_model: str = Field(default="", max_length=120)
+    models: list[str] = Field(default_factory=list)
+    permission_mode: Literal["ask", "workspace", "full_access"] = "workspace"
+    effort: Literal["low", "medium", "high", "max"] = "high"
+    role_hint: str = Field(default="本机 CLI 全能科研执行与专业计算工具调用", max_length=160)
+    api_key: str = ""
+    api_key_env: str = Field(default="", max_length=64)
+    base_url: str = ""
+    base_url_env: str = Field(default="", max_length=64)
+    extra_args: list[str] = Field(default_factory=list)
+    extra_env: dict[str, str] = Field(default_factory=dict)
+    command_template: str = Field(default="", max_length=400)
+    timeout_sec: int = Field(default=600, ge=30, le=3600)
+    is_local: bool = False
+
+
+def default_cli_agents() -> list[CliAgentConfig]:
+    return [
+        CliAgentConfig(
+            id="claude",
+            name="Claude Code",
+            kind="claude",
+            executable="",
+            enabled=True,
+            default_model="claude-sonnet-4-6",
+            models=["claude-sonnet-4-6", "claude-opus-4-6", "claude-3-7-sonnet-20250219", "claude-3-5-haiku-latest"],
+            permission_mode="workspace",
+            effort="high",
+            role_hint="严苛同行评议、代码架构与科研实验编排",
+            api_key_env="ANTHROPIC_API_KEY",
+            base_url_env="ANTHROPIC_BASE_URL",
+        ),
+        CliAgentConfig(
+            id="codex",
+            name="OpenAI Codex",
+            kind="codex",
+            executable="",
+            enabled=True,
+            default_model="gpt-5.3-codex",
+            models=["gpt-5.4", "gpt-5.3-codex", "o3", "o4-mini", "gpt-4.1"],
+            permission_mode="workspace",
+            effort="high",
+            role_hint="计算建模脚本、DFT/MD 管线自动化与严格基准验证",
+            api_key_env="OPENAI_API_KEY",
+            base_url_env="OPENAI_BASE_URL",
+        ),
+        CliAgentConfig(
+            id="opencode",
+            name="OpenCode",
+            kind="opencode",
+            executable="",
+            enabled=True,
+            default_model="deepseek/deepseek-reasoner",
+            models=["deepseek/deepseek-reasoner", "deepseek/deepseek-chat", "openai/gpt-4o", "anthropic/claude-sonnet-4-5"],
+            permission_mode="workspace",
+            effort="high",
+            role_hint="开源多模型 CLI 协同与跨仓库工程实现",
+            api_key_env="OPENAI_API_KEY",
+            base_url_env="OPENAI_BASE_URL",
+        ),
+        CliAgentConfig(
+            id="agy",
+            name="Antigravity (AGY)",
+            kind="agy",
+            executable="",
+            enabled=True,
+            default_model="",
+            models=["Gemini Pro", "Gemini Flash", "Claude Sonnet"],
+            permission_mode="workspace",
+            effort="high",
+            role_hint="全栈自主科研探索、跨模态工具编排与实验闭环",
+            api_key_env="GEMINI_API_KEY",
+        ),
+        CliAgentConfig(
+            id="pi",
+            name="Pi Agent",
+            kind="pi",
+            executable="",
+            enabled=True,
+            default_model="openai/gpt-4o",
+            models=["openai/gpt-4o", "deepseek/deepseek-reasoner", "anthropic/claude-sonnet-4-5", "google/gemini-2.5-pro"],
+            permission_mode="workspace",
+            effort="high",
+            role_hint="轻量高速终端编码、数据处理与扩展插件调用",
+            api_key_env="OPENAI_API_KEY",
+            base_url_env="OPENAI_BASE_URL",
+        ),
+        CliAgentConfig(
+            id="gemini",
+            name="Gemini CLI",
+            kind="gemini",
+            executable="",
+            enabled=True,
+            default_model="gemini-2.5-pro",
+            models=["gemini-2.5-pro", "gemini-2.5-flash"],
+            permission_mode="workspace",
+            effort="high",
+            role_hint="超长上下文文献综合与多学科推理",
+            api_key_env="GEMINI_API_KEY",
+        ),
+    ]
+
+
 class PrivacyTermRule(BaseModel):
     term: str = Field(..., min_length=1, max_length=160)
     category: Literal["compound", "project", "method", "entity", "custom"] = "custom"
@@ -174,6 +283,7 @@ class AppConfig(BaseModel):
     image: ImageModelConfig = Field(default_factory=ImageModelConfig)
     appearance: AppearanceConfig = Field(default_factory=AppearanceConfig)
     model_pool: list[ModelProfile] = Field(default_factory=list)
+    cli_agents: list[CliAgentConfig] = Field(default_factory=default_cli_agents)
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     default_workspace: str = str(WORKSPACES_DIR / "default")
     extra_skill_dirs: list[str] = Field(default_factory=list)
@@ -294,6 +404,31 @@ def public_model_profile(mp: ModelProfile) -> dict[str, Any]:
     }
 
 
+def public_cli_agent(agent: CliAgentConfig) -> dict[str, Any]:
+    return {
+        "id": agent.id,
+        "name": agent.name,
+        "kind": agent.kind,
+        "executable": agent.executable,
+        "enabled": agent.enabled,
+        "default_model": agent.default_model,
+        "models": list(agent.models),
+        "permission_mode": agent.permission_mode,
+        "effort": agent.effort,
+        "role_hint": agent.role_hint,
+        "has_api_key": bool(agent.api_key.strip()),
+        "api_key_preview": mask_secret(agent.api_key),
+        "api_key_env": agent.api_key_env,
+        "base_url": agent.base_url,
+        "base_url_env": agent.base_url_env,
+        "extra_args": list(agent.extra_args),
+        "extra_env": dict(agent.extra_env),
+        "command_template": agent.command_template,
+        "timeout_sec": agent.timeout_sec,
+        "is_local": agent.is_local,
+    }
+
+
 def public_config_dict(cfg: AppConfig) -> dict[str, Any]:
     """Return config safe for frontend display (never exposes raw API keys)."""
     return {
@@ -321,6 +456,7 @@ def public_config_dict(cfg: AppConfig) -> dict[str, Any]:
             "default_count": cfg.image.default_count,
         },
         "model_pool": [public_model_profile(mp) for mp in cfg.model_pool],
+        "cli_agents": [public_cli_agent(a) for a in cfg.cli_agents],
         "vendor_presets": VENDOR_PRESETS,
         "privacy": cfg.privacy.model_dump(),
         "default_workspace": cfg.default_workspace,

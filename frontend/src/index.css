@@ -148,6 +148,11 @@ html.light .bg-amber-300 {
   background-color: var(--dl-subtle);
 }
 
+.dl-btn-primary {
+  background-color: var(--dl-accent);
+  color: var(--dl-accent-fg) !important;
+}
+
 /* Custom sleek scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

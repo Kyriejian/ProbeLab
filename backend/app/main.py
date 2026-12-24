@@ -19,7 +19,8 @@ from .agents.llm_client import list_models, test_connection
 from .agents.paper_studio import DISCIPLINES, list_venues
 from .agents.pipelines import CASE_GALLERY, NOVIX_FIVE_AGENTS, WORKFLOW_MODES
 from .agents.runtime import execute_conversation_turn, resume_research
-from .agents import background, brainstorm, council, discovery, exploration, privacy
+from .agents import background, brainstorm, cli_agents, council, discovery, exploration, literature, privacy
+from .agents.tools import ToolExecutor
 from .config import (
     APP_ROOT,
     DATA_ROOT,
@@ -108,9 +109,12 @@ def api_health() -> dict[str, Any]:
         "replication": True,
         "brainstorm": True,
         "multi_model_council": True,
+        "cli_agents": True,
+        "cli_bridge": True,
         "privacy_shield": True,
         "privacy_mode": cfg.privacy.mode,
         "model_pool_count": len(cfg.model_pool),
+        "cli_agents_count": len(cfg.cli_agents),
         "lab_v2": True,
         "instance": DATA_ROOT.name if DATA_ROOT in (APP_ROOT / "runtime" / "preview", APP_ROOT / "runtime" / "research") else "main",
         "hardware": detect_hardware(),
@@ -140,6 +144,7 @@ class ConfigPatch(BaseModel):
     image: dict[str, Any] | None = None
     appearance: dict[str, Any] | None = None
     model_pool: list[dict[str, Any]] | None = None
+    cli_agents: list[dict[str, Any]] | None = None
     privacy: dict[str, Any] | None = None
     default_workspace: str | None = None
     theme: str | None = None
@@ -225,6 +230,51 @@ def api_update_config(patch: ConfigPatch) -> dict[str, Any]:
             }
             next_pool.append(entry)
         merged["model_pool"] = next_pool
+    if patch.cli_agents is not None:
+        existing_cli_keys = {a.id: a.api_key for a in cfg.cli_agents}
+        next_cli: list[dict[str, Any]] = []
+        for item in patch.cli_agents:
+            if not isinstance(item, dict):
+                continue
+            cid = str(item.get("id") or "").strip()
+            if not cid:
+                continue
+            raw_models = item.get("models")
+            models_list = (
+                [str(m).strip() for m in raw_models if str(m).strip()]
+                if isinstance(raw_models, list)
+                else [m.strip() for m in str(raw_models or "").split(",") if m.strip()]
+            )
+            raw_args = item.get("extra_args")
+            args_list = [str(a).strip() for a in raw_args if str(a).strip()] if isinstance(raw_args, list) else []
+            raw_env = item.get("extra_env") if isinstance(item.get("extra_env"), dict) else {}
+            entry = {
+                "id": cid,
+                "name": str(item.get("name") or cid).strip(),
+                "kind": item.get("kind") or "custom",
+                "executable": str(item.get("executable") or "").strip(),
+                "enabled": bool(item.get("enabled", True)),
+                "default_model": str(item.get("default_model") or "").strip(),
+                "models": models_list,
+                "permission_mode": item.get("permission_mode") or "workspace",
+                "effort": item.get("effort") or "high",
+                "role_hint": str(item.get("role_hint") or "本机 CLI 全能科研执行与专业计算工具调用").strip(),
+                "api_key": (
+                    str(item["api_key"]).strip()
+                    if item.get("api_key") is not None and str(item.get("api_key")).strip()
+                    else ("" if item.get("clear_api_key") else existing_cli_keys.get(cid, ""))
+                ),
+                "api_key_env": str(item.get("api_key_env") or "").strip(),
+                "base_url": str(item.get("base_url") or "").strip(),
+                "base_url_env": str(item.get("base_url_env") or "").strip(),
+                "extra_args": args_list,
+                "extra_env": {str(k).strip(): str(v) for k, v in raw_env.items() if str(k).strip()},
+                "command_template": str(item.get("command_template") or "").strip(),
+                "timeout_sec": int(item.get("timeout_sec", 600)),
+                "is_local": bool(item.get("is_local", False)),
+            }
+            next_cli.append(entry)
+        merged["cli_agents"] = next_cli
     if patch.privacy:
         for k in (
             "mode",
@@ -349,6 +399,154 @@ def api_privacy_preview(req: PrivacyPreviewReq) -> dict[str, Any]:
 def api_privacy_audits(limit: int = Query(default=20, ge=1, le=40)) -> dict[str, Any]:
     cfg = load_config()
     return {"mode": cfg.privacy.mode, "audits": privacy.get_recent_audits(limit)}
+
+
+# ---- External CLI Agents & ProbeLab Scientific Tool Bridge ----
+
+@app.get("/api/cli-agents")
+def api_list_cli_agents(refresh: bool = False) -> dict[str, Any]:
+    return {"agents": cli_agents.list_detected_agents(force_refresh=refresh)}
+
+
+@app.post("/api/cli-agents/refresh")
+def api_refresh_cli_agents() -> dict[str, Any]:
+    return {"agents": cli_agents.list_detected_agents(force_refresh=True)}
+
+
+class TestCliAgentReq(BaseModel):
+    agent_id: str
+    run_prompt: bool = False
+
+
+@app.post("/api/cli-agents/test")
+async def api_test_cli_agent(req: TestCliAgentReq) -> dict[str, Any]:
+    cfg = load_config()
+    agent = cli_agents.get_cli_agent(cfg, req.agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="未找到指定的 CLI 智能体配置。")
+    info = cli_agents.detect_agent(agent, force_refresh=True)
+    if not info.get("detected"):
+        raise HTTPException(status_code=400, detail=f"未在本机找到 `{agent.name}` 可执行程序。提示：{info.get('install_hint') or '请填写绝对路径'}")
+    if not req.run_prompt:
+        return {
+            "ok": True,
+            "agent_id": agent.id,
+            "name": agent.name,
+            "resolved_path": info["resolved_path"],
+            "version": info["version"],
+            "has_api_key": info["has_api_key"],
+        }
+    try:
+        res = await cli_agents.run_cli_agent(
+            agent=agent,
+            prompt="Reply with exactly one word: PROBELAB_CLI_OK",
+            cwd=cfg.default_workspace,
+            permission_override="ask",
+            include_bridge=False,
+            privacy=cfg.privacy,
+            timeout_sec=45,
+        )
+        if res.error and not res.text:
+            raise HTTPException(status_code=400, detail=res.error)
+        return {
+            "ok": True,
+            "agent_id": agent.id,
+            "name": agent.name,
+            "reply": res.text[:200],
+            "exit_code": res.exit_code,
+            "elapsed_ms": res.elapsed_ms,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/bridge/context")
+def api_bridge_context(project_id: str = "default", conversation_id: str = "") -> dict[str, Any]:
+    """Local bridge endpoint allowing external CLI agents to inspect ProbeLab project & brainstorm state."""
+    proj = storage.get_project(project_id)
+    bs_sessions = brainstorm.list_sessions(project_id=project_id)[:3]
+    exp_space = exploration.read(project_id) if proj else {"nodes": [], "profile": {}}
+    conv = storage.get_conversation(conversation_id) if conversation_id else None
+    files: list[dict[str, Any]] = []
+    if conv and Path(conv["cwd"]).is_dir():
+        files = list_workspace_tree(conv["cwd"], "")[:40]
+    return {
+        "project": proj,
+        "conversation": {"id": conv["id"], "title": conv["title"], "cwd": conv["cwd"]} if conv else None,
+        "brainstorms": [
+            {
+                "id": s["id"],
+                "title": s["title"],
+                "topic": s["topic"],
+                "stage": s["stage"],
+                "selected_direction_id": s["selected_direction_id"],
+                "document_md": s["document_md"][:4000],
+            }
+            for s in bs_sessions
+        ],
+        "exploration_nodes": [
+            {"id": n.get("id"), "title": n.get("title"), "origin": n.get("origin")}
+            for n in (exp_space.get("nodes") or [])[:12]
+        ],
+        "workspace_files": files,
+    }
+
+
+class BridgeLiteratureReq(BaseModel):
+    query: str = Field(..., min_length=2, max_length=500)
+    sources: list[str] = Field(default_factory=lambda: ["OpenAlex", "arXiv"])
+    limit: int = Field(default=6, ge=1, le=20)
+
+
+@app.post("/api/bridge/literature")
+async def api_bridge_literature(req: BridgeLiteratureReq) -> dict[str, Any]:
+    """Zero-key academic literature search bridge callable by external CLI agents."""
+    cfg = load_config()
+    executor = ToolExecutor(cfg.default_workspace)
+    return await literature.search(executor, {"query": req.query, "sources": req.sources, "limit": req.limit})
+
+
+class BridgeArtifactReq(BaseModel):
+    conversation_id: str
+    path: str
+
+
+@app.post("/api/bridge/artifacts")
+def api_bridge_register_artifact(req: BridgeArtifactReq) -> dict[str, Any]:
+    """Allow an external CLI agent / scientific script to surface a generated artifact into ProbeLab UI."""
+    conv = storage.get_conversation(req.conversation_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="找不到对应会话。")
+    try:
+        resolved = resolve_safe_path(conv["cwd"], req.path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not resolved.is_file():
+        raise HTTPException(status_code=404, detail="工作区中不存在该产物文件。")
+    rel = resolved.relative_to(Path(conv["cwd"]).resolve()).as_posix()
+    from .files.workspace_fs import detect_preview_kind
+
+    part = {
+        "id": f"artifact_{rel}",
+        "type": "artifact",
+        "path": rel,
+        "name": resolved.name,
+        "preview_kind": detect_preview_kind(resolved),
+    }
+    event_bus.upsert_part(req.conversation_id, part)
+    return {"registered": True, "artifact": part}
+
+
+class BridgeSanitizeReq(BaseModel):
+    text: str = Field(..., min_length=1, max_length=12000)
+    target_url: str = "https://api.openai.com/v1"
+
+
+@app.post("/api/bridge/privacy/sanitize")
+def api_bridge_privacy_sanitize(req: BridgeSanitizeReq) -> dict[str, Any]:
+    return privacy.preview_sanitization(req.text, load_config().privacy, req.target_url)
 
 
 # ---- Projects ----

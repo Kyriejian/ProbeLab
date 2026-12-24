@@ -11,7 +11,6 @@ import {
   ChevronRight,
   Clock,
   Compass,
-  Cpu,
   FileSpreadsheet,
   FileText,
   FlaskConical,
@@ -36,7 +35,6 @@ import {
   Settings,
   Shield,
   ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
   Square,
   SquarePen,
@@ -53,6 +51,7 @@ import { Exploration } from './components/Exploration';
 import { MessageStream } from './components/MessageStream';
 import { ReplicationLab, type LabPlan } from './components/ReplicationLab';
 import { Checklist, LoopSettings, initialOptions } from './components/ResearchLoop';
+import { CliKindGlyph, RuntimeModelPicker, type ActiveRuntimeSelection } from './components/RuntimeModelPicker';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { SplashIntro } from './components/SplashIntro';
 import { BrainstormStudio } from './pages/BrainstormStudio';
@@ -70,6 +69,8 @@ import type {
   AppView,
   AppearanceSettings,
   CaseGalleryItem,
+  CliAgentPublic,
+  CliPermissionMode,
   ConversationItem,
   HardwareInfo,
   MessageItem,
@@ -118,6 +119,7 @@ type ActivePopover =
   | null
   | 'plus'
   | 'mode'
+  | 'permission'
   | 'strategy'
   | 'skills'
   | 'project'
@@ -178,6 +180,16 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [modelOverride, setModelOverride] = useState('');
+  const [cliAgents, setCliAgents] = useState<CliAgentPublic[]>([]);
+  const [refreshingCli, setRefreshingCli] = useState(false);
+  const [runtimeSelection, setRuntimeSelection] = useState<ActiveRuntimeSelection>({
+    kind: 'api',
+    engineId: 'primary',
+    model: '',
+    effort: 'high',
+    permissionMode: 'workspace',
+    useWorktree: false,
+  });
   const [roundtableEnabled, setRoundtableEnabled] = useState(false);
   const [roundtableModels, setRoundtableModels] = useState<string[]>([]);
   const [roundtableCritique, setRoundtableCritique] = useState(true);
@@ -336,13 +348,30 @@ export default function App() {
     setConversations(res.conversations);
   }, []);
 
+  const refreshCliAgents = useCallback(async (force = false) => {
+    setRefreshingCli(true);
+    try {
+      const res = force ? await api.refreshCliAgents() : await api.listCliAgents(false);
+      setCliAgents(res.agents);
+      if (force) {
+        const count = res.agents.filter((a) => a.detected).length;
+        showToast(`已刷新本机 CLI 探测：${count} 个可用智能体`);
+      }
+    } catch {
+      // ignore offline probe error
+    } finally {
+      setRefreshingCli(false);
+    }
+  }, [showToast]);
+
   useEffect(() => {
-    Promise.all([api.meta(), api.getConfig(), api.listProjects(), api.listSkills(), api.listVenues()])
-      .then(([m, cfgRes, projRes, skRes, vRes]) => {
+    Promise.all([api.meta(), api.getConfig(), api.listProjects(), api.listSkills(), api.listVenues(), api.listCliAgents()])
+      .then(([m, cfgRes, projRes, skRes, vRes, cliRes]) => {
         setWorkflowModes(m.workflow_modes);
         setCaseGallery(m.case_gallery);
         setHardware(m.hardware);
         setConfig(cfgRes.config);
+        setCliAgents(cliRes.agents);
         // Sync backend appearance on first run if no local override was saved
         if (!localStorage.getItem('deeplab-appearance-v2') && cfgRes.config.appearance) {
           const merged = { ...DEFAULT_APPEARANCE, ...cfgRes.config.appearance };
@@ -735,7 +764,18 @@ export default function App() {
                 roundtable_models: roundtableModels,
                 roundtable_critique: roundtableCritique,
               }
-            : {}),
+            : runtimeSelection.kind === 'cli'
+              ? {
+                  runtime_kind: 'cli',
+                  cli_agent_id: runtimeSelection.engineId,
+                  cli_model: runtimeSelection.model,
+                  cli_effort: runtimeSelection.effort,
+                  cli_permission: runtimeSelection.permissionMode,
+                  cli_worktree: runtimeSelection.useWorktree,
+                }
+              : runtimeSelection.engineId !== 'primary'
+                ? { model_profile_id: runtimeSelection.engineId }
+                : {}),
           ...(supportsLoop && researchEnabled
             ? {
                 ...loopOptions,
@@ -887,22 +927,42 @@ export default function App() {
   const disabled = sending || uploading || isRunning;
   const isEmptyChat = messages.length === 0;
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0];
+  const activeCliObj =
+    runtimeSelection.kind === 'cli' ? cliAgents.find((a) => a.id === runtimeSelection.engineId) || null : null;
+  const activePoolObj =
+    runtimeSelection.kind === 'api' && runtimeSelection.engineId !== 'primary'
+      ? (config?.model_pool || []).find((m) => m.id === runtimeSelection.engineId) || null
+      : null;
   const effectiveModel = roundtableEnabled
-    ? `多模型圆桌 (${roundtableModels.length || '自动'})`
-    : modelOverride.trim() || config?.chat.model || '未配置模型';
+    ? `多 Agent 圆桌 (${roundtableModels.length || '自动'})`
+    : runtimeSelection.kind === 'cli'
+      ? `${activeCliObj?.name || runtimeSelection.engineId}${runtimeSelection.model ? ` · ${runtimeSelection.model}` : ''}`
+      : activePoolObj
+        ? activePoolObj.name
+        : modelOverride.trim() || config?.chat.model || '未配置模型';
   const privacyMode = config?.privacy?.mode || 'shield';
+  const effortDisplay =
+    runtimeSelection.effort === 'max'
+      ? 'Max'
+      : runtimeSelection.effort === 'high'
+        ? 'High'
+        : runtimeSelection.effort === 'medium'
+          ? 'Med'
+          : 'Low';
   const shortStrategyLabel =
-    view === 'auto_discovery' || topology === 'novix_5_agent'
-      ? '探索'
-      : master
-        ? '并行'
-        : executionStyle === 'loop'
-          ? '迭代'
-          : executionStyle === 'discuss'
-            ? '探讨'
-            : executionStyle === 'task'
-              ? '执行'
-              : '高';
+    runtimeSelection.kind === 'cli'
+      ? effortDisplay
+      : view === 'auto_discovery' || topology === 'novix_5_agent'
+        ? '探索'
+        : master
+          ? '并行'
+          : executionStyle === 'loop'
+            ? '迭代'
+            : executionStyle === 'discuss'
+              ? '探讨'
+              : executionStyle === 'task'
+                ? '执行'
+                : effortDisplay;
 
   const modeTriggerLabel = workflowMode === 'auto_pilot' ? '默认' : activeModeObj?.label_zh || '默认';
 
@@ -1145,8 +1205,8 @@ export default function App() {
 
         {/* Bottom Action Bar inside Floating Card */}
         <div className="flex items-center justify-between gap-2 pt-2">
-          {/* Left: "+" & Mode trigger */}
-          <div className="flex items-center gap-1 relative">
+          {/* Left: "+" & Mode trigger & optional CLI permission pill */}
+          <div className="flex items-center gap-1 relative shrink-0">
             {/* "+" Button */}
             <div className="relative">
               <button
@@ -1310,11 +1370,11 @@ export default function App() {
             </div>
 
             {/* Workflow Mode Selector ("默认") */}
-            <div className="relative">
+            <div className="relative shrink-0">
               <button
                 type="button"
                 onClick={() => setOpenPopover((cur) => (cur === 'mode' ? null : 'mode'))}
-                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[14px] transition hover:bg-[var(--dl-hover)]"
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[13.5px] whitespace-nowrap shrink-0 transition hover:bg-[var(--dl-hover)]"
                 style={{
                   color: workflowMode === 'auto_pilot' ? 'var(--dl-text-secondary)' : 'var(--dl-text)',
                   background: workflowMode === 'auto_pilot' ? 'transparent' : 'var(--dl-accent-soft)',
@@ -1370,6 +1430,74 @@ export default function App() {
               )}
             </div>
 
+            {/* CLI Permission Pill (matching screenshot "Full access ⌄" when CLI runtime is selected) */}
+            {runtimeSelection.kind === 'cli' && !roundtableEnabled && (
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setOpenPopover((cur) => (cur === 'permission' ? null : 'permission'))}
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[13px] whitespace-nowrap shrink-0 transition hover:bg-[var(--dl-hover)]"
+                  style={{
+                    color:
+                      runtimeSelection.permissionMode === 'full_access'
+                        ? '#d97706'
+                        : 'var(--dl-text-secondary)',
+                    backgroundColor: 'var(--dl-subtle)',
+                  }}
+                  title="本机 CLI 智能体执行权限"
+                >
+                  <Shield className="h-3.5 w-3.5" />
+                  <span>
+                    {runtimeSelection.permissionMode === 'full_access'
+                      ? '完全权限'
+                      : runtimeSelection.permissionMode === 'ask'
+                        ? '只读规划'
+                        : '工作区自主'}
+                  </span>
+                  <ChevronDown className="h-3 w-3 opacity-70" />
+                </button>
+
+                {openPopover === 'permission' && (
+                  <div
+                    className={`dl-popover dl-pop-in absolute left-0 z-40 w-56 rounded-2xl p-1.5 space-y-0.5 ${
+                      compact ? 'bottom-10' : 'top-10'
+                    }`}
+                  >
+                    {(
+                      [
+                        ['ask', '只读规划 (Ask)', '仅分析规划，不直接改动文件'],
+                        ['workspace', '工作区自主 (Workspace)', '允许读写工作区文件与常规脚本'],
+                        ['full_access', '完全权限 (Full access)', '允许直接调用 DFT/MD/PyMOL 等本机工具'],
+                      ] as [CliPermissionMode, string, string][]
+                    ).map(([val, title, desc]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => {
+                          setRuntimeSelection((s) => ({ ...s, permissionMode: val }));
+                          setOpenPopover(null);
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-xl hover:bg-[var(--dl-hover)] transition space-y-0.5"
+                        style={{
+                          backgroundColor: runtimeSelection.permissionMode === val ? 'var(--dl-accent-soft)' : undefined,
+                        }}
+                      >
+                        <div className="text-[13px] font-medium flex items-center justify-between" style={{ color: 'var(--dl-text)' }}>
+                          <span>{title}</span>
+                          {runtimeSelection.permissionMode === val && (
+                            <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
+                          )}
+                        </div>
+                        <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                          {desc}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {uploading && (
               <span className="text-[13px] pl-1 flex items-center gap-1" style={{ color: 'var(--dl-text-muted)' }}>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" /> 上传中…
@@ -1377,269 +1505,78 @@ export default function App() {
             )}
           </div>
 
-          {/* Right: Model & Strategy Trigger + Circular Send / Stop */}
-          <div className="flex items-center gap-2 relative">
-            <div className="relative">
+          {/* Right: Unified Runtime & Model Picker (Screenshot-inspired) + Circular Send / Stop */}
+          <div className="flex items-center gap-1.5 min-w-0 relative">
+            <div className="relative min-w-0">
               <button
                 type="button"
                 onClick={() => setOpenPopover((cur) => (cur === 'strategy' ? null : 'strategy'))}
-                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[13.5px] transition hover:bg-[var(--dl-hover)] max-w-[240px]"
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[13px] transition hover:bg-[var(--dl-hover)] max-w-[205px] sm:max-w-[250px] border whitespace-nowrap"
+                style={{
+                  borderColor: openPopover === 'strategy' ? 'var(--dl-accent-border)' : 'var(--dl-border)',
+                  backgroundColor: runtimeSelection.kind === 'cli' || roundtableEnabled ? 'var(--dl-subtle)' : 'transparent',
+                }}
               >
-                <span className="truncate font-normal" style={{ color: 'var(--dl-text-secondary)' }}>
+                <span className="shrink-0 flex items-center" style={{ color: 'var(--dl-text)' }}>
+                  {roundtableEnabled ? (
+                    <Users className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
+                  ) : (
+                    <CliKindGlyph
+                      kind={runtimeSelection.kind === 'cli' ? activeCliObj?.kind || 'custom' : 'api'}
+                      className="h-3.5 w-3.5"
+                    />
+                  )}
+                </span>
+                <span className="truncate font-medium" style={{ color: 'var(--dl-text)' }}>
                   {effectiveModel}
                 </span>
                 <span style={{ color: 'var(--dl-text-muted)' }}>·</span>
-                <span className="shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+                <span className="shrink-0 font-medium" style={{ color: 'var(--dl-text-muted)' }}>
                   {shortStrategyLabel}
                 </span>
                 <ChevronDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
               </button>
 
               {openPopover === 'strategy' && (
-                <div
-                  className={`dl-popover dl-pop-in absolute right-0 z-40 w-[330px] sm:w-[360px] rounded-2xl p-4 space-y-4 ${
-                    compact ? 'bottom-10' : 'top-10'
-                  }`}
-                >
-                  {/* Model Override */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[13px]">
-                      <span className="font-medium" style={{ color: 'var(--dl-text)' }}>
-                        当前模型
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOpenPopover(null);
-                          setSettingsInitialTab('chat');
-                          setSettingsOpen(true);
-                        }}
-                        className="text-[12.5px] hover:underline"
-                        style={{ color: 'var(--dl-accent)' }}
-                      >
-                        配置 API
-                      </button>
-                    </div>
-                    <input
-                      value={modelOverride}
-                      disabled={disabled}
-                      onChange={(e) => setModelOverride(e.target.value)}
-                      placeholder={config?.chat.model || '跟随全局配置模型'}
-                      className="w-full rounded-xl px-3 py-2 text-[13.5px] font-mono outline-none border"
-                      style={{
-                        background: 'var(--dl-subtle)',
-                        borderColor: 'var(--dl-border)',
-                        color: 'var(--dl-text)',
-                      }}
-                    />
-                  </div>
-
-                  {/* Multi-Model Roundtable Toggle inside Chat Strategy Popover */}
-                  <div
-                    className="rounded-xl border p-2.5 space-y-2"
-                    style={{
-                      borderColor: roundtableEnabled ? 'var(--dl-accent-border)' : 'var(--dl-border)',
-                      backgroundColor: roundtableEnabled ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
-                    }}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="inline-flex items-center gap-2 text-[13px] font-medium cursor-pointer" style={{ color: 'var(--dl-text)' }}>
-                        <input
-                          type="checkbox"
-                          checked={roundtableEnabled}
-                          onChange={(e) => {
-                            const next = e.target.checked;
-                            setRoundtableEnabled(next);
-                            if (next && roundtableModels.length === 0 && config) {
-                              const ids = ['primary', ...(config.model_pool || []).filter((m) => m.enabled).map((m) => m.id)];
-                              setRoundtableModels(ids.slice(0, 4));
-                            }
-                          }}
-                          style={{ accentColor: 'var(--dl-accent)' }}
-                        />
-                        <Users className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
-                        <span>多模型圆桌讨论</span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOpenPopover(null);
-                          setSettingsInitialTab('pool');
-                          setSettingsOpen(true);
-                        }}
-                        className="text-[12px] hover:underline"
-                        style={{ color: 'var(--dl-accent)' }}
-                      >
-                        配置模型池
-                      </button>
-                    </div>
-                    {roundtableEnabled && (
-                      <div className="space-y-1.5 pt-1">
-                        <div className="flex flex-wrap gap-1.5">
-                          {[
-                            { id: 'primary', label: `主模型 (${config?.chat.model || '默认'})` },
-                            ...(config?.model_pool || [])
-                              .filter((m) => m.enabled)
-                              .map((m) => ({ id: m.id, label: m.name })),
-                          ].map((opt) => {
-                            const picked = roundtableModels.includes(opt.id);
-                            return (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() =>
-                                  setRoundtableModels((prev) =>
-                                    prev.includes(opt.id) ? prev.filter((x) => x !== opt.id) : [...prev, opt.id],
-                                  )
-                                }
-                                className="px-2 py-0.5 rounded-full text-[12px] border transition"
-                                style={{
-                                  backgroundColor: picked ? 'var(--dl-accent)' : 'var(--dl-card)',
-                                  color: picked ? 'var(--dl-accent-fg)' : 'var(--dl-text-secondary)',
-                                  borderColor: picked ? 'var(--dl-accent)' : 'var(--dl-border)',
-                                }}
-                              >
-                                {opt.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <label className="inline-flex items-center gap-1.5 text-[12px] cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
-                          <input
-                            type="checkbox"
-                            checked={roundtableCritique}
-                            onChange={(e) => setRoundtableCritique(e.target.checked)}
-                            style={{ accentColor: 'var(--dl-accent)' }}
-                          />
-                          <span>启用模型间交叉质询</span>
-                        </label>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Execution Style Segmented Pills */}
-                  <div className="space-y-1.5">
-                    <div className="text-[13px] font-medium" style={{ color: 'var(--dl-text)' }}>
-                      思考与执行深度
-                    </div>
-                    <div className="grid grid-cols-4 gap-1 p-1 rounded-xl" style={{ background: 'var(--dl-subtle)' }}>
-                      {(
-                        [
-                          ['auto', '自动'],
-                          ['discuss', '探讨'],
-                          ['task', '执行'],
-                          ['loop', '迭代'],
-                        ] as const
-                      ).map(([val, lbl]) => {
-                        const cur = view === 'auto_discovery' ? 'loop' : executionStyle;
-                        const active = cur === val;
-                        return (
-                          <button
-                            key={val}
-                            type="button"
-                            disabled={view === 'auto_discovery'}
-                            onClick={() => setExecutionStyle(val)}
-                            className="py-1.5 rounded-lg text-[13px] transition disabled:opacity-50"
-                            style={{
-                              background: active ? 'var(--dl-card)' : 'transparent',
-                              color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                              fontWeight: active ? 500 : 400,
-                              boxShadow: active ? '0 1px 3px rgba(0,0,0,0.08)' : undefined,
-                            }}
-                          >
-                            {lbl}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Multi-Agent Topology + Compute */}
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div className="space-y-1">
-                      <label className="text-[12.5px] block" style={{ color: 'var(--dl-text-secondary)' }}>
-                        协同拓扑
-                      </label>
-                      <select
-                        disabled={view === 'auto_discovery' || executionStyle === 'loop'}
-                        value={view === 'auto_discovery' ? 'novix_5_agent' : executionStyle === 'loop' ? 'single' : topology}
-                        onChange={(e) => setTopology(e.target.value as any)}
-                        className="w-full rounded-xl px-2.5 py-2 text-[13px] outline-none border"
-                        style={{
-                          background: 'var(--dl-subtle)',
-                          borderColor: 'var(--dl-border)',
-                          color: 'var(--dl-text)',
-                        }}
-                      >
-                        <option value="single">单智能体</option>
-                        <option value="master_worker">主从并行</option>
-                        <option value="novix_5_agent">五角色闭环</option>
-                      </select>
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[12.5px] block" style={{ color: 'var(--dl-text-secondary)' }}>
-                        算力设备
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setComputeTarget((c) => (c === 'cpu' ? 'gpu' : 'cpu'))}
-                        className="w-full flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[13px] font-mono border transition"
-                        style={{
-                          background: computeTarget === 'gpu' ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
-                          borderColor: computeTarget === 'gpu' ? 'var(--dl-accent-border)' : 'var(--dl-border)',
-                          color: 'var(--dl-text)',
-                        }}
-                      >
-                        <Cpu className="h-3.5 w-3.5" />
-                        {computeTarget.toUpperCase()}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Literature Sources */}
-                  <div className="space-y-1.5">
-                    <div className="text-[12.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                      公开文献数据库（/search）
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {['OpenAlex', 'arXiv', 'PubMed', 'Crossref'].map((name) => (
-                        <label
-                          key={name}
-                          className="flex items-center gap-2 text-[13px] cursor-pointer px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)]"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={sources.includes(name)}
-                            onChange={(e) =>
-                              setSources(e.target.checked ? [...sources, name] : sources.filter((s) => s !== name))
-                            }
-                            style={{ accentColor: 'var(--dl-accent)' }}
-                          />
-                          <span>{name}</span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Loop advanced drawer button */}
-                  {researchEnabled && supportsLoop && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenPopover(null);
-                        setLoopDrawerOpen((v) => !v);
-                      }}
-                      className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13px] border transition hover:bg-[var(--dl-hover)]"
-                      style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                    >
-                      <span className="flex items-center gap-2">
-                        <SlidersHorizontal className="h-3.5 w-3.5" />
-                        配置迭代轮次与验收标准
-                      </span>
-                      <span style={{ color: 'var(--dl-text-muted)' }}>最多 {loopOptions.max_rounds} 轮</span>
-                    </button>
-                  )}
-                </div>
+                <RuntimeModelPicker
+                  compact={compact}
+                  config={config}
+                  cliAgents={cliAgents}
+                  refreshingCli={refreshingCli}
+                  onRefreshCli={() => void refreshCliAgents(true)}
+                  selection={runtimeSelection}
+                  onChangeSelection={(next) => {
+                    setRuntimeSelection(next);
+                    if (next.kind === 'api') {
+                      setModelOverride(next.engineId === 'primary' && next.model !== config?.chat.model ? next.model : '');
+                    } else {
+                      setModelOverride('');
+                    }
+                  }}
+                  onClose={() => setOpenPopover(null)}
+                  onOpenSettings={(tab) => {
+                    setSettingsInitialTab(tab);
+                    setSettingsOpen(true);
+                  }}
+                  roundtableEnabled={roundtableEnabled}
+                  onToggleRoundtable={setRoundtableEnabled}
+                  roundtableParticipants={roundtableModels}
+                  onChangeRoundtableParticipants={setRoundtableModels}
+                  roundtableCritique={roundtableCritique}
+                  onChangeRoundtableCritique={setRoundtableCritique}
+                  viewIsDiscovery={view === 'auto_discovery'}
+                  executionStyle={executionStyle}
+                  onChangeExecutionStyle={setExecutionStyle}
+                  topology={topology}
+                  onChangeTopology={setTopology}
+                  computeTarget={computeTarget}
+                  onToggleCompute={() => setComputeTarget((c) => (c === 'cpu' ? 'gpu' : 'cpu'))}
+                  sources={sources}
+                  onChangeSources={setSources}
+                  showLoopConfig={researchEnabled && supportsLoop}
+                  loopMaxRounds={loopOptions.max_rounds}
+                  onToggleLoopDrawer={() => setLoopDrawerOpen((v) => !v)}
+                />
               )}
             </div>
 
@@ -2242,11 +2179,16 @@ export default function App() {
               <BrainstormStudio
                 projectId={activeProjectId}
                 config={config}
+                cliAgents={cliAgents}
                 initialTopic={brainstormSeed}
                 onConsumeInitialTopic={() => setBrainstormSeed('')}
                 onShowToast={showToast}
                 onOpenModelPool={() => {
                   setSettingsInitialTab('pool');
+                  setSettingsOpen(true);
+                }}
+                onOpenCliSettings={() => {
+                  setSettingsInitialTab('cli');
                   setSettingsOpen(true);
                 }}
                 onSendToFocused={(prompt) => {
@@ -2701,6 +2643,7 @@ export default function App() {
         }}
         onSaved={(c) => {
           setConfig(c);
+          void refreshCliAgents(true);
           showToast('设置已保存并生效');
         }}
       />

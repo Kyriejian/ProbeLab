@@ -3,6 +3,7 @@ import type {
   BrainstormDirection,
   BrainstormLens,
   BrainstormSession,
+  CliAgentPublic,
   ConfigPatchPayload,
   ConversationItem,
   CouncilState,
@@ -110,6 +111,29 @@ export const api = {
 
   listPrivacyAudits: (limit = 20) =>
     req<{ mode: PrivacyMode; audits: PrivacyAuditEntry[] }>(`/api/privacy/audits?limit=${limit}`),
+
+  // ---- External CLI Agents & ProbeLab Bridge ----
+  listCliAgents: (refresh = false) =>
+    req<{ agents: CliAgentPublic[] }>(`/api/cli-agents${refresh ? '?refresh=true' : ''}`),
+
+  refreshCliAgents: () => req<{ agents: CliAgentPublic[] }>('/api/cli-agents/refresh', { method: 'POST' }),
+
+  testCliAgent: (agent_id: string, run_prompt = false) =>
+    req<{
+      ok: boolean;
+      agent_id: string;
+      name: string;
+      resolved_path?: string;
+      version?: string;
+      has_api_key?: boolean;
+      reply?: string;
+      exit_code?: number;
+      elapsed_ms?: number;
+    }>('/api/cli-agents/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agent_id, run_prompt }),
+    }),
 
   // ---- Projects, Exploration & Scheduled Watch ----
   listProjects: () => req<{ projects: ProjectItem[] }>('/api/projects'),

@@ -11,6 +11,7 @@ import {
   Scale,
   ShieldCheck,
   Sparkles,
+  Terminal,
   Users,
   XCircle,
 } from 'lucide-react';
@@ -140,6 +141,18 @@ export const CouncilView: React.FC<CouncilViewProps> = ({ council, showSynthesis
                   <span className="text-[14px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                     {entry.name}
                   </span>
+                  {entry.engine === 'cli' && (
+                    <span
+                      className="inline-flex items-center gap-0.5 text-[11px] font-mono px-1.5 py-0.5 rounded-md border"
+                      style={{
+                        backgroundColor: 'var(--dl-accent-soft)',
+                        borderColor: 'var(--dl-accent-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    >
+                      <Terminal className="h-3 w-3" /> CLI
+                    </span>
+                  )}
                   <span
                     className="font-mono text-[11.5px] px-2 py-0.5 rounded-md"
                     style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}

@@ -23,6 +23,7 @@ import {
   Scale,
   Send,
   Sparkles,
+  Terminal,
   Trash2,
   Users,
   X,
@@ -34,16 +35,19 @@ import type {
   BrainstormDirection,
   BrainstormLens,
   BrainstormSession,
+  CliAgentPublic,
   PublicConfig,
 } from '../types';
 
 interface BrainstormStudioProps {
   projectId: string;
   config: PublicConfig | null;
+  cliAgents: CliAgentPublic[];
   initialTopic?: string;
   onConsumeInitialTopic?: () => void;
   onShowToast: (msg: string) => void;
   onOpenModelPool: () => void;
+  onOpenCliSettings: () => void;
   onSendToFocused: (prompt: string, title?: string) => void;
   onPromotedToDiscovery: (projectId: string) => void;
   onSendToPaper: (topic: string) => void;
@@ -150,10 +154,12 @@ function buildImagePrompt(session: BrainstormSession, dir: BrainstormDirection):
 export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
   projectId,
   config,
+  cliAgents,
   initialTopic,
   onConsumeInitialTopic,
   onShowToast,
   onOpenModelPool,
+  onOpenCliSettings,
   onSendToFocused,
   onPromotedToDiscovery,
   onSendToPaper,
@@ -187,7 +193,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
   const [councilPromoteDir, setCouncilPromoteDir] = useState(false);
   const [showLitDrawer, setShowLitDrawer] = useState(false);
   const [showHistoryMenu, setShowHistoryMenu] = useState(false);
-  const [showDocPane, setShowDocPane] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true));
+  const [showDocPane, setShowDocPane] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1220 : true));
 
   // Section discussion state (TapNow "讨论")
   const [discussSection, setDiscussSection] = useState('');
@@ -394,10 +400,20 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
   };
 
   const availableCouncilModels = useMemo(() => {
-    const list: { id: string; name: string; model: string; role: string; isLocal: boolean; ready: boolean }[] = [];
+    const list: {
+      id: string;
+      engine: 'api' | 'cli';
+      name: string;
+      model: string;
+      role: string;
+      isLocal: boolean;
+      ready: boolean;
+      version?: string;
+    }[] = [];
     if (config) {
       list.push({
         id: 'primary',
+        engine: 'api',
         name: `主模型 · ${config.chat.model}`,
         model: config.chat.model,
         role: '主模型综合推演',
@@ -408,6 +424,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
         if (!mp.enabled) continue;
         list.push({
           id: mp.id,
+          engine: 'api',
           name: mp.name,
           model: mp.model,
           role: mp.role_hint,
@@ -416,8 +433,21 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
         });
       }
     }
+    for (const a of cliAgents || []) {
+      if (!a.enabled) continue;
+      list.push({
+        id: `cli:${a.id}`,
+        engine: 'cli',
+        name: a.name,
+        model: a.default_model || a.kind,
+        role: a.role_hint,
+        isLocal: a.is_local,
+        ready: Boolean(a.detected),
+        version: a.version,
+      });
+    }
     return list;
-  }, [config]);
+  }, [config, cliAgents]);
 
   useEffect(() => {
     if (selectedCouncilModels.length === 0 && availableCouncilModels.length > 0) {
@@ -956,47 +986,101 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[13.5px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
                       <Users className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
-                      选择参与圆桌的模型（如 DeepSeek / GPT / Claude / 本机 Ollama）
+                      选择参与圆桌的 API 模型与本机 CLI 智能体（可自由混搭）
                     </span>
-                    <button
-                      type="button"
-                      onClick={onOpenModelPool}
-                      className="text-[12.5px] hover:underline"
-                      style={{ color: 'var(--dl-accent)' }}
-                    >
-                      + 管理多模型池
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={onOpenModelPool}
+                        className="text-[12.5px] hover:underline"
+                        style={{ color: 'var(--dl-accent)' }}
+                      >
+                        + 多模型池
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onOpenCliSettings}
+                        className="text-[12.5px] hover:underline"
+                        style={{ color: 'var(--dl-accent)' }}
+                      >
+                        + CLI 智能体与密钥
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="flex flex-wrap gap-2">
-                    {availableCouncilModels.map((m) => {
-                      const picked = selectedCouncilModels.includes(m.id);
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() =>
-                            setSelectedCouncilModels((prev) =>
-                              prev.includes(m.id) ? prev.filter((x) => x !== m.id) : [...prev, m.id],
-                            )
-                          }
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12.5px] border transition"
-                          style={{
-                            backgroundColor: picked ? 'var(--dl-accent)' : 'var(--dl-card)',
-                            color: picked ? 'var(--dl-accent-fg)' : 'var(--dl-text-secondary)',
-                            borderColor: picked ? 'var(--dl-accent)' : 'var(--dl-border-strong)',
-                          }}
-                        >
-                          {picked && <Check className="h-3 w-3" />}
-                          <span>{m.name}</span>
-                          {!m.ready && <span className="opacity-70">(未填密钥)</span>}
-                        </button>
-                      );
-                    })}
-                    {availableCouncilModels.length <= 1 && (
-                      <span className="text-[12.5px] self-center" style={{ color: 'var(--dl-text-muted)' }}>
-                        未添加扩展模型时将自动以 DeepSeek / GPT / Claude 多视角离线推演演示
-                      </span>
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      {availableCouncilModels
+                        .filter((m) => m.engine === 'api')
+                        .map((m) => {
+                          const picked = selectedCouncilModels.includes(m.id);
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() =>
+                                setSelectedCouncilModels((prev) =>
+                                  prev.includes(m.id) ? prev.filter((x) => x !== m.id) : [...prev, m.id],
+                                )
+                              }
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12.5px] border transition ${
+                                picked ? 'dl-btn-primary' : ''
+                              }`}
+                              style={{
+                                backgroundColor: picked ? undefined : 'var(--dl-card)',
+                                color: picked ? undefined : 'var(--dl-text-secondary)',
+                                borderColor: picked ? 'var(--dl-accent)' : 'var(--dl-border-strong)',
+                              }}
+                            >
+                              {picked && <Check className="h-3 w-3" />}
+                              <span>{m.name}</span>
+                              {!m.ready && <span className="opacity-70">(未填密钥)</span>}
+                            </button>
+                          );
+                        })}
+                    </div>
+
+                    {availableCouncilModels.some((m) => m.engine === 'cli') && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11.5px] font-medium mr-1" style={{ color: 'var(--dl-text-muted)' }}>
+                          本机 CLI 智能体:
+                        </span>
+                        {availableCouncilModels
+                          .filter((m) => m.engine === 'cli')
+                          .map((m) => {
+                            const picked = selectedCouncilModels.includes(m.id);
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() =>
+                                  setSelectedCouncilModels((prev) =>
+                                    prev.includes(m.id) ? prev.filter((x) => x !== m.id) : [...prev, m.id],
+                                  )
+                                }
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12.5px] border transition ${
+                                  picked ? 'dl-btn-primary' : ''
+                                }`}
+                                style={{
+                                  backgroundColor: picked ? undefined : 'var(--dl-card)',
+                                  color: picked ? undefined : 'var(--dl-text-secondary)',
+                                  borderColor: picked ? 'var(--dl-accent)' : 'var(--dl-border-strong)',
+                                  opacity: m.ready ? 1 : 0.6,
+                                }}
+                                title={m.ready ? `${m.role} (${m.version || '已探测'})` : '未检测到本机安装'}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    m.ready ? 'bg-emerald-500' : 'bg-amber-500'
+                                  }`}
+                                />
+                                <Terminal className="h-3 w-3" />
+                                <span>{m.name}</span>
+                                {!m.ready && <span className="opacity-70">(未安装)</span>}
+                              </button>
+                            );
+                          })}
+                      </div>
                     )}
                   </div>
 
@@ -1457,7 +1541,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
         {/* RIGHT SIDECAR PANE: Auto-Synced Living brainstorm.md (TapNow Signature UX) */}
         {showDocPane && (
           <aside
-            className="w-[38%] min-w-[330px] max-w-[460px] border-l flex flex-col shrink-0 overflow-hidden"
+            className="w-[34%] min-w-[290px] max-w-[420px] border-l flex flex-col shrink-0 overflow-hidden"
             style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
           >
             {/* Doc Toolbar */}
