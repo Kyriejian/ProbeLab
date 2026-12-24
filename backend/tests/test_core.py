@@ -787,6 +787,263 @@ def test_traycer_catalog_and_native_agent_tools(tmp_path: Path, monkeypatch):
             client.put("/api/config", json={"chat": {"base_url": orig_cfg["chat"]["base_url"], "model": orig_cfg["chat"]["model"]}})
 
 
+def test_round3_paper_studio_2_figures_vision_audit_and_bibtex(tmp_path: Path, monkeypatch):
+    """End-to-end verification for Paper Studio 2.0: Figure Manager (PNG/TIFF/SVG + CSV),
+    Privacy-Shielded Vision FDV, Joint Results LaTeX Drafting, Independent Review Auditor,
+    BibTeX Hallucination Checker, and Submission ZIP export."""
+    import asyncio
+    import io
+    import json
+    import zipfile
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    from app.agents import paper_audit, paper_studio
+    from app.agents.llm_client import LLMResponse
+    from app.main import app
+
+    def _make_img_bytes(fmt: str, size=(1200, 800)) -> bytes:
+        im = Image.new("RGB", size, color=(34, 139, 134))
+        buf = io.BytesIO()
+        im.save(buf, format=fmt, dpi=(300, 300))
+        return buf.getvalue()
+
+    png_bytes = _make_img_bytes("PNG", (1200, 800))
+    tiff_bytes = _make_img_bytes("TIFF", (1800, 900))
+    svg_bytes = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500">'
+        b'<rect width="800" height="500" fill="#ffffff"/>'
+        b'<text x="40" y="60">Overpotential (mV)</text></svg>'
+    )
+    csv_bytes = b"method,f1_score,latency_ms\nBaseline,88.6,45.2\nProbeNet,94.2,18.5\n"
+
+    with TestClient(app) as client:
+        orig_cfg = client.get("/api/config").json()["config"]
+        paper_id = None
+        try:
+            # 1. Create persistent manuscript project on a 2-column top venue (ACL)
+            created = client.post(
+                "/api/papers",
+                json={
+                    "project_id": "default",
+                    "title": "Equivariant Graph Surrogates for Electrocatalysis",
+                    "venue_id": "acl-2027-arr",
+                    "authors": "Anonymous Submission",
+                    "abstract_notes": "ProbeNet reaches 94.2% F1 compared to 88.6% baseline.",
+                },
+            )
+            assert created.status_code == 200
+            paper = created.json()["paper"]
+            paper_id = paper["id"]
+            assert paper["two_column"] is True
+            assert "\\documentclass[11pt,twocolumn]{article}" in paper["manuscript_tex"]
+
+            # 2. Batch upload PNG + TIFF (auto PNG preview + double-column span) + SVG
+            up1 = client.post(
+                f"/api/papers/{paper_id}/figures",
+                files={"file": ("perf_curve.png", png_bytes, "image/png")},
+                data={"title": "Main Performance Curve"},
+            )
+            assert up1.status_code == 200
+            fig1 = up1.json()["figure"]
+            assert fig1["order_index"] == 1 and fig1["label"] == "fig:perf_curve"
+            assert fig1["width_px"] == 1200 and fig1["dpi"] == 300
+
+            up2 = client.post(
+                f"/api/papers/{paper_id}/figures",
+                files={"file": ("ablation_wide.tiff", tiff_bytes, "image/tiff")},
+                data={"title": "Wide Multi-Panel Ablation"},
+            )
+            assert up2.status_code == 200
+            fig2 = up2.json()["figure"]
+            assert fig2["order_index"] == 2
+            assert fig2["preview_path"].endswith(".png")
+            assert fig2["layout_span"] == "double"
+            assert "\\begin{figure*}[t]" in fig2["latex_snippet"]
+
+            up3 = client.post(
+                f"/api/papers/{paper_id}/figures",
+                files={"file": ("architecture.svg", svg_bytes, "image/svg+xml")},
+            )
+            assert up3.status_code == 200
+            fig3 = up3.json()["figure"]
+            assert fig3["order_index"] == 3 and fig3["file_kind"] == "svg"
+
+            # Verify preview asset serves cleanly for TIFF
+            asset_resp = client.get(f"/api/papers/{paper_id}/figures/{fig2['id']}/asset?preview=true")
+            assert asset_resp.status_code == 200 and len(asset_resp.content) > 100
+
+            # 3. Reorder Fig 1..3 cleanly
+            reord = client.post(
+                f"/api/papers/{paper_id}/figures/reorder",
+                json={"ordered_ids": [fig2["id"], fig1["id"], fig3["id"]]},
+            )
+            assert reord.status_code == 200
+            order_map = {f["id"]: f["order_index"] for f in reord.json()["paper"]["figures"]}
+            assert order_map == {fig2["id"]: 1, fig1["id"]: 2, fig3["id"]: 3}
+
+            # 4. Attach raw CSV ground truth & verify extracted stats + numeric pool
+            csv_up = client.post(
+                f"/api/papers/{paper_id}/figures/{fig1['id']}/data",
+                files={"file": ("results.csv", csv_bytes, "text/csv")},
+            )
+            assert csv_up.status_code == 200
+            ds = csv_up.json()["figure"]["data_summary"]
+            assert ds["row_count"] == 2
+            assert 94.2 in ds["ground_truth_numbers"] and 88.6 in ds["ground_truth_numbers"]
+
+            # 5. Update subfigures (a/b/c) & verify LaTeX caption auto-includes panels
+            patch_f = client.patch(
+                f"/api/papers/{paper_id}/figures/{fig1['id']}",
+                json={
+                    "caption": "Quantitative comparison on catalyst benchmark.",
+                    "subfigures": [
+                        {"panel": "a", "title": "F1 Comparison", "finding": "ProbeNet achieves 94.2% vs 88.6%"},
+                        {"panel": "b", "title": "Inference Speed", "finding": "18.5 ms vs 45.2 ms"},
+                    ],
+                    "key_findings": ["ProbeNet achieves 94.2% F1 with 18.5 ms latency."],
+                },
+            )
+            assert patch_f.status_code == 200
+            assert "\\textbf{(a)}" in patch_f.json()["figure"]["latex_snippet"]
+
+            # 6. Privacy Shield local_only must block cloud Vision API!
+            client.put(
+                "/api/config",
+                json={
+                    "chat": {"base_url": "https://api.openai.com/v1", "api_key": "sk-test-dummy", "model": "gpt-4o"},
+                    "privacy": {"mode": "local_only"},
+                },
+            )
+            blocked_vis = client.post(f"/api/papers/{paper_id}/figures/{fig1['id']}/analyze", json={})
+            assert blocked_vis.status_code == 403
+
+            # 7. Mocked Vision FDV analysis succeeds under shield mode + auto-populates fig3
+            client.put(
+                "/api/config",
+                json={
+                    "chat": {"base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5vl"},
+                    "privacy": {"mode": "shield"},
+                },
+            )
+
+            async def fake_vision_and_draft(*, cfg, messages, tools=None, stream=False, max_tokens=2000, **kw):
+                sys_txt = str(messages[0].get("content") or "")
+                if "visualization analyst" in sys_txt:
+                    return LLMResponse(
+                        text=json.dumps(
+                            {
+                                "chart_type": "Multi-panel Ablation Chart",
+                                "axes_and_units": ["Method", "F1 (%)"],
+                                "panels": [{"panel": "a", "title": "Ablation", "finding": "Equivariance adds +5.6% F1"}],
+                                "key_trends": ["Steady gain across all catalyst families"],
+                                "quantitative_findings": ["Equivariance raises F1 from 88.6% to 94.2%."],
+                                "suggested_caption": "Ablation study of equivariant message passing layers.",
+                                "quality_warnings": [],
+                            }
+                        )
+                    )
+                if "LaTeX writer" in sys_txt:
+                    return LLMResponse(
+                        text=(
+                            "\\subsection{Main Benchmark Results}\n"
+                            "As illustrated in Figure~\\ref{fig:perf_curve} and Figure~\\ref{fig:ablation_wide}, "
+                            "ProbeNet reaches 94.2\\% F1 at 18.5 ms latency, outperforming Baseline (88.6\\%).\n"
+                        )
+                    )
+                return LLMResponse(
+                    text=json.dumps(
+                        {
+                            "verdict": "Minor Revision",
+                            "scores": {"originality": 8, "soundness": 8, "rigor": 7, "clarity": 9, "reproducibility": 8},
+                            "summary": "Solid empirical grounding; fix ungrounded claims.",
+                            "major_issues": ["Verify 73.91% claim on line 40."],
+                            "minor_issues": ["Add error bars to Fig. 2."],
+                            "revision_checklist": ["Remove ungrounded 73.91% metric."],
+                        }
+                    )
+                )
+
+            monkeypatch.setattr(paper_studio, "complete_chat", fake_vision_and_draft)
+            monkeypatch.setattr(paper_audit, "complete_chat", fake_vision_and_draft)
+
+            vis_res = client.post(f"/api/papers/{paper_id}/figures/{fig2['id']}/analyze", json={"apply_suggestions": True})
+            assert vis_res.status_code == 200
+            assert vis_res.json()["analysis"]["chart_type"] == "Multi-panel Ablation Chart"
+            assert "Ablation study" in vis_res.json()["figure"]["caption"]
+
+            # 8. Multimodal Joint Results & Discussion Drafting
+            draft_res = client.post(f"/api/papers/{paper_id}/draft", json={"mode": "results_discussion"})
+            assert draft_res.status_code == 200
+            tex_out = draft_res.json()["manuscript_tex"]
+            assert "\\ref{fig:perf_curve}" in tex_out
+            assert "\\label{fig:perf_curve}" in tex_out
+            assert "\\begin{figure*}[t]" in tex_out
+
+            # 9. Independent Review Auditor catches ungrounded number, StatCheck p>1, dangling ref & cite
+            poisoned_tex = tex_out.replace(
+                "\\end{document}",
+                "\nIn extra tests (Figure~\\ref{fig:missing_panel}), accuracy reached 108.4\\% with 73.91\\% gain (p = 1.45) \\cite{ghost2099}.\n\\end{document}",
+            )
+            client.patch(f"/api/papers/{paper_id}", json={"manuscript_tex": poisoned_tex})
+            rev_res = client.post(f"/api/papers/{paper_id}/review", json={})
+            assert rev_res.status_code == 200
+            det = rev_res.json()["report"]["deterministic"]
+            assert "fig:missing_panel" in det["dangling_fig_refs"]
+            assert "ghost2099" in det["dangling_cites"]
+            assert any("73.91" in x["value"] for x in det["ungrounded_numbers"])
+            assert any(x["code"] == "IMPOSSIBLE_P_VALUE" for x in det["stat_sanity_issues"])
+            assert any(x["code"] == "IMPOSSIBLE_PERCENTAGE" for x in det["stat_sanity_issues"])
+            assert rev_res.json()["report"]["peer_review"]["verdict"] == "Minor Revision"
+
+            # 10. BibTeX Hallucination, Mismatch & Retraction Verifier (mocked CrossRef/OpenAlex lookup)
+            sample_bib = (
+                "@article{real2024,\n  title = {{Attention Mechanisms}},\n  author = {Alice Smith},\n  year = {2024},\n  doi = {10.1000/real}\n}\n\n"
+                "@article{wrongyear2021,\n  title = {{Graph Catalysts}},\n  author = {Bob Lee},\n  year = {2021},\n  doi = {10.1000/wrong}\n}\n\n"
+                "@article{retracted2022,\n  title = {{Bad Superconductor}},\n  author = {Eve Chen},\n  year = {2022},\n  doi = {10.1000/retract}\n}\n\n"
+                "@article{fake2025,\n  title = {{Completely Fabricated Title}},\n  author = {Nobody},\n  year = {2025}\n}\n"
+            )
+
+            async def fake_bib_lookup(doi: str, title: str):
+                if doi == "10.1000/real":
+                    return {"source": "CrossRef", "title": "Attention Mechanisms", "authors": ["Alice Smith"], "year": "2024", "venue": "NeurIPS", "doi": "10.1000/real", "retracted": False}
+                if doi == "10.1000/wrong":
+                    return {"source": "CrossRef", "title": "Graph Catalysts", "authors": ["Bob Lee"], "year": "2023", "venue": "JACS", "doi": "10.1000/wrong", "retracted": False}
+                if doi == "10.1000/retract":
+                    return {"source": "OpenAlex", "title": "Bad Superconductor", "authors": ["Eve Chen"], "year": "2022", "venue": "Nature", "doi": "10.1000/retract", "retracted": True}
+                return None
+
+            bib_rep = asyncio.run(
+                paper_audit.verify_bibtex_entries(sample_bib, poisoned_tex, lookup_fn=fake_bib_lookup)
+            )
+            assert bib_rep["counts"] == {"total": 4, "verified": 1, "mismatch": 1, "retracted": 1, "fabricated": 1}
+            assert "ghost2099" in bib_rep["missing_in_bib"]
+            mismatch_entry = next(e for e in bib_rep["entries"] if e["key"] == "wrongyear2021")
+            assert "2023" in mismatch_entry["fixed_bibtex"]
+
+            # 11. Submission ZIP export contains main.tex, figures, data, manifest & README
+            z_resp = client.get(f"/api/papers/{paper_id}/export-zip")
+            assert z_resp.status_code == 200
+            with zipfile.ZipFile(io.BytesIO(z_resp.content)) as zf:
+                names = set(zf.namelist())
+                assert "main.tex" in names
+                assert "references.bib" in names
+                assert "paper_manifest.json" in names
+                assert "README_compile.txt" in names
+                assert any(n.startswith("figures/") and n.endswith(".png") for n in names)
+                assert any(n.startswith("data/") and n.endswith(".csv") for n in names)
+        finally:
+            if paper_id:
+                client.delete(f"/api/papers/{paper_id}")
+            client.put(
+                "/api/config",
+                json={
+                    "chat": {"base_url": orig_cfg["chat"]["base_url"], "model": orig_cfg["chat"]["model"]},
+                    "privacy": {"mode": orig_cfg["privacy"]["mode"]},
+                },
+            )
+
+
+
 
 
 

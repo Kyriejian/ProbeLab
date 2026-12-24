@@ -736,10 +736,182 @@ export interface VenueItem {
   deadline_iso: string;
   deadline_label: string;
   template_format: string;
+  columns?: number;
   page_limit?: string;
   url: string;
   notes: string;
   days_left?: number | null;
+}
+
+export interface PaperSubfigure {
+  panel: string;
+  title: string;
+  finding: string;
+}
+
+export interface PaperCsvColumnSummary {
+  name: string;
+  numeric: boolean;
+  n: number;
+  min?: number;
+  median?: number;
+  mean?: number;
+  std?: number;
+  max?: number;
+  categories?: string[];
+}
+
+export interface PaperDataSummary {
+  file_name?: string;
+  row_count?: number;
+  columns?: PaperCsvColumnSummary[];
+  sample_rows?: Record<string, string>[];
+  ground_truth_numbers?: number[];
+}
+
+export interface PaperVisionAnalysis {
+  mode?: string;
+  model?: string;
+  chart_type?: string;
+  axes_and_units?: string[];
+  panels?: PaperSubfigure[];
+  key_trends?: string[];
+  quantitative_findings?: string[];
+  suggested_caption?: string;
+  quality_warnings?: string[];
+  note?: string;
+  privacy_report?: { mode?: string; is_local?: boolean; total_masked?: number };
+}
+
+export interface PaperFigure {
+  id: string;
+  paper_id: string;
+  order_index: number;
+  label: string;
+  title: string;
+  file_path: string;
+  preview_path: string;
+  file_kind: string;
+  width_px: number;
+  height_px: number;
+  dpi: number;
+  layout_span: 'single' | 'double';
+  width_spec: string;
+  subfigures: PaperSubfigure[];
+  caption: string;
+  key_findings: string[];
+  data_file_path: string;
+  data_summary: PaperDataSummary;
+  vision_analysis: PaperVisionAnalysis;
+  latex_snippet?: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface PaperDeterministicAudit {
+  readiness_score: number;
+  ground_truth_count: number;
+  dangling_fig_refs: string[];
+  unreferenced_figs: string[];
+  unplaced_figs: string[];
+  missing_include_files: string[];
+  dangling_cites: string[];
+  missing_sections: string[];
+  layout_issues: { severity: string; code: string; figure: string; message: string }[];
+  ungrounded_numbers: { line: number; value: string; excerpt: string; reason: string }[];
+  stat_sanity_issues: { severity: string; code: string; line: number; value: string; excerpt: string; message: string }[];
+}
+
+export interface PaperReviewReport {
+  deterministic?: PaperDeterministicAudit;
+  peer_review?: {
+    mode: string;
+    reviewer_model: string;
+    verdict: string;
+    scores: Record<string, number>;
+    summary: string;
+    major_issues: string[];
+    minor_issues: string[];
+    revision_checklist: string[];
+    privacy_report?: Record<string, unknown>;
+  };
+}
+
+export interface BibVerificationEntry {
+  key: string;
+  status: 'verified' | 'mismatch' | 'retracted' | 'fabricated';
+  title: string;
+  year: string;
+  doi: string;
+  source: string;
+  similarity: number;
+  issues: string[];
+  matched?: {
+    source: string;
+    title: string;
+    authors: string[];
+    year: string;
+    venue: string;
+    doi: string;
+    retracted: boolean;
+  } | null;
+  fixed_bibtex: string;
+}
+
+export interface BibVerificationReport {
+  counts?: {
+    total: number;
+    verified: number;
+    mismatch: number;
+    retracted: number;
+    fabricated: number;
+  };
+  entries?: BibVerificationEntry[];
+  cited_keys?: string[];
+  missing_in_bib?: string[];
+  unused_in_tex?: string[];
+}
+
+export interface PaperProject {
+  id: string;
+  project_id: string;
+  title: string;
+  venue_id: string;
+  authors: string;
+  abstract_notes: string;
+  action: 'draft' | 'adapt';
+  two_column: boolean;
+  manuscript_tex: string;
+  references_bib: string;
+  sections: Record<string, unknown>;
+  review_report: PaperReviewReport;
+  bib_report: BibVerificationReport;
+  linked_conversation_id: string;
+  cwd: string;
+  figure_count?: number;
+  figures?: PaperFigure[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface PaperBibSearchHit {
+  title: string;
+  authors: string[];
+  year?: number | string;
+  venue?: string;
+  doi?: string;
+  cite_key: string;
+  bibtex: string;
+}
+
+export interface PaperCompileResult {
+  compiled: boolean;
+  compiler: string;
+  exit_code?: number;
+  message: string;
+  errors: string[];
+  warnings: string[];
+  pdf_available: boolean;
 }
 
 export type BrainstormLens = 'multi_angle' | 'cross_domain' | 'first_principles' | 'contrarian' | 'bottleneck';

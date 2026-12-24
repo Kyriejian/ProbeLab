@@ -1,5 +1,6 @@
 import type {
   ArrayInfoResponse,
+  BibVerificationReport,
   BrainstormDirection,
   BrainstormLens,
   BrainstormSession,
@@ -16,6 +17,13 @@ import type {
   ImageTemplate,
   MessageItem,
   MetaResponse,
+  PaperBibSearchHit,
+  PaperCompileResult,
+  PaperFigure,
+  PaperProject,
+  PaperReviewReport,
+  PaperSubfigure,
+  PaperVisionAnalysis,
   PptxPreviewData,
   PrivacyAuditEntry,
   PrivacyMode,
@@ -427,6 +435,168 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(venue),
     }),
+
+  // ---- Paper Studio 2.0: Persistent Manuscripts, Figure Manager, Vision FDV, Audit & BibTeX ----
+  listPapers: (projectId?: string) =>
+    req<{ papers: PaperProject[] }>(
+      projectId && projectId !== 'all' ? `/api/papers?project_id=${encodeURIComponent(projectId)}` : '/api/papers',
+    ),
+
+  createPaper: (payload: {
+    project_id?: string;
+    title: string;
+    venue_id?: string;
+    authors?: string;
+    abstract_notes?: string;
+    action?: 'draft' | 'adapt';
+    two_column?: boolean;
+    references_bib?: string;
+  }) =>
+    req<{ paper: PaperProject }>('/api/papers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  getPaper: (paperId: string) => req<{ paper: PaperProject }>(`/api/papers/${encodeURIComponent(paperId)}`),
+
+  updatePaper: (
+    paperId: string,
+    payload: Partial<{
+      title: string;
+      venue_id: string;
+      authors: string;
+      abstract_notes: string;
+      action: 'draft' | 'adapt';
+      two_column: boolean;
+      manuscript_tex: string;
+      references_bib: string;
+      linked_conversation_id: string;
+    }>,
+  ) =>
+    req<{ paper: PaperProject }>(`/api/papers/${encodeURIComponent(paperId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  deletePaper: (paperId: string) =>
+    req<{ deleted: boolean }>(`/api/papers/${encodeURIComponent(paperId)}`, { method: 'DELETE' }),
+
+  uploadPaperFigure: (paperId: string, file: File, opts?: { title?: string; caption?: string; layout_span?: 'single' | 'double' }) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (opts?.title) fd.append('title', opts.title);
+    if (opts?.caption) fd.append('caption', opts.caption);
+    if (opts?.layout_span) fd.append('layout_span', opts.layout_span);
+    return req<{ figure: PaperFigure; paper: PaperProject }>(`/api/papers/${encodeURIComponent(paperId)}/figures`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+
+  paperFigureAssetUrl: (paperId: string, figureId: string, preview = true) =>
+    `/api/papers/${encodeURIComponent(paperId)}/figures/${encodeURIComponent(figureId)}/asset?preview=${preview ? 'true' : 'false'}`,
+
+  updatePaperFigure: (
+    paperId: string,
+    figureId: string,
+    payload: Partial<{
+      label: string;
+      title: string;
+      layout_span: 'single' | 'double';
+      width_spec: string;
+      subfigures: PaperSubfigure[];
+      caption: string;
+      key_findings: string[];
+    }>,
+  ) =>
+    req<{ figure: PaperFigure; paper: PaperProject }>(
+      `/api/papers/${encodeURIComponent(paperId)}/figures/${encodeURIComponent(figureId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deletePaperFigure: (paperId: string, figureId: string) =>
+    req<{ deleted: boolean; paper: PaperProject | null }>(
+      `/api/papers/${encodeURIComponent(paperId)}/figures/${encodeURIComponent(figureId)}`,
+      { method: 'DELETE' },
+    ),
+
+  reorderPaperFigures: (paperId: string, orderedIds: string[]) =>
+    req<{ paper: PaperProject }>(`/api/papers/${encodeURIComponent(paperId)}/figures/reorder`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ordered_ids: orderedIds }),
+    }),
+
+  attachPaperFigureData: (paperId: string, figureId: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return req<{ figure: PaperFigure; paper: PaperProject }>(
+      `/api/papers/${encodeURIComponent(paperId)}/figures/${encodeURIComponent(figureId)}/data`,
+      { method: 'POST', body: fd },
+    );
+  },
+
+  analyzePaperFigure: (
+    paperId: string,
+    figureId: string,
+    payload: { model_profile_id?: string; custom_prompt?: string; apply_suggestions?: boolean } = {},
+  ) =>
+    req<{ analysis: PaperVisionAnalysis; figure: PaperFigure; paper: PaperProject }>(
+      `/api/papers/${encodeURIComponent(paperId)}/figures/${encodeURIComponent(figureId)}/analyze`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  draftPaper: (
+    paperId: string,
+    payload: { mode?: 'results_discussion' | 'full' | 'adapt'; instructions?: string; model_profile_id?: string },
+  ) =>
+    req<{ manuscript_tex: string; generated_snippet: string; mode: string; model: string; paper: PaperProject }>(
+      `/api/papers/${encodeURIComponent(paperId)}/draft`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  reviewPaper: (paperId: string, payload: { reviewer_model_id?: string } = {}) =>
+    req<{ report: PaperReviewReport; paper: PaperProject }>(`/api/papers/${encodeURIComponent(paperId)}/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  verifyPaperBib: (paperId: string, payload: { references_bib?: string } = {}) =>
+    req<{ report: BibVerificationReport; paper: PaperProject }>(
+      `/api/papers/${encodeURIComponent(paperId)}/verify-bib`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  searchPaperBib: (paperId: string, query: string, limit = 6) =>
+    req<{ papers: PaperBibSearchHit[] }>(`/api/papers/${encodeURIComponent(paperId)}/bib/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, limit }),
+    }),
+
+  compilePaperLatex: (paperId: string) =>
+    req<PaperCompileResult>(`/api/papers/${encodeURIComponent(paperId)}/compile`, { method: 'POST' }),
+
+  paperExportZipUrl: (paperId: string) => `/api/papers/${encodeURIComponent(paperId)}/export-zip`,
 
   // ---- Scientific Brainstorm Studio ----
   listBrainstorms: (projectId?: string) =>

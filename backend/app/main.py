@@ -19,7 +19,7 @@ from .agents.llm_client import list_models, test_connection
 from .agents.paper_studio import DISCIPLINES, list_venues
 from .agents.pipelines import CASE_GALLERY, NOVIX_FIVE_AGENTS, WORKFLOW_MODES
 from .agents.runtime import execute_conversation_turn, resume_research
-from .agents import background, brainstorm, cli_agents, council, discovery, exploration, literature, privacy
+from .agents import background, brainstorm, cli_agents, council, discovery, exploration, literature, paper_audit, paper_studio, privacy
 from .agents.tools import ToolExecutor
 from .config import (
     APP_ROOT,
@@ -1191,6 +1191,455 @@ class CustomVenueReq(BaseModel):
 def api_add_venue(req: CustomVenueReq) -> dict[str, Any]:
     v = storage.add_custom_venue(**req.model_dump())
     return {"venue": v}
+
+
+# ---- Paper Studio 2.0: Persistent Manuscripts, Figure Manager, Vision FDV, Audit & BibTeX ----
+
+def _enrich_paper(paper: dict[str, Any]) -> dict[str, Any]:
+    two_col = bool(paper.get("two_column"))
+    figs = paper.get("figures")
+    if isinstance(figs, list):
+        enriched = []
+        for f in figs:
+            fc = dict(f)
+            fc["latex_snippet"] = paper_studio.build_figure_latex(fc, two_column=two_col)
+            enriched.append(fc)
+        paper = {**paper, "figures": enriched}
+    return paper
+
+
+class CreatePaperReq(BaseModel):
+    project_id: str = "default"
+    title: str = "Untitled Scientific Manuscript"
+    venue_id: str = "acl-2027-arr"
+    authors: str = "Anonymous Submission"
+    abstract_notes: str = ""
+    action: str = "draft"
+    two_column: bool | None = None
+    references_bib: str = ""
+
+
+class UpdatePaperReq(BaseModel):
+    title: str | None = None
+    venue_id: str | None = None
+    authors: str | None = None
+    abstract_notes: str | None = None
+    action: str | None = None
+    two_column: bool | None = None
+    manuscript_tex: str | None = None
+    references_bib: str | None = None
+    linked_conversation_id: str | None = None
+
+
+class UpdateFigureReq(BaseModel):
+    label: str | None = None
+    title: str | None = None
+    layout_span: str | None = None
+    width_spec: str | None = None
+    subfigures: list[dict[str, Any]] | None = None
+    caption: str | None = None
+    key_findings: list[str] | None = None
+
+
+class ReorderFiguresReq(BaseModel):
+    ordered_ids: list[str]
+
+
+class AnalyzeFigureReq(BaseModel):
+    model_profile_id: str = ""
+    custom_prompt: str = ""
+    apply_suggestions: bool = True
+
+
+class DraftPaperReq(BaseModel):
+    mode: str = "results_discussion"
+    instructions: str = ""
+    model_profile_id: str = ""
+
+
+class ReviewPaperReq(BaseModel):
+    reviewer_model_id: str = ""
+
+
+class VerifyBibReq(BaseModel):
+    references_bib: str | None = None
+
+
+class SearchBibReq(BaseModel):
+    query: str
+    limit: int = 6
+
+
+@app.get("/api/papers")
+def api_list_papers(project_id: str | None = None) -> dict[str, Any]:
+    return {"papers": storage.list_paper_projects(project_id=project_id)}
+
+
+@app.post("/api/papers")
+def api_create_paper(req: CreatePaperReq) -> dict[str, Any]:
+    venue = paper_studio.get_venue(req.venue_id) or paper_studio.BUILTIN_VENUES[0]
+    two_col = paper_studio.is_venue_two_column(venue) if req.two_column is None else bool(req.two_column)
+    tex = paper_studio.build_latex_skeleton(
+        venue,
+        req.title,
+        authors=req.authors,
+        abstract_notes=req.abstract_notes,
+        two_column=two_col,
+    )
+    paper = storage.create_paper_project(
+        project_id=req.project_id,
+        title=req.title,
+        venue_id=venue["id"],
+        authors=req.authors,
+        abstract_notes=req.abstract_notes,
+        action=req.action,
+        two_column=two_col,
+        manuscript_tex=tex,
+        references_bib=req.references_bib,
+    )
+    full = storage.get_paper_project(paper["id"]) or paper
+    paper_studio.sync_paper_workspace_files(full)
+    return {"paper": _enrich_paper(full)}
+
+
+@app.get("/api/papers/{paper_id}")
+def api_get_paper(paper_id: str) -> dict[str, Any]:
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    return {"paper": _enrich_paper(paper)}
+
+
+@app.patch("/api/papers/{paper_id}")
+def api_update_paper(paper_id: str, req: UpdatePaperReq) -> dict[str, Any]:
+    existing = storage.get_paper_project(paper_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    payload = {k: v for k, v in req.model_dump().items() if v is not None}
+    if "venue_id" in payload and "two_column" not in payload:
+        v = paper_studio.get_venue(str(payload["venue_id"]))
+        if v:
+            payload["two_column"] = paper_studio.is_venue_two_column(v)
+    updated = storage.update_paper_project(paper_id, **payload)
+    assert updated is not None
+    paper_studio.sync_paper_workspace_files(updated)
+    return {"paper": _enrich_paper(updated)}
+
+
+@app.delete("/api/papers/{paper_id}")
+def api_delete_paper(paper_id: str) -> dict[str, Any]:
+    return {"deleted": storage.delete_paper_project(paper_id)}
+
+
+@app.post("/api/papers/{paper_id}/figures")
+async def api_upload_paper_figure(
+    paper_id: str,
+    file: UploadFile = File(...),
+    title: str = Form(""),
+    caption: str = Form(""),
+    layout_span: str = Form("single"),
+) -> dict[str, Any]:
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    fname = Path(file.filename or "figure.png").name
+    ext = Path(fname).suffix.lower()
+    if ext not in paper_studio.ALLOWED_FIGURE_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的图件格式 `{ext}`，请上传 PNG / JPG / WEBP / SVG / PDF / TIFF。",
+        )
+    cwd = Path(paper["cwd"])
+    fig_dir = cwd / "figures"
+    fig_dir.mkdir(parents=True, exist_ok=True)
+    safe_stem = re.sub(r"[^A-Za-z0-9_\-.]+", "_", Path(fname).stem).strip("_") or "figure"
+    target = fig_dir / f"{safe_stem}{ext}"
+    idx = 2
+    while target.exists():
+        target = fig_dir / f"{safe_stem}_{idx}{ext}"
+        idx += 1
+    data = await file.read()
+    target.write_bytes(data)
+    rel_path = target.relative_to(cwd.resolve()).as_posix()
+
+    try:
+        meta = paper_studio.inspect_figure_file(cwd, rel_path)
+    except Exception as exc:
+        target.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=f"图件解析失败：{exc}") from exc
+
+    existing_labels = {str(f["label"]) for f in paper.get("figures") or []}
+    label = paper_studio.slugify_figure_label(fname, existing_labels)
+    clean_title = title.strip() or Path(fname).stem.replace("_", " ").replace("-", " ").strip()
+    span = "double" if (layout_span == "double" or (meta["width_px"] >= 1600 and meta["height_px"] > 0 and meta["width_px"] / meta["height_px"] >= 1.7)) else "single"
+    width_spec = r"0.92\textwidth" if (paper.get("two_column") and span == "double") else r"0.96\linewidth"
+
+    fig = storage.create_paper_figure(
+        paper_id=paper_id,
+        label=label,
+        title=clean_title,
+        file_path=rel_path,
+        preview_path=meta["preview_path"],
+        file_kind=meta["file_kind"],
+        width_px=meta["width_px"],
+        height_px=meta["height_px"],
+        dpi=meta["dpi"],
+        layout_span=span,
+        width_spec=width_spec,
+        caption=caption.strip(),
+        key_findings=[],
+    )
+    updated_paper = storage.get_paper_project(paper_id)
+    assert updated_paper is not None
+    paper_studio.sync_paper_workspace_files(updated_paper)
+    enriched_fig = {**fig, "latex_snippet": paper_studio.build_figure_latex(fig, two_column=bool(updated_paper["two_column"]))}
+    return {"figure": enriched_fig, "paper": _enrich_paper(updated_paper)}
+
+
+@app.get("/api/papers/{paper_id}/figures/{figure_id}/asset")
+def api_paper_figure_asset(paper_id: str, figure_id: str, preview: bool = True) -> FileResponse:
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    fig = storage.get_paper_figure(figure_id)
+    if not fig or fig["paper_id"] != paper_id:
+        raise HTTPException(status_code=404, detail="找不到该图件。")
+    rel = fig["preview_path"] if (preview and fig.get("preview_path")) else fig["file_path"]
+    target = resolve_safe_path(paper["cwd"], rel)
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="图件文件不存在。")
+    return FileResponse(str(target))
+
+
+@app.patch("/api/papers/{paper_id}/figures/{figure_id}")
+def api_update_paper_figure(paper_id: str, figure_id: str, req: UpdateFigureReq) -> dict[str, Any]:
+    fig = storage.get_paper_figure(figure_id)
+    if not fig or fig["paper_id"] != paper_id:
+        raise HTTPException(status_code=404, detail="找不到该图件。")
+    payload = {k: v for k, v in req.model_dump().items() if v is not None}
+    if "label" in payload:
+        raw_lbl = str(payload["label"]).strip()
+        if raw_lbl and not raw_lbl.startswith("fig:"):
+            raw_lbl = "fig:" + re.sub(r"[^a-zA-Z0-9_:\-]+", "_", raw_lbl)
+        payload["label"] = raw_lbl
+    updated_fig = storage.update_paper_figure(figure_id, **payload)
+    paper = storage.get_paper_project(paper_id)
+    assert updated_fig is not None and paper is not None
+    paper_studio.sync_paper_workspace_files(paper)
+    return {
+        "figure": {**updated_fig, "latex_snippet": paper_studio.build_figure_latex(updated_fig, two_column=bool(paper["two_column"]))},
+        "paper": _enrich_paper(paper),
+    }
+
+
+@app.delete("/api/papers/{paper_id}/figures/{figure_id}")
+def api_delete_paper_figure(paper_id: str, figure_id: str) -> dict[str, Any]:
+    fig = storage.get_paper_figure(figure_id)
+    if not fig or fig["paper_id"] != paper_id:
+        raise HTTPException(status_code=404, detail="找不到该图件。")
+    ok = storage.delete_paper_figure(figure_id)
+    paper = storage.get_paper_project(paper_id)
+    if paper:
+        paper_studio.sync_paper_workspace_files(paper)
+    return {"deleted": ok, "paper": _enrich_paper(paper) if paper else None}
+
+
+@app.post("/api/papers/{paper_id}/figures/reorder")
+def api_reorder_paper_figures(paper_id: str, req: ReorderFiguresReq) -> dict[str, Any]:
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    storage.reorder_paper_figures(paper_id, req.ordered_ids)
+    updated = storage.get_paper_project(paper_id)
+    assert updated is not None
+    paper_studio.sync_paper_workspace_files(updated)
+    return {"paper": _enrich_paper(updated)}
+
+
+@app.post("/api/papers/{paper_id}/figures/{figure_id}/data")
+async def api_attach_figure_data(paper_id: str, figure_id: str, file: UploadFile = File(...)) -> dict[str, Any]:
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    fig = storage.get_paper_figure(figure_id)
+    if not fig or fig["paper_id"] != paper_id:
+        raise HTTPException(status_code=404, detail="找不到该图件。")
+    fname = Path(file.filename or "data.csv").name
+    ext = Path(fname).suffix.lower()
+    if ext not in paper_studio.ALLOWED_DATA_EXTS:
+        raise HTTPException(status_code=400, detail="请上传 CSV 或 TSV 原始实验数据表。")
+    cwd = Path(paper["cwd"])
+    data_dir = cwd / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    safe_stem = re.sub(r"[^A-Za-z0-9_\-.]+", "_", Path(fname).stem).strip("_") or "table"
+    target = data_dir / f"{safe_stem}{ext}"
+    idx = 2
+    while target.exists():
+        target = data_dir / f"{safe_stem}_{idx}{ext}"
+        idx += 1
+    target.write_bytes(await file.read())
+    summary = paper_studio.extract_csv_ground_truth(target)
+    rel_data = target.relative_to(cwd.resolve()).as_posix()
+    updated_fig = storage.update_paper_figure(
+        figure_id,
+        data_file_path=rel_data,
+        data_summary=summary,
+    )
+    updated_paper = storage.get_paper_project(paper_id)
+    assert updated_fig is not None and updated_paper is not None
+    paper_studio.sync_paper_workspace_files(updated_paper)
+    return {
+        "figure": {**updated_fig, "latex_snippet": paper_studio.build_figure_latex(updated_fig, two_column=bool(updated_paper["two_column"]))},
+        "paper": _enrich_paper(updated_paper),
+    }
+
+
+@app.post("/api/papers/{paper_id}/figures/{figure_id}/analyze")
+async def api_analyze_paper_figure(paper_id: str, figure_id: str, req: AnalyzeFigureReq) -> dict[str, Any]:
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    fig = storage.get_paper_figure(figure_id)
+    if not fig or fig["paper_id"] != paper_id:
+        raise HTTPException(status_code=404, detail="找不到该图件。")
+    try:
+        analysis = await paper_studio.analyze_figure_with_vision(
+            paper,
+            fig,
+            model_profile_id=req.model_profile_id,
+            custom_prompt=req.custom_prompt,
+        )
+    except privacy.PrivacyBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    updates: dict[str, Any] = {"vision_analysis": analysis}
+    if req.apply_suggestions:
+        if analysis.get("suggested_caption") and not (fig.get("caption") or "").strip():
+            updates["caption"] = analysis["suggested_caption"]
+        if analysis.get("panels") and not (fig.get("subfigures") or []):
+            updates["subfigures"] = analysis["panels"]
+        if analysis.get("quantitative_findings") and not (fig.get("key_findings") or []):
+            updates["key_findings"] = analysis["quantitative_findings"]
+    updated_fig = storage.update_paper_figure(figure_id, **updates)
+    updated_paper = storage.get_paper_project(paper_id)
+    assert updated_fig is not None and updated_paper is not None
+    paper_studio.sync_paper_workspace_files(updated_paper)
+    return {
+        "analysis": analysis,
+        "figure": {**updated_fig, "latex_snippet": paper_studio.build_figure_latex(updated_fig, two_column=bool(updated_paper["two_column"]))},
+        "paper": _enrich_paper(updated_paper),
+    }
+
+
+@app.post("/api/papers/{paper_id}/draft")
+async def api_draft_paper(paper_id: str, req: DraftPaperReq) -> dict[str, Any]:
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    venue = paper_studio.get_venue(paper.get("venue_id", ""))
+    try:
+        res = await paper_studio.draft_paper_section(
+            paper,
+            paper.get("figures") or [],
+            venue,
+            mode=req.mode,
+            instructions=req.instructions,
+            model_profile_id=req.model_profile_id,
+        )
+    except privacy.PrivacyBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    updated = storage.update_paper_project(paper_id, manuscript_tex=res["manuscript_tex"])
+    assert updated is not None
+    paper_studio.sync_paper_workspace_files(updated)
+    return {**res, "paper": _enrich_paper(updated)}
+
+
+@app.post("/api/papers/{paper_id}/review")
+async def api_review_paper(paper_id: str, req: ReviewPaperReq) -> dict[str, Any]:
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    venue = paper_studio.get_venue(paper.get("venue_id", ""))
+    try:
+        report = await paper_audit.run_independent_paper_review(
+            paper,
+            paper.get("figures") or [],
+            venue,
+            reviewer_model_id=req.reviewer_model_id,
+        )
+    except privacy.PrivacyBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    updated = storage.update_paper_project(paper_id, review_report=report)
+    assert updated is not None
+    return {"report": report, "paper": _enrich_paper(updated)}
+
+
+@app.post("/api/papers/{paper_id}/verify-bib")
+async def api_verify_paper_bib(paper_id: str, req: VerifyBibReq) -> dict[str, Any]:
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    bib_text = req.references_bib if req.references_bib is not None else str(paper.get("references_bib") or "")
+    report = await paper_audit.verify_bibtex_entries(bib_text, str(paper.get("manuscript_tex") or ""))
+    updates: dict[str, Any] = {"bib_report": report}
+    if req.references_bib is not None:
+        updates["references_bib"] = req.references_bib
+    updated = storage.update_paper_project(paper_id, **updates)
+    assert updated is not None
+    paper_studio.sync_paper_workspace_files(updated)
+    return {"report": report, "paper": _enrich_paper(updated)}
+
+
+@app.post("/api/papers/{paper_id}/bib/search")
+async def api_search_paper_bib(paper_id: str, req: SearchBibReq) -> dict[str, Any]:
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    q = req.query.strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="请输入文献检索关键词或 DOI。")
+    try:
+        data = await literature.search(q, sources=["OpenAlex", "Crossref", "arXiv"], limit=max(1, min(12, req.limit)))
+        items = []
+        for p in data.get("papers") or []:
+            first_last = re.sub(r"[^a-z0-9]", "", ((p.get("authors") or ["author"])[0].split()[-1]).lower()) or "ref"
+            yr = str(p.get("year") or "2025")
+            word = re.sub(r"[^a-z0-9]", "", ((p.get("title") or "study").split()[0]).lower()) or "work"
+            key = f"{first_last}{yr}{word}"
+            bib = paper_audit._format_fixed_bibtex(key, "article", p)
+            items.append({**p, "cite_key": key, "bibtex": bib})
+        return {"papers": items}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/papers/{paper_id}/compile")
+def api_compile_paper(paper_id: str) -> dict[str, Any]:
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    return paper_studio.compile_paper_latex(paper)
+
+
+@app.get("/api/papers/{paper_id}/export-zip")
+def api_export_paper_zip(paper_id: str) -> Response:
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    data = paper_studio.build_submission_zip(paper)
+    slug = re.sub(r"[^A-Za-z0-9_\-]+", "_", paper["title"])[:40].strip("_") or "probelab_manuscript"
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(slug + '_submission.zip')}"},
+    )
 
 
 # ---- Scientific Brainstorm Studio (TapNow x AI Co-Scientist) ----

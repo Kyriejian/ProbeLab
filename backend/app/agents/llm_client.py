@@ -474,7 +474,38 @@ async def _complete_anthropic(
                 )
             anthropic_msgs.append({"role": "assistant", "content": blocks})
         else:
-            anthropic_msgs.append({"role": role, "content": str(m.get("content") or "")})
+            raw_content = m.get("content")
+            if isinstance(raw_content, list):
+                converted_blocks: list[dict[str, Any]] = []
+                for blk in raw_content:
+                    if not isinstance(blk, dict):
+                        continue
+                    btype = blk.get("type")
+                    if btype == "text":
+                        converted_blocks.append({"type": "text", "text": str(blk.get("text") or "")})
+                    elif btype == "image_url":
+                        url_val = str((blk.get("image_url") or {}).get("url") or "")
+                        m_data = re.match(r"^data:([^;]+);base64,(.+)$", url_val, re.S)
+                        if m_data:
+                            converted_blocks.append(
+                                {
+                                    "type": "image",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": m_data.group(1),
+                                        "data": m_data.group(2),
+                                    },
+                                }
+                            )
+                        elif url_val:
+                            converted_blocks.append(
+                                {"type": "image", "source": {"type": "url", "url": url_val}}
+                            )
+                    elif btype == "image":
+                        converted_blocks.append(blk)
+                anthropic_msgs.append({"role": role, "content": converted_blocks or ""})
+            else:
+                anthropic_msgs.append({"role": role, "content": str(raw_content or "")})
 
     anthropic_tools = []
     for t in tools or []:

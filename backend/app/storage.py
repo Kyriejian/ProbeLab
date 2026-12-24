@@ -137,6 +137,53 @@ def init_db() -> None:
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS paper_projects (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL DEFAULT 'default',
+                title TEXT NOT NULL,
+                venue_id TEXT NOT NULL DEFAULT 'acl-2027-arr',
+                authors TEXT NOT NULL DEFAULT 'Anonymous Submission',
+                abstract_notes TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL DEFAULT 'draft',
+                two_column INTEGER NOT NULL DEFAULT 1,
+                manuscript_tex TEXT NOT NULL DEFAULT '',
+                references_bib TEXT NOT NULL DEFAULT '',
+                sections_json TEXT NOT NULL DEFAULT '{}',
+                review_report_json TEXT NOT NULL DEFAULT '{}',
+                bib_report_json TEXT NOT NULL DEFAULT '{}',
+                linked_conversation_id TEXT NOT NULL DEFAULT '',
+                cwd TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS paper_figures (
+                id TEXT PRIMARY KEY,
+                paper_id TEXT NOT NULL,
+                order_index INTEGER NOT NULL DEFAULT 1,
+                label TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                file_path TEXT NOT NULL,
+                preview_path TEXT NOT NULL DEFAULT '',
+                file_kind TEXT NOT NULL DEFAULT 'png',
+                width_px INTEGER NOT NULL DEFAULT 0,
+                height_px INTEGER NOT NULL DEFAULT 0,
+                dpi INTEGER NOT NULL DEFAULT 0,
+                layout_span TEXT NOT NULL DEFAULT 'single',
+                width_spec TEXT NOT NULL DEFAULT '0.96\\linewidth',
+                subfigures_json TEXT NOT NULL DEFAULT '[]',
+                caption TEXT NOT NULL DEFAULT '',
+                key_findings_json TEXT NOT NULL DEFAULT '[]',
+                data_file_path TEXT NOT NULL DEFAULT '',
+                data_summary_json TEXT NOT NULL DEFAULT '{}',
+                vision_analysis_json TEXT NOT NULL DEFAULT '{}',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                FOREIGN KEY (paper_id) REFERENCES paper_projects(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_paper_figures_paper ON paper_figures(paper_id, order_index);
             """
         )
         # Ensure default project exists
@@ -540,3 +587,317 @@ def add_custom_venue(
         )
         row = conn.execute("SELECT * FROM custom_venues WHERE id = ?", (vid,)).fetchone()
         return dict(row)
+
+
+# ---- Paper Studio 2.0 Projects & Figures ----
+
+def _paper_dict(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    d["two_column"] = bool(d.get("two_column"))
+    d["sections"] = json.loads(d.pop("sections_json", "{}") or "{}")
+    d["review_report"] = json.loads(d.pop("review_report_json", "{}") or "{}")
+    d["bib_report"] = json.loads(d.pop("bib_report_json", "{}") or "{}")
+    return d
+
+
+def _figure_dict(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    d["subfigures"] = json.loads(d.pop("subfigures_json", "[]") or "[]")
+    d["key_findings"] = json.loads(d.pop("key_findings_json", "[]") or "[]")
+    d["data_summary"] = json.loads(d.pop("data_summary_json", "{}") or "{}")
+    d["vision_analysis"] = json.loads(d.pop("vision_analysis_json", "{}") or "{}")
+    return d
+
+
+def create_paper_project(
+    *,
+    title: str,
+    project_id: str = "default",
+    venue_id: str = "acl-2027-arr",
+    authors: str = "Anonymous Submission",
+    abstract_notes: str = "",
+    action: str = "draft",
+    two_column: bool = True,
+    manuscript_tex: str = "",
+    references_bib: str = "",
+    sections: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    pid = "paper_" + uuid.uuid4().hex[:10]
+    now = _now()
+    proj = get_project(project_id)
+    base_dir = Path(proj["cwd"]) if proj else (WORKSPACES_DIR / "default")
+    cwd = (base_dir / "paper_studio" / pid).resolve()
+    (cwd / "figures").mkdir(parents=True, exist_ok=True)
+    (cwd / "data").mkdir(parents=True, exist_ok=True)
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO paper_projects
+            (id, project_id, title, venue_id, authors, abstract_notes, action, two_column,
+             manuscript_tex, references_bib, sections_json, review_report_json, bib_report_json,
+             linked_conversation_id, cwd, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', '{}', '', ?, ?, ?)
+            """,
+            (
+                pid,
+                project_id or "default",
+                title.strip() or "Untitled Manuscript",
+                venue_id,
+                authors or "Anonymous Submission",
+                abstract_notes or "",
+                action if action in {"draft", "adapt"} else "draft",
+                1 if two_column else 0,
+                manuscript_tex,
+                references_bib,
+                json.dumps(sections or {}, ensure_ascii=False),
+                str(cwd),
+                now,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM paper_projects WHERE id = ?", (pid,)).fetchone()
+        return _paper_dict(row)
+
+
+def list_paper_projects(project_id: str | None = None) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        if project_id and project_id != "all":
+            rows = conn.execute(
+                "SELECT * FROM paper_projects WHERE project_id = ? ORDER BY updated_at DESC",
+                (project_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM paper_projects ORDER BY updated_at DESC").fetchall()
+        out = []
+        for r in rows:
+            item = _paper_dict(r)
+            cnt = conn.execute("SELECT COUNT(*) FROM paper_figures WHERE paper_id = ?", (item["id"],)).fetchone()[0]
+            item["figure_count"] = int(cnt)
+            out.append(item)
+        return out
+
+
+def get_paper_project(paper_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM paper_projects WHERE id = ?", (paper_id,)).fetchone()
+        if not row:
+            return None
+        item = _paper_dict(row)
+        fig_rows = conn.execute(
+            "SELECT * FROM paper_figures WHERE paper_id = ? ORDER BY order_index ASC, created_at ASC",
+            (paper_id,),
+        ).fetchall()
+        item["figures"] = [_figure_dict(fr) for fr in fig_rows]
+        item["figure_count"] = len(item["figures"])
+        return item
+
+
+def update_paper_project(paper_id: str, **fields: Any) -> dict[str, Any] | None:
+    allowed = {
+        "title",
+        "venue_id",
+        "authors",
+        "abstract_notes",
+        "action",
+        "two_column",
+        "manuscript_tex",
+        "references_bib",
+        "sections",
+        "review_report",
+        "bib_report",
+        "linked_conversation_id",
+    }
+    updates: list[str] = []
+    params: list[Any] = []
+    for key, val in fields.items():
+        if key not in allowed:
+            continue
+        if key in {"sections", "review_report", "bib_report"}:
+            updates.append(f"{key}_json = ?")
+            params.append(json.dumps(val or {}, ensure_ascii=False))
+        elif key == "two_column":
+            updates.append("two_column = ?")
+            params.append(1 if val else 0)
+        else:
+            updates.append(f"{key} = ?")
+            params.append(val)
+    if not updates:
+        return get_paper_project(paper_id)
+    updates.append("updated_at = ?")
+    params.append(_now())
+    params.append(paper_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE paper_projects SET {', '.join(updates)} WHERE id = ?", params)
+    return get_paper_project(paper_id)
+
+
+def delete_paper_project(paper_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM paper_projects WHERE id = ?", (paper_id,))
+        return cur.rowcount > 0
+
+
+def list_paper_figures(paper_id: str) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM paper_figures WHERE paper_id = ? ORDER BY order_index ASC, created_at ASC",
+            (paper_id,),
+        ).fetchall()
+        return [_figure_dict(r) for r in rows]
+
+
+def get_paper_figure(figure_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM paper_figures WHERE id = ?", (figure_id,)).fetchone()
+        return _figure_dict(row) if row else None
+
+
+def create_paper_figure(
+    *,
+    paper_id: str,
+    label: str,
+    title: str,
+    file_path: str,
+    preview_path: str = "",
+    file_kind: str = "png",
+    width_px: int = 0,
+    height_px: int = 0,
+    dpi: int = 0,
+    layout_span: str = "single",
+    width_spec: str = r"0.96\linewidth",
+    subfigures: list[dict[str, Any]] | None = None,
+    caption: str = "",
+    key_findings: list[str] | None = None,
+    data_file_path: str = "",
+    data_summary: dict[str, Any] | None = None,
+    vision_analysis: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    fid = "fig_" + uuid.uuid4().hex[:10]
+    now = _now()
+    with get_conn() as conn:
+        max_ord = conn.execute(
+            "SELECT COALESCE(MAX(order_index), 0) FROM paper_figures WHERE paper_id = ?",
+            (paper_id,),
+        ).fetchone()[0]
+        order_index = int(max_ord) + 1
+        conn.execute(
+            """
+            INSERT INTO paper_figures
+            (id, paper_id, order_index, label, title, file_path, preview_path, file_kind,
+             width_px, height_px, dpi, layout_span, width_spec, subfigures_json, caption,
+             key_findings_json, data_file_path, data_summary_json, vision_analysis_json,
+             created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                fid,
+                paper_id,
+                order_index,
+                label,
+                title,
+                file_path,
+                preview_path,
+                file_kind,
+                int(width_px),
+                int(height_px),
+                int(dpi),
+                layout_span if layout_span in {"single", "double"} else "single",
+                width_spec or r"0.96\linewidth",
+                json.dumps(subfigures or [], ensure_ascii=False),
+                caption,
+                json.dumps(key_findings or [], ensure_ascii=False),
+                data_file_path,
+                json.dumps(data_summary or {}, ensure_ascii=False),
+                json.dumps(vision_analysis or {}, ensure_ascii=False),
+                now,
+                now,
+            ),
+        )
+        conn.execute("UPDATE paper_projects SET updated_at = ? WHERE id = ?", (now, paper_id))
+        row = conn.execute("SELECT * FROM paper_figures WHERE id = ?", (fid,)).fetchone()
+        return _figure_dict(row)
+
+
+def update_paper_figure(figure_id: str, **fields: Any) -> dict[str, Any] | None:
+    allowed = {
+        "order_index",
+        "label",
+        "title",
+        "layout_span",
+        "width_spec",
+        "subfigures",
+        "caption",
+        "key_findings",
+        "data_file_path",
+        "data_summary",
+        "vision_analysis",
+    }
+    updates: list[str] = []
+    params: list[Any] = []
+    for key, val in fields.items():
+        if key not in allowed:
+            continue
+        if key in {"subfigures", "key_findings", "data_summary", "vision_analysis"}:
+            updates.append(f"{key}_json = ?")
+            params.append(json.dumps(val if val is not None else ([] if key in {"subfigures", "key_findings"} else {}), ensure_ascii=False))
+        else:
+            updates.append(f"{key} = ?")
+            params.append(val)
+    if not updates:
+        return get_paper_figure(figure_id)
+    now = _now()
+    updates.append("updated_at = ?")
+    params.append(now)
+    params.append(figure_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE paper_figures SET {', '.join(updates)} WHERE id = ?", params)
+        row = conn.execute("SELECT * FROM paper_figures WHERE id = ?", (figure_id,)).fetchone()
+        if row:
+            conn.execute("UPDATE paper_projects SET updated_at = ? WHERE id = ?", (now, row["paper_id"]))
+            return _figure_dict(row)
+        return None
+
+
+def delete_paper_figure(figure_id: str) -> bool:
+    with get_conn() as conn:
+        row = conn.execute("SELECT paper_id FROM paper_figures WHERE id = ?", (figure_id,)).fetchone()
+        if not row:
+            return False
+        paper_id = row["paper_id"]
+        conn.execute("DELETE FROM paper_figures WHERE id = ?", (figure_id,))
+        remaining = conn.execute(
+            "SELECT id FROM paper_figures WHERE paper_id = ? ORDER BY order_index ASC, created_at ASC",
+            (paper_id,),
+        ).fetchall()
+        for idx, r in enumerate(remaining, 1):
+            conn.execute("UPDATE paper_figures SET order_index = ? WHERE id = ?", (idx, r["id"]))
+        conn.execute("UPDATE paper_projects SET updated_at = ? WHERE id = ?", (_now(), paper_id))
+        return True
+
+
+def reorder_paper_figures(paper_id: str, ordered_ids: list[str]) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        existing = [
+            r["id"]
+            for r in conn.execute(
+                "SELECT id FROM paper_figures WHERE paper_id = ? ORDER BY order_index ASC, created_at ASC",
+                (paper_id,),
+            ).fetchall()
+        ]
+        seen: set[str] = set()
+        final_order: list[str] = []
+        for fid in ordered_ids:
+            if fid in existing and fid not in seen:
+                final_order.append(fid)
+                seen.add(fid)
+        for fid in existing:
+            if fid not in seen:
+                final_order.append(fid)
+        now = _now()
+        for idx, fid in enumerate(final_order, 1):
+            conn.execute(
+                "UPDATE paper_figures SET order_index = ?, updated_at = ? WHERE id = ?",
+                (idx, now, fid),
+            )
+        conn.execute("UPDATE paper_projects SET updated_at = ? WHERE id = ?", (now, paper_id))
+    return list_paper_figures(paper_id)
