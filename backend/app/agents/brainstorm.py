@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from .. import storage
 from ..config import WORKSPACES_DIR, load_config
-from . import literature
+from . import council, literature
 from .llm_client import complete_chat
 from .tools import ToolExecutor
 
@@ -181,15 +181,15 @@ def render_brainstorm_document(sess: dict[str, Any]) -> str:
 
     lines.extend(["", "## 3. 候选科研方向对比"])
     if dirs:
-        lines.append("| 方向 | 新颖 | 可行 | 影响 | Elo |")
-        lines.append("| --- | :---: | :---: | :---: | :---: |")
+        lines.append("| 方向 | 新/可/影 | Elo |")
+        lines.append("| --- | :---: | :---: |")
         for d in dirs:
             mark = " ★" if d.get("id") == selected_id else ""
             raw_title = str(d.get("title") or "")
-            short_title = raw_title if len(raw_title) <= 13 else raw_title[:12].rstrip("：:，,、 ") + "…"
+            short_title = raw_title if len(raw_title) <= 11 else raw_title[:10].rstrip("：:，,、 ") + "…"
             lines.append(
                 f"| **{d.get('letter', '')}.{mark}** {short_title} | "
-                f"{d.get('novelty', 7)} | {d.get('feasibility', 7)} | {d.get('impact', 7)} | **{d.get('elo', 1200)}** |"
+                f"{d.get('novelty', 7)}/{d.get('feasibility', 7)}/{d.get('impact', 7)} | **{d.get('elo', 1200)}** |"
             )
         lines.append("")
         for d in dirs:
@@ -219,9 +219,9 @@ def render_brainstorm_document(sess: dict[str, Any]) -> str:
     user_notes = [m for m in msgs if m.get("role") == "assistant" and m.get("section")]
     if user_notes:
         lines.append("")
-        lines.append("### 分节讨论要点")
-        for note in user_notes[-5:]:
-            summary = " ".join(str(note.get("content") or "").split())[:220]
+        lines.append("### 分节讨论与多模型圆桌纪要")
+        for note in user_notes[-6:]:
+            summary = " ".join(str(note.get("content") or "").split())[:260]
             lines.append(f"- **{note['section']}**：{summary}")
 
     return "\n".join(lines).strip() + "\n"
@@ -817,3 +817,83 @@ def promote_to_exploration(session_id: str) -> dict[str, Any]:
             (project_id, rev, json.dumps(space, ensure_ascii=False)),
         )
     return {"project_id": project_id, "node": node, "revision": rev}
+
+
+async def roundtable_session(session_id: str, req: council.BrainstormRoundtableReq) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Run a multi-model roundtable discussion inside a Brainstorm session and sync into brainstorm.md."""
+    sess = get_session(session_id)
+    if not sess:
+        raise LookupError("找不到该头脑风暴会话。")
+
+    question = (req.question or "").strip() or f"请围绕「{sess['topic']}」对比现有候选方向，找出最具发表潜力的突破口并提出核心实验质疑。"
+    dir_brief = "\n".join(
+        f"- 方向 {d['letter']}（Elo {d.get('elo', 1200)}）：{d['title']} | 假说：{d['hypothesis'][:140]} | 审稿风险：{d.get('critique', '')[:100]}"
+        for d in sess["directions"][:6]
+    )
+    lit_brief = "\n".join(
+        f"- [{p['number']}] {p['title']} ({p.get('year') or ''})"
+        for p in sess["literature"][:5]
+    )
+    context = (
+        f"原始科研议题：{sess['topic']}\n"
+        f"所属学科：{sess['discipline']}\n"
+        + (f"讨论聚焦章节：{req.section}\n" if req.section else "")
+        + f"\n当前候选方向：\n{dir_brief or '暂无'}\n"
+        + (f"\n已锚定文献：\n{lit_brief}" if lit_brief else "")
+    )
+
+    result = await council.run_roundtable(
+        topic=question,
+        context=context,
+        profile_ids=req.profile_ids,
+        enable_critique=req.enable_critique,
+        synthesizer_id=req.synthesizer_id,
+    )
+
+    label = f"多模型圆桌 · {req.section}" if req.section else "多模型圆桌"
+    now = _now()
+    sess["messages"].append(
+        {
+            "id": uuid.uuid4().hex[:8],
+            "role": "user",
+            "content": question,
+            "section": label,
+            "ts": now,
+        }
+    )
+    sess["messages"].append(
+        {
+            "id": uuid.uuid4().hex[:8],
+            "role": "assistant",
+            "content": result["synthesis"],
+            "section": label,
+            "roundtable": result,
+            "ts": _now(),
+        }
+    )
+
+    if req.promote_as_direction and result.get("synthesis") and any(e.get("status") == "done" for e in result.get("entries") or []):
+        next_letter = chr(ord("A") + min(25, len(sess["directions"])))
+        max_elo = max((d.get("elo", 1200) for d in sess["directions"]), default=1200)
+        models_label = "+".join(e["name"].split("·")[-1].strip()[:8] for e in result["entries"][:3])
+        synth_clean = re.sub(r"[#*_`>]+", "", " ".join(str(result["synthesis"]).split())).strip()
+        new_dir = {
+            "id": f"dir_{uuid.uuid4().hex[:8]}",
+            "letter": next_letter,
+            "title": f"圆桌共识（{models_label}）：{sess['title'][:14]}",
+            "angle": "多模型圆桌共识",
+            "hypothesis": synth_clean[:220],
+            "method": "按照多模型圆桌综合裁决中的分步对照与消融验证清单落地，优先完成最小可复现基线。",
+            "literature_gap": "整合多模型交叉质询后的共识盲区与方法差异点。",
+            "critique": "需逐条回应圆桌交叉质询阶段提出的统计显著性与边界失效风险。",
+            "next_step": "按圆桌行动清单执行第一阶段基线与关键模块验证。",
+            "novelty": 9,
+            "feasibility": 8,
+            "impact": 9,
+            "elo": min(1460, max_elo + 30),
+            "evolved_from": [e["profile_id"] for e in result["entries"]],
+        }
+        sess["directions"].insert(0, new_dir)
+
+    sess["document_md"] = render_brainstorm_document(sess)
+    return _save_session(sess), result

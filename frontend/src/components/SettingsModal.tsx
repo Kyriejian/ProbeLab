@@ -3,19 +3,26 @@ import {
   Check,
   CheckCircle2,
   Cpu,
+  Eye,
   FolderOpen,
   Image as ImageIcon,
   Loader2,
+  Lock,
   Monitor,
   Moon,
   Palette,
   Play,
   Plug,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
+  Shield,
+  ShieldCheck,
   Sparkles,
   Sun,
+  Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import { api } from '../api';
@@ -25,7 +32,18 @@ import {
   THEME_PRESETS,
   type ThemeMode,
 } from '../theme';
-import type { AppearanceSettings, HardwareInfo, PublicConfig } from '../types';
+import type {
+  AppearanceSettings,
+  HardwareInfo,
+  ModelProfileInput,
+  PrivacyAuditEntry,
+  PrivacyMode,
+  PrivacyPreviewResult,
+  PrivacySettings,
+  PrivacyTermRule,
+  PublicConfig,
+  VendorPreset,
+} from '../types';
 
 declare global {
   interface Window {
@@ -36,7 +54,25 @@ declare global {
   }
 }
 
-type SettingsTab = 'appearance' | 'chat' | 'image' | 'workspace';
+export type SettingsTab = 'appearance' | 'chat' | 'pool' | 'privacy' | 'image' | 'workspace';
+
+const DEFAULT_PRIVACY: PrivacySettings = {
+  mode: 'shield',
+  send_no_train_headers: true,
+  mask_file_paths: true,
+  mask_pii: true,
+  mask_bio_sequences: true,
+  mask_smiles: false,
+  mask_custom_terms: true,
+  obfuscate_numbers: false,
+  restore_in_response: true,
+  custom_terms: [],
+};
+
+interface EditableModelProfile extends ModelProfileInput {
+  has_api_key?: boolean;
+  api_key_preview?: string;
+}
 
 interface Props {
   open: boolean;
@@ -81,6 +117,22 @@ export const SettingsModal: React.FC<Props> = ({
   const [imgSize, setImgSize] = useState('1024x1024');
   const [workspaceDir, setWorkspaceDir] = useState('');
 
+  // Multi-Model Pool state
+  const [modelPool, setModelPool] = useState<EditableModelProfile[]>([]);
+  const [testingPoolId, setTestingPoolId] = useState<string | null>(null);
+
+  // Research Privacy Shield state
+  const [privacy, setPrivacy] = useState<PrivacySettings>(DEFAULT_PRIVACY);
+  const [newTermText, setNewTermText] = useState('');
+  const [newTermCategory, setNewTermCategory] = useState<PrivacyTermRule['category']>('compound');
+  const [newTermAlias, setNewTermAlias] = useState('');
+  const [simText, setSimText] = useState(
+    '分析本机数据 C:\\Users\\Lab\\ProjectAlpha\\assay.csv：候选分子 Comp-X99 针对蛋白序列 MKWVTFISLLFLFSSAYSRGVFRR 的实测 IC50 = 0.0428 nM，联系人 lead@lab-institute.edu。',
+  );
+  const [simResult, setSimResult] = useState<PrivacyPreviewResult | null>(null);
+  const [runningSim, setRunningSim] = useState(false);
+  const [audits, setAudits] = useState<PrivacyAuditEntry[]>([]);
+
   const [models, setModels] = useState<{ id: string; is_image_candidate: boolean }[]>([]);
   const [imageModels, setImageModels] = useState<{ id: string; is_image_candidate: boolean }[]>([]);
   const [modelSearch, setModelSearch] = useState('');
@@ -94,6 +146,10 @@ export const SettingsModal: React.FC<Props> = ({
     if (open) {
       setTab(initialTab);
       setFeedback(null);
+      api
+        .listPrivacyAudits(15)
+        .then((res) => setAudits(res.audits))
+        .catch(() => {});
     }
   }, [open, initialTab]);
 
@@ -111,6 +167,25 @@ export const SettingsModal: React.FC<Props> = ({
     setImgModel(config.image.model);
     setImgSize(config.image.default_size);
     setWorkspaceDir(config.default_workspace);
+    setModelPool(
+      (config.model_pool || []).map((m) => ({
+        id: m.id,
+        name: m.name,
+        vendor: m.vendor,
+        provider_type: m.provider_type,
+        base_url: m.base_url,
+        api_key: '',
+        model: m.model,
+        role_hint: m.role_hint,
+        temperature: m.temperature,
+        context_window: m.context_window,
+        enabled: m.enabled,
+        is_local: m.is_local,
+        has_api_key: m.has_api_key,
+        api_key_preview: m.api_key_preview,
+      })),
+    );
+    setPrivacy({ ...DEFAULT_PRIVACY, ...(config.privacy || {}) });
   }, [config, open]);
 
   useEffect(() => {
@@ -178,6 +253,82 @@ export const SettingsModal: React.FC<Props> = ({
     }
   };
 
+  const addPresetModel = (preset: VendorPreset) => {
+    const suffix = Math.random().toString(36).slice(2, 6);
+    setModelPool((prev) => [
+      ...prev,
+      {
+        id: `${preset.vendor}_${suffix}`,
+        name: `${preset.label} · ${preset.default_model}`,
+        vendor: preset.vendor,
+        provider_type: preset.provider_type,
+        base_url: preset.base_url,
+        api_key: '',
+        model: preset.default_model,
+        role_hint: preset.role_hint,
+        temperature: 0.35,
+        context_window: 128000,
+        enabled: true,
+        is_local: preset.is_local,
+        has_api_key: preset.is_local,
+      },
+    ]);
+  };
+
+  const updatePoolItem = (id: string, patch: Partial<EditableModelProfile>) => {
+    setModelPool((prev) => prev.map((m) => (m.id === id ? { ...m, ...patch } : m)));
+  };
+
+  const handleTestPoolItem = async (item: EditableModelProfile) => {
+    setTestingPoolId(item.id);
+    setFeedback(null);
+    try {
+      const res = await api.testPoolModel({
+        profile_id: config?.model_pool?.some((m) => m.id === item.id) ? item.id : undefined,
+        provider_type: item.provider_type,
+        base_url: item.base_url,
+        api_key: item.api_key?.trim() || undefined,
+        model: item.model,
+      });
+      setFeedback({ ok: true, text: `模型「${item.name}」连接成功 (${res.model})：${res.reply}` });
+    } catch (e: any) {
+      setFeedback({ ok: false, text: `模型「${item.name}」测试失败：${e.message}` });
+    } finally {
+      setTestingPoolId(null);
+    }
+  };
+
+  const handleRunPrivacyPreview = async () => {
+    if (!simText.trim()) return;
+    setRunningSim(true);
+    try {
+      const res = await api.previewPrivacy({
+        text: simText,
+        target_url: 'https://api.deepseek.com/v1',
+        privacy,
+      });
+      setSimResult(res);
+    } catch (e: any) {
+      setFeedback({ ok: false, text: e.message || '脱敏演练失败' });
+    } finally {
+      setRunningSim(false);
+    }
+  };
+
+  const handleAddPrivacyTerm = () => {
+    const cleaned = newTermText.trim();
+    if (!cleaned) return;
+    setPrivacy((prev) => ({
+      ...prev,
+      custom_terms: [
+        ...prev.custom_terms.filter((t) => t.term.toLowerCase() !== cleaned.toLowerCase()),
+        { term: cleaned, category: newTermCategory, alias: newTermAlias.trim() },
+      ],
+    }));
+    setNewTermText('');
+    setNewTermAlias('');
+  };
+
   const handleSave = async () => {
     setSaving(true);
     setFeedback(null);
@@ -198,6 +349,21 @@ export const SettingsModal: React.FC<Props> = ({
           model: imgModel.trim(),
           default_size: imgSize,
         },
+        model_pool: modelPool.map((m) => ({
+          id: m.id,
+          name: m.name.trim() || m.model,
+          vendor: m.vendor,
+          provider_type: m.provider_type,
+          base_url: m.base_url.trim(),
+          ...(m.api_key?.trim() ? { api_key: m.api_key.trim() } : {}),
+          model: m.model.trim(),
+          role_hint: m.role_hint.trim(),
+          temperature: m.temperature,
+          context_window: m.context_window,
+          enabled: m.enabled,
+          is_local: m.is_local,
+        })),
+        privacy,
         default_workspace: workspaceDir,
         theme: themeMode,
         appearance,
@@ -205,7 +371,7 @@ export const SettingsModal: React.FC<Props> = ({
       onSaved(res.config);
       setApiKey('');
       setImgApiKey('');
-      setFeedback({ ok: true, text: '外观主题与双轨模型配置均已保存生效。' });
+      setFeedback({ ok: true, text: '外观、多模型池与科研隐私护盾设置均已保存生效。' });
     } catch (e: any) {
       setFeedback({ ok: false, text: e.message || '保存失败' });
     } finally {
@@ -233,7 +399,9 @@ export const SettingsModal: React.FC<Props> = ({
 
   const navItems: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
     { id: 'appearance', label: '外观与配色', icon: <Palette className="h-4 w-4" /> },
-    { id: 'chat', label: '对话大模型', icon: <Plug className="h-4 w-4" /> },
+    { id: 'chat', label: '主对话模型', icon: <Plug className="h-4 w-4" /> },
+    { id: 'pool', label: '多模型池', icon: <Users className="h-4 w-4" /> },
+    { id: 'privacy', label: '数据隐私护盾', icon: <ShieldCheck className="h-4 w-4" /> },
     { id: 'image', label: '科研生图模型', icon: <ImageIcon className="h-4 w-4" /> },
     { id: 'workspace', label: '工作区与环境', icon: <Cpu className="h-4 w-4" /> },
   ];
@@ -849,6 +1017,442 @@ export const SettingsModal: React.FC<Props> = ({
                         {m.id}
                       </button>
                     ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {tab === 'pool' && (
+              <div className="space-y-5">
+                <div className="space-y-1.5">
+                  <h3 className="text-[15.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                    多模型讨论池（用于头脑风暴与对话圆桌）
+                  </h3>
+                  <p className="text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                    可同时配置 DeepSeek、GPT、Claude、Gemini、通义千问及本机 Ollama 模型，并分配专属科研研讨角色。
+                  </p>
+                </div>
+
+                {/* One-click Vendor Presets */}
+                <div className="space-y-2">
+                  <div className="text-[13px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                    快速添加主流模型预设
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {(config?.vendor_presets || []).map((preset) => (
+                      <button
+                        key={preset.vendor}
+                        type="button"
+                        onClick={() => addPresetModel(preset)}
+                        className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] transition hover:bg-[var(--dl-hover)]"
+                        style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+                      >
+                        <Plus className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
+                        <span>{preset.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Pool Cards */}
+                {modelPool.length === 0 ? (
+                  <div
+                    className="rounded-2xl border border-dashed p-6 text-center space-y-1.5"
+                    style={{ borderColor: 'var(--dl-border-strong)' }}
+                  >
+                    <div className="text-[14px] font-medium" style={{ color: 'var(--dl-text)' }}>
+                      尚未添加扩展模型
+                    </div>
+                    <p className="text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
+                      点击上方按钮即可快速添加 DeepSeek、GPT、Claude 或本机 Ollama，保存后即可在头脑风暴与平时对话中勾选并发讨论。
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {modelPool.map((item) => (
+                      <div
+                        key={item.id}
+                        className="rounded-2xl border p-4 space-y-3"
+                        style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)' }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <input
+                              type="checkbox"
+                              checked={item.enabled}
+                              onChange={(e) => updatePoolItem(item.id, { enabled: e.target.checked })}
+                              style={{ accentColor: 'var(--dl-accent)' }}
+                              title="启用参与圆桌讨论"
+                            />
+                            <input
+                              value={item.name}
+                              onChange={(e) => updatePoolItem(item.id, { name: e.target.value })}
+                              placeholder="模型显示名称"
+                              className="bg-transparent text-[14.5px] font-semibold outline-none flex-1 min-w-[140px]"
+                              style={{ color: 'var(--dl-text)' }}
+                            />
+                            {item.is_local && (
+                              <span className="text-[11.5px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                                本机零外发
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={testingPoolId === item.id}
+                              onClick={() => void handleTestPoolItem(item)}
+                              className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12.5px] transition hover:bg-[var(--dl-hover)]"
+                              style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                            >
+                              {testingPoolId === item.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Play className="h-3 w-3" />
+                              )}
+                              测试
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setModelPool((prev) => prev.filter((m) => m.id !== item.id))}
+                              className="p-1.5 rounded-lg hover:text-rose-500 transition"
+                              style={{ color: 'var(--dl-text-muted)' }}
+                              title="移除该模型"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <label className="block space-y-1">
+                            <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                              模型 ID
+                            </span>
+                            <input
+                              value={item.model}
+                              onChange={(e) => updatePoolItem(item.id, { model: e.target.value })}
+                              placeholder="deepseek-reasoner / gpt-4o / claude-3-7-sonnet..."
+                              className={`${inputCls} font-mono !py-2 !text-[13px]`}
+                            />
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                              接口协议
+                            </span>
+                            <select
+                              value={item.provider_type}
+                              onChange={(e) =>
+                                updatePoolItem(item.id, {
+                                  provider_type: e.target.value as 'openai' | 'anthropic',
+                                })
+                              }
+                              className={`${inputCls} !py-2 !text-[13px]`}
+                            >
+                              <option value="openai">OpenAI 兼容 (DeepSeek/GPT/Gemini/Ollama)</option>
+                              <option value="anthropic">Anthropic (Claude)</option>
+                            </select>
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                              Base URL
+                            </span>
+                            <input
+                              value={item.base_url}
+                              onChange={(e) => updatePoolItem(item.id, { base_url: e.target.value })}
+                              className={`${inputCls} font-mono !py-2 !text-[13px]`}
+                            />
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                              API Key {item.has_api_key ? `(${item.api_key_preview || '已保存/本机免填'})` : ''}
+                            </span>
+                            <input
+                              type="password"
+                              value={item.api_key || ''}
+                              onChange={(e) => updatePoolItem(item.id, { api_key: e.target.value })}
+                              placeholder={item.is_local ? '本机模型无需密钥' : item.has_api_key ? '留空保持已保存密钥' : 'sk-...'}
+                              className={`${inputCls} font-mono !py-2 !text-[13px]`}
+                            />
+                          </label>
+                        </div>
+
+                        <label className="block space-y-1">
+                          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                            圆桌研讨角色设定
+                          </span>
+                          <input
+                            value={item.role_hint}
+                            onChange={(e) => updatePoolItem(item.id, { role_hint: e.target.value })}
+                            placeholder="如：深度数学推演 / 严苛同行评议 / 跨学科机理创新"
+                            className={`${inputCls} !py-2 !text-[13px]`}
+                          />
+                        </label>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {tab === 'privacy' && (
+              <div className="space-y-5">
+                <div className="space-y-1.5">
+                  <h3 className="text-[15.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                    科研数据隐私护盾（防外发泄漏与防训练保护）
+                  </h3>
+                  <p className="text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                    所有外发至外部云端大模型的提示词均会在本机完成可逆脱敏伪装，模型回复后再自动本地还原，未发表科研实体与本机路径绝不暴露。
+                  </p>
+                </div>
+
+                {/* 3 Privacy Modes */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      {
+                        id: 'shield',
+                        title: '双向可逆脱敏伪装',
+                        desc: '推荐：自动将保密词、路径、序列替换为中性占位符，返回后本地还原',
+                        icon: <ShieldCheck className="h-4 w-4 text-emerald-500" />,
+                      },
+                      {
+                        id: 'local_only',
+                        title: '纯本地硬隔离',
+                        desc: '最高密级：硬拦截一切外部云端模型请求，仅允许本机 Ollama/vLLM',
+                        icon: <Lock className="h-4 w-4 text-amber-500" />,
+                      },
+                      {
+                        id: 'off',
+                        title: '标准直连',
+                        desc: '关闭脱敏改写，适合完全公开的文献检索与通用代码任务',
+                        icon: <Shield className="h-4 w-4 opacity-60" />,
+                      },
+                    ] as { id: PrivacyMode; title: string; desc: string; icon: React.ReactNode }[]
+                  ).map((m) => {
+                    const active = privacy.mode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setPrivacy((p) => ({ ...p, mode: m.id }))}
+                        className="rounded-2xl border p-3.5 text-left space-y-1.5 transition"
+                        style={{
+                          borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
+                          backgroundColor: active ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                            {m.icon}
+                            {m.title}
+                          </span>
+                          {active && <Check className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />}
+                        </div>
+                        <p className="text-[12px] leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
+                          {m.desc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Granular Protection Switches */}
+                <div
+                  className="rounded-2xl border p-4 space-y-2.5"
+                  style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                >
+                  <div className="text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                    脱敏与防训练规则
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {(
+                      [
+                        ['send_no_train_headers', '附加零存储 / 拒绝训练请求头 (store=false / X-No-Train)'],
+                        ['mask_custom_terms', '伪装自定义保密词库（化合物/课题代号/未公开方法）'],
+                        ['mask_file_paths', '脱敏本机绝对文件路径 (C:\\Users\\... / /home/...)'],
+                        ['mask_pii', '脱敏个人与机构信息（邮箱、手机号、非本机 IP）'],
+                        ['mask_bio_sequences', '脱敏长生物序列（≥24 位 DNA / 蛋白氨基酸序列）'],
+                        ['mask_smiles', '脱敏 SMILES 化学分子结构式'],
+                        ['obfuscate_numbers', '脱敏高精度未发表实验数值（≥3 位小数）'],
+                        ['restore_in_response', '云端返回后自动在本机无损还原占位符'],
+                      ] as [keyof PrivacySettings, string][]
+                    ).map(([key, label]) => (
+                      <label
+                        key={key}
+                        className="flex items-start gap-2 text-[13px] cursor-pointer py-1"
+                        style={{ color: 'var(--dl-text-secondary)' }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(privacy[key])}
+                          onChange={(e) => setPrivacy((p) => ({ ...p, [key]: e.target.checked }))}
+                          className="mt-0.5"
+                          style={{ accentColor: 'var(--dl-accent)' }}
+                        />
+                        <span>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Custom Confidential Term Vault */}
+                <div className="space-y-2.5">
+                  <div className="text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                    自定义保密词库（未发表化合物、样本代号、实验室名）
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <input
+                      value={newTermText}
+                      onChange={(e) => setNewTermText(e.target.value)}
+                      placeholder="原始敏感词（如 Comp-X99）"
+                      className={`${inputCls} sm:col-span-4 !py-2 !text-[13px]`}
+                    />
+                    <select
+                      value={newTermCategory}
+                      onChange={(e) => setNewTermCategory(e.target.value as PrivacyTermRule['category'])}
+                      className={`${inputCls} sm:col-span-3 !py-2 !text-[13px]`}
+                    >
+                      <option value="compound">化合物/材料</option>
+                      <option value="project">课题代号</option>
+                      <option value="method">未公开方法</option>
+                      <option value="entity">机构/样本</option>
+                      <option value="custom">自定义</option>
+                    </select>
+                    <input
+                      value={newTermAlias}
+                      onChange={(e) => setNewTermAlias(e.target.value)}
+                      placeholder="可选伪装别名（留空自动编号）"
+                      className={`${inputCls} sm:col-span-3 !py-2 !text-[13px]`}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddPrivacyTerm}
+                      className="sm:col-span-2 rounded-xl text-[13px] font-medium px-3 py-2"
+                      style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                    >
+                      添加
+                    </button>
+                  </div>
+
+                  {privacy.custom_terms.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {privacy.custom_terms.map((rule) => (
+                        <span
+                          key={rule.term}
+                          className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px]"
+                          style={{
+                            borderColor: 'var(--dl-border-strong)',
+                            backgroundColor: 'var(--dl-card)',
+                            color: 'var(--dl-text)',
+                          }}
+                        >
+                          <span className="font-medium">{rule.term}</span>
+                          <span style={{ color: 'var(--dl-text-muted)' }}>→</span>
+                          <span className="font-mono text-[12px]" style={{ color: 'var(--dl-accent)' }}>
+                            {rule.alias || `[${rule.category.toUpperCase()}]`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPrivacy((p) => ({
+                                ...p,
+                                custom_terms: p.custom_terms.filter((t) => t.term !== rule.term),
+                              }))
+                            }
+                            className="opacity-60 hover:opacity-100"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Privacy Shield Simulator */}
+                <div
+                  className="rounded-2xl border p-4 space-y-3"
+                  style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13.5px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
+                      <Eye className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+                      实时脱敏演练箱（本地模拟，不产生任何外发请求）
+                    </span>
+                    <button
+                      type="button"
+                      disabled={runningSim}
+                      onClick={() => void handleRunPrivacyPreview()}
+                      className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[13px] font-medium"
+                      style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                    >
+                      {runningSim ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                      模拟脱敏预览
+                    </button>
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={simText}
+                    onChange={(e) => setSimText(e.target.value)}
+                    className={`${inputCls} !text-[13px]`}
+                  />
+                  {simResult && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[12.5px]">
+                      <div
+                        className="rounded-xl p-3 border space-y-1"
+                        style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
+                      >
+                        <div className="font-semibold" style={{ color: 'var(--dl-text)' }}>
+                          {simResult.blocked
+                            ? '已触发纯本地硬隔离拦截（0 字节外发）'
+                            : `发往云端模型的伪装文本（隐藏 ${simResult.total_masked} 处）`}
+                        </div>
+                        <div className="font-mono whitespace-pre-wrap break-words" style={{ color: 'var(--dl-text-secondary)' }}>
+                          {simResult.blocked ? 'BLOCKED BY LOCAL-ONLY FIREWALL' : simResult.sanitized_text}
+                        </div>
+                      </div>
+                      <div
+                        className="rounded-xl p-3 border space-y-1"
+                        style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
+                      >
+                        <div className="font-semibold text-emerald-700 dark:text-emerald-300">
+                          模型返回后的本地无损还原效果
+                        </div>
+                        <div className="whitespace-pre-wrap break-words" style={{ color: 'var(--dl-text-secondary)' }}>
+                          {simResult.blocked ? '请切换本地 Ollama/vLLM 模型执行。' : simResult.restored_text}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Recent Outbound Audit Log */}
+                {audits.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[13px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                      最近本地外发脱敏审计（仅存内存，不上传）
+                    </div>
+                    <div className="max-h-32 overflow-y-auto space-y-1">
+                      {audits.slice(0, 8).map((a, idx) => (
+                        <div
+                          key={`${a.ts}-${idx}`}
+                          className="flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-[12px] border"
+                          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                        >
+                          <span className="font-mono truncate" style={{ color: 'var(--dl-text)' }}>
+                            {a.model || a.target_host} ({a.target_host})
+                          </span>
+                          <span style={{ color: a.blocked ? '#e11d48' : 'var(--dl-text-secondary)' }}>
+                            {a.blocked
+                              ? '已拦截'
+                              : a.is_local
+                                ? '本机直连'
+                                : `已脱敏 ${a.total_masked} 处`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

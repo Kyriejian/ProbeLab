@@ -46,6 +46,10 @@ export interface HealthResponse {
   scheduling?: boolean;
   replication?: boolean;
   brainstorm?: boolean;
+  multi_model_council?: boolean;
+  privacy_shield?: boolean;
+  privacy_mode?: PrivacyMode;
+  model_pool_count?: number;
   research_tree?: boolean;
   research_loop?: boolean;
   lab_v2?: boolean;
@@ -76,6 +80,131 @@ export interface AppearanceSettings {
   hero_slogan: string;
 }
 
+export type PrivacyMode = 'off' | 'shield' | 'local_only';
+
+export interface ModelProfilePublic {
+  id: string;
+  name: string;
+  vendor: string;
+  provider_type: 'openai' | 'anthropic';
+  base_url: string;
+  has_api_key: boolean;
+  api_key_preview: string;
+  model: string;
+  role_hint: string;
+  temperature: number;
+  context_window: number;
+  enabled: boolean;
+  is_local: boolean;
+}
+
+export interface ModelProfileInput {
+  id: string;
+  name: string;
+  vendor: string;
+  provider_type: 'openai' | 'anthropic';
+  base_url: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  model: string;
+  role_hint: string;
+  temperature: number;
+  context_window: number;
+  enabled: boolean;
+  is_local: boolean;
+}
+
+export interface VendorPreset {
+  vendor: string;
+  label: string;
+  provider_type: 'openai' | 'anthropic';
+  base_url: string;
+  default_model: string;
+  suggested_models: string[];
+  role_hint: string;
+  is_local: boolean;
+}
+
+export interface PrivacyTermRule {
+  term: string;
+  category: 'compound' | 'project' | 'method' | 'entity' | 'custom';
+  alias: string;
+}
+
+export interface PrivacySettings {
+  mode: PrivacyMode;
+  send_no_train_headers: boolean;
+  mask_file_paths: boolean;
+  mask_pii: boolean;
+  mask_bio_sequences: boolean;
+  mask_smiles: boolean;
+  mask_custom_terms: boolean;
+  obfuscate_numbers: boolean;
+  restore_in_response: boolean;
+  custom_terms: PrivacyTermRule[];
+}
+
+export interface PrivacyPreviewResult {
+  mode: PrivacyMode;
+  blocked: boolean;
+  is_local: boolean;
+  sanitized_text: string;
+  restored_text: string;
+  total_masked: number;
+  counts: Record<string, number>;
+  mappings: { placeholder: string; category: string; length: number }[];
+}
+
+export interface PrivacyAuditEntry {
+  ts: number;
+  target_host: string;
+  model: string;
+  mode: PrivacyMode;
+  is_local: boolean;
+  total_masked: number;
+  counts: Record<string, number>;
+  blocked: boolean;
+}
+
+export interface CouncilEntry {
+  profile_id: string;
+  name: string;
+  vendor: string;
+  model: string;
+  role: string;
+  is_local: boolean;
+  status: 'thinking' | 'done' | 'error' | 'blocked';
+  source: 'live_model' | 'offline_role';
+  statement: string;
+  critique: string;
+  reasoning: string;
+  error: string;
+  elapsed_ms: number;
+  privacy?: {
+    mode?: string;
+    total_masked?: number;
+    is_local?: boolean;
+    restored?: boolean;
+  };
+}
+
+export interface CouncilState {
+  id: string;
+  topic: string;
+  phase: 'propose' | 'critique' | 'synthesize' | 'done';
+  enable_critique: boolean;
+  entries: CouncilEntry[];
+  synthesis: string;
+  synthesizer_name: string;
+  live_count: number;
+  privacy_summary: {
+    mode: PrivacyMode;
+    total_masked: number;
+    blocked: number;
+  };
+  ts: number;
+}
+
 export interface PublicConfig {
   chat: {
     provider_type: 'openai' | 'anthropic';
@@ -96,6 +225,9 @@ export interface PublicConfig {
     default_size: string;
     default_count: number;
   };
+  model_pool?: ModelProfilePublic[];
+  vendor_presets?: VendorPreset[];
+  privacy?: PrivacySettings;
   default_workspace: string;
   extra_skill_dirs: string[];
   disabled_skills: string[];
@@ -123,6 +255,8 @@ export interface ConfigPatchPayload {
     default_count: number;
   }>;
   appearance?: Partial<AppearanceSettings>;
+  model_pool?: ModelProfileInput[];
+  privacy?: Partial<PrivacySettings>;
   default_workspace?: string;
   theme?: 'dark' | 'light' | 'system';
   locale?: 'zh-CN' | 'en-US';
@@ -181,7 +315,8 @@ export interface MessagePart {
   preview?: string;
   result?: LiteratureResult;
   id: string;
-  type: 'reasoning' | 'tool' | 'text' | 'agent_stage' | 'artifact' | 'sources' | 'research_progress' | 'parallel_task';
+  type: 'reasoning' | 'tool' | 'text' | 'agent_stage' | 'artifact' | 'sources' | 'research_progress' | 'parallel_task' | 'council';
+  council?: CouncilState;
   text?: string;
   stage?: string | null;
   name?: string;
@@ -534,6 +669,7 @@ export interface BrainstormMessage {
   role: 'user' | 'assistant';
   content: string;
   section?: string;
+  roundtable?: CouncilState;
   ts: number;
 }
 

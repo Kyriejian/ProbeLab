@@ -19,16 +19,20 @@ from .agents.llm_client import list_models, test_connection
 from .agents.paper_studio import DISCIPLINES, list_venues
 from .agents.pipelines import CASE_GALLERY, NOVIX_FIVE_AGENTS, WORKFLOW_MODES
 from .agents.runtime import execute_conversation_turn, resume_research
-from .agents import background, brainstorm, discovery, exploration
+from .agents import background, brainstorm, council, discovery, exploration, privacy
 from .config import (
     APP_ROOT,
     DATA_ROOT,
     IMAGE_HISTORY_DIR,
     AppConfig,
+    ChatModelConfig,
+    PrivacyConfig,
     detect_hardware,
     detect_suggested_skill_dirs,
     load_config,
+    normalize_base_url,
     public_config_dict,
+    resolve_model_profile,
     save_config,
 )
 from .files.volume_parser import inspect_numpy_array, parse_medical_volume, seed_scientific_samples
@@ -103,6 +107,10 @@ def api_health() -> dict[str, Any]:
         "scheduling": True,
         "replication": True,
         "brainstorm": True,
+        "multi_model_council": True,
+        "privacy_shield": True,
+        "privacy_mode": cfg.privacy.mode,
+        "model_pool_count": len(cfg.model_pool),
         "lab_v2": True,
         "instance": DATA_ROOT.name if DATA_ROOT in (APP_ROOT / "runtime" / "preview", APP_ROOT / "runtime" / "research") else "main",
         "hardware": detect_hardware(),
@@ -131,6 +139,8 @@ class ConfigPatch(BaseModel):
     chat: dict[str, Any] | None = None
     image: dict[str, Any] | None = None
     appearance: dict[str, Any] | None = None
+    model_pool: list[dict[str, Any]] | None = None
+    privacy: dict[str, Any] | None = None
     default_workspace: str | None = None
     theme: str | None = None
     locale: str | None = None
@@ -186,6 +196,50 @@ def api_update_config(patch: ConfigPatch) -> dict[str, Any]:
         ):
             if k in patch.appearance and patch.appearance[k] is not None:
                 merged["appearance"][k] = patch.appearance[k]
+    if patch.model_pool is not None:
+        existing_keys = {mp.id: mp.api_key for mp in cfg.model_pool}
+        next_pool: list[dict[str, Any]] = []
+        for item in patch.model_pool:
+            if not isinstance(item, dict):
+                continue
+            pid = str(item.get("id") or "").strip()
+            if not pid:
+                continue
+            entry = {
+                "id": pid,
+                "name": str(item.get("name") or pid).strip(),
+                "vendor": str(item.get("vendor") or "custom").strip(),
+                "provider_type": item.get("provider_type") or "openai",
+                "base_url": normalize_base_url(str(item.get("base_url") or "https://api.openai.com/v1")),
+                "api_key": (
+                    str(item["api_key"]).strip()
+                    if item.get("api_key") is not None and str(item.get("api_key")).strip()
+                    else ("" if item.get("clear_api_key") else existing_keys.get(pid, ""))
+                ),
+                "model": str(item.get("model") or "gpt-4o").strip(),
+                "role_hint": str(item.get("role_hint") or "综合科研推演与交叉核验").strip(),
+                "temperature": float(item.get("temperature", 0.35)),
+                "context_window": int(item.get("context_window", 128000)),
+                "enabled": bool(item.get("enabled", True)),
+                "is_local": bool(item.get("is_local", False)) or privacy.is_local_url(str(item.get("base_url") or "")),
+            }
+            next_pool.append(entry)
+        merged["model_pool"] = next_pool
+    if patch.privacy:
+        for k in (
+            "mode",
+            "send_no_train_headers",
+            "mask_file_paths",
+            "mask_pii",
+            "mask_bio_sequences",
+            "mask_smiles",
+            "mask_custom_terms",
+            "obfuscate_numbers",
+            "restore_in_response",
+            "custom_terms",
+        ):
+            if k in patch.privacy and patch.privacy[k] is not None:
+                merged["privacy"][k] = patch.privacy[k]
     try:
         validated = AppConfig.model_validate(merged)
     except ValidationError as exc:
@@ -234,6 +288,67 @@ async def api_test_model() -> dict[str, Any]:
         return await test_connection(load_config().chat)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class TestPoolModelReq(BaseModel):
+    profile_id: str | None = None
+    provider_type: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+    model: str | None = None
+
+
+@app.post("/api/models/pool/test")
+async def api_test_pool_model(req: TestPoolModelReq) -> dict[str, Any]:
+    cfg = load_config()
+    if req.profile_id:
+        resolved = resolve_model_profile(cfg, req.profile_id)
+        if not resolved:
+            raise HTTPException(status_code=404, detail="未在多模型池中找到该模型配置。")
+        chat_cfg, _ = resolved
+        if req.base_url:
+            chat_cfg.base_url = normalize_base_url(req.base_url)
+        if req.api_key and req.api_key.strip():
+            chat_cfg.api_key = req.api_key.strip()
+        if req.model:
+            chat_cfg.model = req.model.strip()
+    else:
+        chat_cfg = ChatModelConfig(
+            provider_type="anthropic" if req.provider_type == "anthropic" else "openai",
+            base_url=normalize_base_url(req.base_url or "https://api.openai.com/v1"),
+            api_key=(req.api_key or "").strip(),
+            model=(req.model or "gpt-4o").strip(),
+        )
+    try:
+        return await test_connection(chat_cfg)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class PrivacyPreviewReq(BaseModel):
+    text: str = Field(..., min_length=1, max_length=8000)
+    target_url: str = "https://api.openai.com/v1"
+    privacy: dict[str, Any] | None = None
+
+
+@app.post("/api/privacy/preview")
+def api_privacy_preview(req: PrivacyPreviewReq) -> dict[str, Any]:
+    cfg = load_config()
+    if req.privacy:
+        try:
+            merged = {**cfg.privacy.model_dump(), **req.privacy}
+            pcfg = PrivacyConfig.model_validate(merged)
+        except ValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        pcfg = cfg.privacy
+    return privacy.preview_sanitization(req.text, pcfg, req.target_url)
+
+
+@app.get("/api/privacy/audits")
+def api_privacy_audits(limit: int = Query(default=20, ge=1, le=40)) -> dict[str, Any]:
+    cfg = load_config()
+    return {"mode": cfg.privacy.mode, "audits": privacy.get_recent_audits(limit)}
 
 
 # ---- Projects ----
@@ -964,6 +1079,17 @@ def api_update_brainstorm_document(session_id: str, req: brainstorm.UpdateDocume
 def api_promote_brainstorm_exploration(session_id: str) -> dict[str, Any]:
     try:
         return brainstorm.promote_to_exploration(session_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/brainstorm/{session_id}/roundtable")
+async def api_brainstorm_roundtable(session_id: str, req: council.BrainstormRoundtableReq) -> dict[str, Any]:
+    try:
+        sess, result = await brainstorm.roundtable_session(session_id, req)
+        return {"session": sess, "roundtable": result}
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

@@ -35,6 +35,104 @@ class ChatModelConfig(BaseModel):
     max_turns: int = Field(default=40, ge=1, le=160)
 
 
+class ModelProfile(BaseModel):
+    id: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=80)
+    vendor: str = Field(default="custom", max_length=32)
+    provider_type: Literal["openai", "anthropic"] = "openai"
+    base_url: str = "https://api.openai.com/v1"
+    api_key: str = ""
+    model: str = "gpt-4o"
+    role_hint: str = Field(default="综合科研推演与交叉核验", max_length=140)
+    temperature: float = Field(default=0.35, ge=0.0, le=2.0)
+    context_window: int = Field(default=128000, ge=8192, le=2000000)
+    enabled: bool = True
+    is_local: bool = False
+
+
+class PrivacyTermRule(BaseModel):
+    term: str = Field(..., min_length=1, max_length=160)
+    category: Literal["compound", "project", "method", "entity", "custom"] = "custom"
+    alias: str = Field(default="", max_length=64)
+
+
+class PrivacyConfig(BaseModel):
+    mode: Literal["off", "shield", "local_only"] = "shield"
+    send_no_train_headers: bool = True
+    mask_file_paths: bool = True
+    mask_pii: bool = True
+    mask_bio_sequences: bool = True
+    mask_smiles: bool = False
+    mask_custom_terms: bool = True
+    obfuscate_numbers: bool = False
+    restore_in_response: bool = True
+    custom_terms: list[PrivacyTermRule] = Field(default_factory=list)
+
+
+VENDOR_PRESETS: list[dict[str, Any]] = [
+    {
+        "vendor": "deepseek",
+        "label": "DeepSeek",
+        "provider_type": "openai",
+        "base_url": "https://api.deepseek.com/v1",
+        "default_model": "deepseek-reasoner",
+        "suggested_models": ["deepseek-reasoner", "deepseek-chat"],
+        "role_hint": "深度数学/逻辑推演与反演推理",
+        "is_local": False,
+    },
+    {
+        "vendor": "openai",
+        "label": "OpenAI GPT",
+        "provider_type": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "default_model": "gpt-4o",
+        "suggested_models": ["gpt-4o", "o3-mini", "gpt-4.1"],
+        "role_hint": "跨学科方案综合与实验设计",
+        "is_local": False,
+    },
+    {
+        "vendor": "anthropic",
+        "label": "Anthropic Claude",
+        "provider_type": "anthropic",
+        "base_url": "https://api.anthropic.com",
+        "default_model": "claude-3-7-sonnet-20250219",
+        "suggested_models": ["claude-3-7-sonnet-20250219", "claude-sonnet-4-20250514"],
+        "role_hint": "严苛同行评议与论文逻辑批判",
+        "is_local": False,
+    },
+    {
+        "vendor": "gemini",
+        "label": "Google Gemini (OpenAI 兼容)",
+        "provider_type": "openai",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "default_model": "gemini-2.5-pro",
+        "suggested_models": ["gemini-2.5-pro", "gemini-2.5-flash"],
+        "role_hint": "超长文献综合与跨领域迁移灵感",
+        "is_local": False,
+    },
+    {
+        "vendor": "qwen",
+        "label": "通义千问 Qwen (DashScope)",
+        "provider_type": "openai",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "default_model": "qwen-max",
+        "suggested_models": ["qwen-max", "qwq-plus", "qwen-plus"],
+        "role_hint": "中文科研综述与工程落地评估",
+        "is_local": False,
+    },
+    {
+        "vendor": "ollama",
+        "label": "Ollama 本机私有模型 (零外发)",
+        "provider_type": "openai",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "default_model": "deepseek-r1:14b",
+        "suggested_models": ["deepseek-r1:14b", "qwen2.5:14b", "llama3.3:70b"],
+        "role_hint": "本机离线高密级数据推理与核验",
+        "is_local": True,
+    },
+]
+
+
 class ImageModelConfig(BaseModel):
     use_chat_credentials: bool = True
     base_url: str = "https://api.openai.com/v1"
@@ -75,6 +173,8 @@ class AppConfig(BaseModel):
     chat: ChatModelConfig = Field(default_factory=ChatModelConfig)
     image: ImageModelConfig = Field(default_factory=ImageModelConfig)
     appearance: AppearanceConfig = Field(default_factory=AppearanceConfig)
+    model_pool: list[ModelProfile] = Field(default_factory=list)
+    privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     default_workspace: str = str(WORKSPACES_DIR / "default")
     extra_skill_dirs: list[str] = Field(default_factory=list)
     disabled_skills: list[str] = Field(default_factory=list)
@@ -134,11 +234,64 @@ def save_config(cfg: AppConfig) -> AppConfig:
     ensure_directories()
     cfg.chat.base_url = normalize_base_url(cfg.chat.base_url)
     cfg.image.base_url = normalize_base_url(cfg.image.base_url)
+    for mp in cfg.model_pool:
+        mp.base_url = normalize_base_url(mp.base_url)
     with _LOCK:
         tmp = CONFIG_PATH.with_suffix(".tmp")
         tmp.write_text(cfg.model_dump_json(indent=2), encoding="utf-8")
         tmp.replace(CONFIG_PATH)
     return cfg
+
+
+def resolve_model_profile(cfg: AppConfig, profile_id: str) -> tuple[ChatModelConfig, ModelProfile] | None:
+    """Resolve either 'primary' (default chat config) or a named entry in model_pool."""
+    if profile_id == "primary":
+        primary_profile = ModelProfile(
+            id="primary",
+            name=f"主模型 · {cfg.chat.model}",
+            vendor="primary",
+            provider_type=cfg.chat.provider_type,
+            base_url=cfg.chat.base_url,
+            api_key=cfg.chat.api_key,
+            model=cfg.chat.model,
+            role_hint="主模型综合科研推演",
+            temperature=cfg.chat.temperature,
+            context_window=cfg.chat.context_window,
+            enabled=True,
+            is_local=cfg.chat.base_url.startswith(("http://127.0.0.1", "http://localhost")),
+        )
+        return cfg.chat.model_copy(), primary_profile
+    for mp in cfg.model_pool:
+        if mp.id == profile_id:
+            chat_cfg = ChatModelConfig(
+                provider_type=mp.provider_type,
+                base_url=mp.base_url,
+                api_key=mp.api_key,
+                model=mp.model,
+                context_window=mp.context_window,
+                temperature=mp.temperature,
+                max_turns=cfg.chat.max_turns,
+            )
+            return chat_cfg, mp
+    return None
+
+
+def public_model_profile(mp: ModelProfile) -> dict[str, Any]:
+    return {
+        "id": mp.id,
+        "name": mp.name,
+        "vendor": mp.vendor,
+        "provider_type": mp.provider_type,
+        "base_url": mp.base_url,
+        "has_api_key": bool(mp.api_key.strip()) or mp.is_local,
+        "api_key_preview": mask_secret(mp.api_key),
+        "model": mp.model,
+        "role_hint": mp.role_hint,
+        "temperature": mp.temperature,
+        "context_window": mp.context_window,
+        "enabled": mp.enabled,
+        "is_local": mp.is_local,
+    }
 
 
 def public_config_dict(cfg: AppConfig) -> dict[str, Any]:
@@ -167,6 +320,9 @@ def public_config_dict(cfg: AppConfig) -> dict[str, Any]:
             "default_size": cfg.image.default_size,
             "default_count": cfg.image.default_count,
         },
+        "model_pool": [public_model_profile(mp) for mp in cfg.model_pool],
+        "vendor_presets": VENDOR_PRESETS,
+        "privacy": cfg.privacy.model_dump(),
         "default_workspace": cfg.default_workspace,
         "extra_skill_dirs": cfg.extra_skill_dirs,
         "disabled_skills": cfg.disabled_skills,

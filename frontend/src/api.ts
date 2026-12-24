@@ -5,6 +5,7 @@ import type {
   BrainstormSession,
   ConfigPatchPayload,
   ConversationItem,
+  CouncilState,
   DayTestStatus,
   ExplorationBranch,
   ExplorationChangePayload,
@@ -15,6 +16,10 @@ import type {
   MessageItem,
   MetaResponse,
   PptxPreviewData,
+  PrivacyAuditEntry,
+  PrivacyMode,
+  PrivacyPreviewResult,
+  PrivacySettings,
   ProjectItem,
   PublicConfig,
   SeedSampleItem,
@@ -82,6 +87,29 @@ export const api = {
     }),
 
   testModel: () => req<{ ok: boolean; model: string; reply: string }>('/api/models/test', { method: 'POST' }),
+
+  testPoolModel: (payload: {
+    profile_id?: string;
+    provider_type?: 'openai' | 'anthropic';
+    base_url?: string;
+    api_key?: string;
+    model?: string;
+  }) =>
+    req<{ ok: boolean; model: string; reply: string }>('/api/models/pool/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  previewPrivacy: (payload: { text: string; target_url?: string; privacy?: Partial<PrivacySettings> }) =>
+    req<PrivacyPreviewResult>('/api/privacy/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  listPrivacyAudits: (limit = 20) =>
+    req<{ mode: PrivacyMode; audits: PrivacyAuditEntry[] }>(`/api/privacy/audits?limit=${limit}`),
 
   // ---- Projects, Exploration & Scheduled Watch ----
   listProjects: () => req<{ projects: ProjectItem[] }>('/api/projects'),
@@ -451,5 +479,25 @@ export const api = {
     req<{ project_id: string; node: ExplorationBranch; revision: number }>(
       `/api/brainstorm/${encodeURIComponent(sessionId)}/promote-exploration`,
       { method: 'POST' },
+    ),
+
+  roundtableBrainstorm: (
+    sessionId: string,
+    payload: {
+      profile_ids?: string[];
+      question?: string;
+      section?: string;
+      enable_critique?: boolean;
+      synthesizer_id?: string;
+      promote_as_direction?: boolean;
+    },
+  ) =>
+    req<{ session: BrainstormSession; roundtable: CouncilState }>(
+      `/api/brainstorm/${encodeURIComponent(sessionId)}/roundtable`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
     ),
 };

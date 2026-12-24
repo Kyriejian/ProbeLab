@@ -11,7 +11,16 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
-from ..config import ChatModelConfig, normalize_base_url
+from ..config import ChatModelConfig, PrivacyConfig, load_config, normalize_base_url
+from .privacy import (
+    PrivacySession,
+    StreamingRestorer,
+    check_endpoint_allowed,
+    extra_privacy_headers,
+    is_local_url,
+    is_official_openai_host,
+    sanitize_messages,
+)
 
 
 @dataclass
@@ -28,6 +37,7 @@ class LLMResponse:
     tool_calls: list[ToolCallItem] = field(default_factory=list)
     usage: dict[str, Any] = field(default_factory=dict)
     finish_reason: str = "stop"
+    privacy_report: dict[str, Any] = field(default_factory=dict)
 
 
 class ProviderBusy(ValueError):
@@ -128,15 +138,18 @@ def _openai_endpoint(base_url: str, path: str) -> str:
 
 
 async def list_models(base_url: str, api_key: str, provider_type: str = "openai") -> list[dict[str, Any]]:
-    if not api_key.strip():
+    local = is_local_url(base_url)
+    if not api_key.strip() and not local:
         raise ValueError("请先配置 API Key 后再获取模型列表。")
     url = _openai_endpoint(base_url, "/v1/models")
     headers = {"Accept": "application/json"}
     if provider_type == "anthropic":
-        headers["x-api-key"] = api_key.strip()
+        if api_key.strip():
+            headers["x-api-key"] = api_key.strip()
         headers["anthropic-version"] = "2023-06-01"
     else:
-        headers["Authorization"] = f"Bearer {api_key.strip()}"
+        if api_key.strip():
+            headers["Authorization"] = f"Bearer {api_key.strip()}"
 
     async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
         resp = await client.get(url, headers=headers)
@@ -175,7 +188,7 @@ async def list_models(base_url: str, api_key: str, provider_type: str = "openai"
 
 
 async def test_connection(cfg: ChatModelConfig) -> dict[str, Any]:
-    if not cfg.api_key.strip():
+    if not cfg.api_key.strip() and not is_local_url(cfg.base_url):
         raise ValueError("请先输入并保存 API Key。")
     res = await complete_chat(
         cfg=cfg,
@@ -185,10 +198,11 @@ async def test_connection(cfg: ChatModelConfig) -> dict[str, Any]:
         ],
         tools=None,
         max_tokens=32,
+        stream=False,
     )
     if not res.text.strip():
         raise ValueError("模型接口已连接，但未返回有效文本。")
-    return {"ok": True, "model": cfg.model, "reply": res.text.strip()[:120]}
+    return {"ok": True, "model": cfg.model, "reply": res.text.strip()[:120], "privacy": res.privacy_report}
 
 
 async def complete_chat(
@@ -199,12 +213,70 @@ async def complete_chat(
     on_reasoning_delta: Callable[[str], Awaitable[None]] | None = None,
     max_tokens: int = 8192,
     stream: bool = True,
+    privacy_override: PrivacyConfig | None = None,
 ) -> LLMResponse:
-    if not cfg.api_key.strip():
-        raise ValueError("尚未配置外部模型 API Key，请点击右上角或侧边栏「AI 模型配置」填写后重试。")
+    local = is_local_url(cfg.base_url)
+    if not cfg.api_key.strip() and not local:
+        raise ValueError("尚未配置外部模型 API Key，请点击侧边栏「设置 → 对话大模型 / 多模型池」填写后重试。")
+    privacy = privacy_override or load_config().privacy
+    check_endpoint_allowed(cfg.base_url, privacy, cfg.model)
+    safe_messages, p_session = sanitize_messages(messages, privacy, cfg.base_url, cfg.model)
+    p_headers = extra_privacy_headers(privacy)
+
+    text_restorer = StreamingRestorer(p_session)
+    reason_restorer = StreamingRestorer(p_session)
+
+    async def _wrapped_text_delta(delta: str) -> None:
+        if not on_text_delta:
+            return
+        restored = text_restorer.feed(delta)
+        if restored:
+            await on_text_delta(restored)
+
+    async def _wrapped_reason_delta(delta: str) -> None:
+        if not on_reasoning_delta:
+            return
+        restored = reason_restorer.feed(delta)
+        if restored:
+            await on_reasoning_delta(restored)
+
     if cfg.provider_type == "anthropic":
-        return await _complete_anthropic(cfg, messages, tools, on_text_delta, on_reasoning_delta, max_tokens)
-    return await _complete_openai(cfg, messages, tools, on_text_delta, on_reasoning_delta, max_tokens, stream)
+        res = await _complete_anthropic(
+            cfg,
+            safe_messages,
+            tools,
+            _wrapped_text_delta if on_text_delta else None,
+            _wrapped_reason_delta if on_reasoning_delta else None,
+            max_tokens,
+            extra_headers=p_headers,
+        )
+    else:
+        res = await _complete_openai(
+            cfg,
+            safe_messages,
+            tools,
+            _wrapped_text_delta if on_text_delta else None,
+            _wrapped_reason_delta if on_reasoning_delta else None,
+            max_tokens,
+            stream,
+            extra_headers=p_headers,
+            no_store=bool(privacy.mode != "off" and privacy.send_no_train_headers and is_official_openai_host(cfg.base_url)),
+        )
+
+    tail_reason = reason_restorer.flush()
+    if tail_reason and on_reasoning_delta:
+        await on_reasoning_delta(tail_reason)
+    tail_text = text_restorer.flush()
+    if tail_text and on_text_delta:
+        await on_text_delta(tail_text)
+
+    if p_session.total_masked > 0 and p_session.restore_enabled:
+        res.text = p_session.restore_text(res.text)
+        res.reasoning = p_session.restore_text(res.reasoning)
+        for tc in res.tool_calls:
+            tc.arguments = p_session.restore_obj(tc.arguments)
+    res.privacy_report = p_session.report()
+    return res
 
 
 async def _complete_openai(
@@ -215,12 +287,19 @@ async def _complete_openai(
     on_reasoning_delta: Callable[[str], Awaitable[None]] | None,
     max_tokens: int,
     stream: bool = True,
+    extra_headers: dict[str, str] | None = None,
+    no_store: bool = False,
 ) -> LLMResponse:
     url = _openai_endpoint(cfg.base_url, "/v1/chat/completions")
     headers = {
-        "Authorization": f"Bearer {cfg.api_key.strip()}",
         "Content-Type": "application/json",
     }
+    if cfg.api_key.strip():
+        headers["Authorization"] = f"Bearer {cfg.api_key.strip()}"
+    elif is_local_url(cfg.base_url):
+        headers["Authorization"] = "Bearer ollama"
+    if extra_headers:
+        headers.update(extra_headers)
     body: dict[str, Any] = {
         "model": cfg.model,
         "messages": messages,
@@ -228,6 +307,8 @@ async def _complete_openai(
         "max_tokens": max_tokens,
         "stream": stream,
     }
+    if no_store:
+        body["store"] = False
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
@@ -351,6 +432,7 @@ async def _complete_anthropic(
     on_text_delta: Callable[[str], Awaitable[None]] | None,
     on_reasoning_delta: Callable[[str], Awaitable[None]] | None,
     max_tokens: int,
+    extra_headers: dict[str, str] | None = None,
 ) -> LLMResponse:
     url = _openai_endpoint(cfg.base_url, "/v1/messages")
     system_parts: list[str] = []
@@ -410,6 +492,8 @@ async def _complete_anthropic(
         "anthropic-version": "2023-06-01",
         "Content-Type": "application/json",
     }
+    if extra_headers:
+        headers.update(extra_headers)
     body: dict[str, Any] = {
         "model": cfg.model,
         "max_tokens": max_tokens,

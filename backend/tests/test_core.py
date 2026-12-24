@@ -299,7 +299,7 @@ def test_brainstorm_studio_full_lifecycle() -> None:
         sess = discussed.json()["session"]
         assert len(sess["messages"]) == before_msgs + 2
         assert sess["messages"][-1]["section"] == "4. 选定主攻假说与验证路径"
-        assert "分节讨论要点" in sess["document_md"]
+        assert "分节讨论" in sess["document_md"]
 
         # 7. Living document manual edit + resync
         edited = client.put(f"/api/brainstorm/{sid}/document", json={"document_md": "# 手工修订版\n\n测试内容\n"})
@@ -323,6 +323,189 @@ def test_brainstorm_studio_full_lifecycle() -> None:
         deleted = client.delete(f"/api/brainstorm/{sid}")
         assert deleted.status_code == 200 and deleted.json()["deleted"] is True
         assert client.get(f"/api/brainstorm/{sid}").status_code == 404
+
+
+def test_round1_model_pool_privacy_shield_and_roundtable() -> None:
+    import time as _time
+    from app.agents.privacy import PrivacyBlockedError, PrivacySession, StreamingRestorer, check_endpoint_allowed
+    from app.config import PrivacyConfig, PrivacyTermRule
+
+    # 1. Unit test StreamingRestorer across arbitrary token boundaries & local-only firewall
+    pcfg = PrivacyConfig(
+        mode="shield",
+        obfuscate_numbers=True,
+        custom_terms=[PrivacyTermRule(term="Comp-X99", category="compound", alias="[MAT_ALPHA]")],
+    )
+    sess = PrivacySession(mode="shield", target_host="api.deepseek.com", is_local=False, restore_enabled=True)
+    raw = r"测试路径 C:\Users\Lab\data.csv 中 Comp-X99 针对序列 MKWVTFISLLFLFSSAYSRGVFRR 的活性 0.0428，联系 pi@lab.edu。"
+    masked = sess.sanitize_text(raw, pcfg)
+    assert "Comp-X99" not in masked
+    assert "C:\\Users\\Lab\\data.csv" not in masked
+    assert "MKWVTFISLLFLFSSAYSRGVFRR" not in masked
+    assert "0.0428" not in masked
+    assert "pi@lab.edu" not in masked
+    assert "[MAT_ALPHA]" in masked
+
+    # Stream character-by-character / 3-char chunks to prove zero split-token leaks
+    restorer = StreamingRestorer(sess)
+    rebuilt = "".join(restorer.feed(masked[i : i + 3]) for i in range(0, len(masked), 3)) + restorer.flush()
+    assert rebuilt == raw
+
+    # Local-only hard firewall blocks cloud URLs and allows localhost
+    local_cfg = PrivacyConfig(mode="local_only")
+    check_endpoint_allowed("http://127.0.0.1:11434/v1", local_cfg, "deepseek-r1:14b")
+    try:
+        check_endpoint_allowed("https://api.deepseek.com/v1", local_cfg, "deepseek-reasoner")
+        assert False, "Expected PrivacyBlockedError for cloud endpoint in local_only mode"
+    except PrivacyBlockedError:
+        pass
+
+    with TestClient(app) as client:
+        orig_cfg = client.get("/api/config").json()["config"]
+        health = client.get("/api/health").json()
+        assert health["multi_model_council"] is True
+        assert health["privacy_shield"] is True
+
+        # 2. Save multi-model pool + verify secret masking & preservation on subsequent edit
+        pool_update = client.put(
+            "/api/config",
+            json={
+                "model_pool": [
+                    {
+                        "id": "ds_r1",
+                        "name": "DeepSeek R1",
+                        "vendor": "deepseek",
+                        "provider_type": "openai",
+                        "base_url": "https://api.deepseek.com/v1",
+                        "api_key": "sk-deepseek-secret-9999",
+                        "model": "deepseek-reasoner",
+                        "role_hint": "深度逻辑推演",
+                        "temperature": 0.3,
+                        "context_window": 128000,
+                        "enabled": True,
+                        "is_local": False,
+                    },
+                    {
+                        "id": "local_ollama",
+                        "name": "Ollama Local",
+                        "vendor": "ollama",
+                        "provider_type": "openai",
+                        "base_url": "http://127.0.0.1:11434/v1",
+                        "model": "deepseek-r1:14b",
+                        "role_hint": "本机离线保密推理",
+                        "temperature": 0.3,
+                        "context_window": 65536,
+                        "enabled": True,
+                        "is_local": True,
+                    },
+                ],
+                "privacy": {
+                    "mode": "shield",
+                    "obfuscate_numbers": True,
+                    "custom_terms": [{"term": "Comp-X99", "category": "compound", "alias": "Mat-Alpha"}],
+                },
+            },
+        )
+        assert pool_update.status_code == 200
+        pc = pool_update.json()["config"]
+        assert len(pc["model_pool"]) == 2
+        ds = next(m for m in pc["model_pool"] if m["id"] == "ds_r1")
+        assert ds["has_api_key"] is True
+        assert "secret" not in ds["api_key_preview"]
+
+        # Update name without re-sending api_key -> secret must remain preserved!
+        pool_update2 = client.put(
+            "/api/config",
+            json={
+                "model_pool": [
+                    {
+                        "id": "ds_r1",
+                        "name": "DeepSeek R1 Pro",
+                        "vendor": "deepseek",
+                        "provider_type": "openai",
+                        "base_url": "https://api.deepseek.com/v1",
+                        "model": "deepseek-reasoner",
+                        "role_hint": "深度推演",
+                        "temperature": 0.3,
+                        "context_window": 128000,
+                        "enabled": True,
+                        "is_local": False,
+                    }
+                ]
+            },
+        )
+        assert pool_update2.status_code == 200
+        assert pool_update2.json()["config"]["model_pool"][0]["has_api_key"] is True
+
+        # 3. Privacy preview & audit endpoints
+        prev = client.post(
+            "/api/privacy/preview",
+            json={
+                "text": r"文件 C:\Users\Lab\x.csv 中 Comp-X99 实测 0.0428，联系 a@b.org",
+                "target_url": "https://api.deepseek.com/v1",
+            },
+        )
+        assert prev.status_code == 200
+        pdata = prev.json()
+        assert pdata["blocked"] is False
+        assert pdata["total_masked"] >= 4
+        assert "Comp-X99" not in pdata["sanitized_text"]
+        assert "Comp-X99" in pdata["restored_text"]
+
+        audits = client.get("/api/privacy/audits")
+        assert audits.status_code == 200 and "audits" in audits.json()
+
+        # Restore empty pool before running deterministic offline roundtable tests
+        client.put(
+            "/api/config",
+            json={
+                "model_pool": [],
+                "privacy": orig_cfg.get("privacy") or {"mode": "shield"},
+            },
+        )
+
+        # 4. Brainstorm Multi-Model Roundtable + Consensus Promotion to Direction Card
+        b_create = client.post(
+            "/api/brainstorm",
+            json={"topic": "固态电池界面枝晶多尺度建模", "discipline": "物理与材料科学", "ground_literature": False},
+        )
+        assert b_create.status_code == 200
+        sid = b_create.json()["session"]["id"]
+
+        rt = client.post(
+            f"/api/brainstorm/{sid}/roundtable",
+            json={"profile_ids": [], "question": "哪种物理约束最能提升低样本泛化？", "promote_as_direction": True},
+        )
+        assert rt.status_code == 200
+        rt_data = rt.json()
+        assert len(rt_data["roundtable"]["entries"]) >= 3
+        assert rt_data["roundtable"]["phase"] == "done"
+        assert len(rt_data["session"]["directions"]) == 5
+        assert "多模型圆桌" in rt_data["session"]["document_md"]
+        client.delete(f"/api/brainstorm/{sid}")
+
+        # 5. Focused Chat Multi-Model Roundtable via SSE runtime
+        c_resp = client.post("/api/conversations", json={"title": "Council Chat Test"})
+        cid = c_resp.json()["conversation"]["id"]
+        send_resp = client.post(
+            f"/api/conversations/{cid}/messages",
+            json={
+                "text": "请多模型评估图神经网络在分子性质预测中的过平滑缓解策略",
+                "mode_params": {"roundtable_enabled": True, "roundtable_models": [], "roundtable_critique": True},
+            },
+        )
+        assert send_resp.status_code == 200
+        for _ in range(30):
+            conv_state = client.get(f"/api/conversations/{cid}").json()
+            if not conv_state["conversation"]["running"]:
+                break
+            _time.sleep(0.1)
+        msgs = conv_state["messages"]
+        assistant_msg = next(m for m in msgs if m["role"] == "assistant")
+        assert any(p.get("type") == "council" for p in assistant_msg["parts"])
+        assert assistant_msg["content"]
+        client.post("/api/conversations/batch-delete", json={"ids": [cid]})
+
 
 
 

@@ -19,10 +19,11 @@ from ..sse.bus import ActiveRunState, event_bus
 from .context import compact, history_messages
 from .research import artifact_events, checkpoint, direct_command, request_execution, search_event
 from .llm_client import ProviderBusy, complete_chat
+from .privacy import is_local_url
 from ..files.workspace_fs import resolve_safe_path
 from .paper_studio import build_latex_skeleton, get_venue
 from .pipelines import get_workflow_mode
-from . import discovery, exploration, parallel, pacing, stages
+from . import council, discovery, exploration, parallel, pacing, stages
 from .tools import ToolExecutor, tool_definitions
 
 
@@ -485,8 +486,53 @@ async def _run_background_turn(
             prompt_with_attachments += "\n\n【工作区附件文件】\n" + "\n".join(f"- `{a}`" for a in attachments)
         chat_messages.append({"role": "user", "content": prompt_with_attachments})
 
-        # Check API Key before launching LLM calls
-        if not cfg.chat.api_key.strip() and not mode_params.get("audit_doi") and not mode_params.get("replication"):
+        # Multi-Model Roundtable Mode in Regular Chat (works with model_pool, primary, or offline roles)
+        roundtable_models = mode_params.get("roundtable_models")
+        if isinstance(roundtable_models, list) and (len(roundtable_models) >= 2 or mode_params.get("roundtable_enabled")):
+            part_id = f"council_{uuid.uuid4().hex[:8]}"
+            ctx_lines = [
+                f"{'用户' if m.get('role') == 'user' else '助手'}：{str(m.get('content') or '')[:320]}"
+                for m in chat_messages[:-1][-6:]
+            ]
+            context_str = "\n".join(ctx_lines)
+
+            async def _on_council_progress(state: dict[str, Any]) -> None:
+                event_bus.upsert_part(
+                    conversation_id,
+                    {"id": part_id, "type": "council", "council": json.loads(json.dumps(state, ensure_ascii=False))},
+                )
+
+            result = await council.run_roundtable(
+                topic=prompt_with_attachments,
+                context=context_str,
+                profile_ids=[str(x) for x in roundtable_models],
+                enable_critique=bool(mode_params.get("roundtable_critique", True)),
+                synthesizer_id=str(mode_params.get("roundtable_synthesizer") or ""),
+                on_progress=_on_council_progress,
+                cfg=cfg,
+            )
+            final_text = result.get("synthesis") or ""
+            event_bus.upsert_part(
+                conversation_id,
+                {"id": f"text_{part_id}", "type": "text", "text": final_text},
+            )
+            saved = storage.update_message(
+                run_state.assistant_message_id,
+                content=final_text,
+                parts=list(run_state.parts),
+                metadata={
+                    "status": "completed",
+                    "model": "multi-model-council",
+                    "roundtable_count": len(result.get("entries") or []),
+                    "privacy": result.get("privacy_summary"),
+                },
+            )
+            storage.update_conversation(conversation_id, status="idle", running_since=None)
+            event_bus.finish_run(conversation_id, status="completed", message=saved)
+            return
+
+        # Check API Key before launching LLM calls (allow local Ollama/vLLM endpoints without API key)
+        if not cfg.chat.api_key.strip() and not is_local_url(cfg.chat.base_url) and not mode_params.get("audit_doi") and not mode_params.get("replication"):
             demo_msg = (
                 "尚未配置对话模型。请在 **AI 模型配置** 中保存接口和密钥后重试。"
                 "\n\n无需密钥也能输入 `/search graph neural networks` 检索公开文献，或上传 CSV / TSV 后输入 `/analyze` 做本地统计。"

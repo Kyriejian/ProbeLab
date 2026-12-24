@@ -24,9 +24,11 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { CouncilView } from '../components/CouncilView';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 import type {
   BrainstormDirection,
@@ -41,6 +43,7 @@ interface BrainstormStudioProps {
   initialTopic?: string;
   onConsumeInitialTopic?: () => void;
   onShowToast: (msg: string) => void;
+  onOpenModelPool: () => void;
   onSendToFocused: (prompt: string, title?: string) => void;
   onPromotedToDiscovery: (projectId: string) => void;
   onSendToPaper: (topic: string) => void;
@@ -150,6 +153,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
   initialTopic,
   onConsumeInitialTopic,
   onShowToast,
+  onOpenModelPool,
   onSendToFocused,
   onPromotedToDiscovery,
   onSendToPaper,
@@ -170,10 +174,17 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
   const [submittingSeed, setSubmittingSeed] = useState(false);
 
   // Interactive workspace state
-  const [busyAction, setBusyAction] = useState<null | 'critique' | 'evolve' | 'discuss' | 'doc' | 'promote' | 'select'>(null);
+  const [busyAction, setBusyAction] = useState<
+    null | 'critique' | 'evolve' | 'discuss' | 'doc' | 'promote' | 'select' | 'roundtable'
+  >(null);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [evolvePanelOpen, setEvolvePanelOpen] = useState(false);
   const [evolveFocus, setEvolveFocus] = useState('');
+  const [roundtableOpen, setRoundtableOpen] = useState(false);
+  const [selectedCouncilModels, setSelectedCouncilModels] = useState<string[]>([]);
+  const [councilQuestion, setCouncilQuestion] = useState('');
+  const [councilCritique, setCouncilCritique] = useState(true);
+  const [councilPromoteDir, setCouncilPromoteDir] = useState(false);
   const [showLitDrawer, setShowLitDrawer] = useState(false);
   const [showHistoryMenu, setShowHistoryMenu] = useState(false);
   const [showDocPane, setShowDocPane] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true));
@@ -377,6 +388,66 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
       onPromotedToDiscovery(res.project_id);
     } catch (err: any) {
       onShowToast(err.message || '推送至自主探索树失败');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const availableCouncilModels = useMemo(() => {
+    const list: { id: string; name: string; model: string; role: string; isLocal: boolean; ready: boolean }[] = [];
+    if (config) {
+      list.push({
+        id: 'primary',
+        name: `主模型 · ${config.chat.model}`,
+        model: config.chat.model,
+        role: '主模型综合推演',
+        isLocal: config.chat.base_url.startsWith('http://127.0.0.1') || config.chat.base_url.startsWith('http://localhost'),
+        ready: config.chat.has_api_key || config.chat.base_url.startsWith('http://127.0.0.1') || config.chat.base_url.startsWith('http://localhost'),
+      });
+      for (const mp of config.model_pool || []) {
+        if (!mp.enabled) continue;
+        list.push({
+          id: mp.id,
+          name: mp.name,
+          model: mp.model,
+          role: mp.role_hint,
+          isLocal: mp.is_local,
+          ready: mp.has_api_key || mp.is_local,
+        });
+      }
+    }
+    return list;
+  }, [config]);
+
+  useEffect(() => {
+    if (selectedCouncilModels.length === 0 && availableCouncilModels.length > 0) {
+      const readyIds = availableCouncilModels.filter((m) => m.ready).map((m) => m.id);
+      setSelectedCouncilModels((readyIds.length ? readyIds : availableCouncilModels.map((m) => m.id)).slice(0, 4));
+    }
+  }, [availableCouncilModels]);
+
+  const handleRunRoundtable = async () => {
+    if (!activeSession || busyAction) return;
+    setBusyAction('roundtable');
+    try {
+      const res = await api.roundtableBrainstorm(activeSession.id, {
+        profile_ids: selectedCouncilModels,
+        question: councilQuestion.trim(),
+        section: discussSection,
+        enable_critique: councilCritique,
+        promote_as_direction: councilPromoteDir,
+      });
+      syncSessionInList(res.session);
+      setCouncilQuestion('');
+      setRoundtableOpen(false);
+      setShowMessages(true);
+      onShowToast(
+        councilPromoteDir
+          ? `多模型圆桌完成（${res.roundtable.entries.length} 位模型），已沉淀新共识方向并同步 brainstorm.md`
+          : `多模型圆桌完成（${res.roundtable.entries.length} 位模型），已同步 brainstorm.md`,
+      );
+    } catch (err: any) {
+      onShowToast(err.message || '多模型圆桌讨论失败');
     } finally {
       setBusyAction(null);
     }
@@ -811,6 +882,25 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
 
                 <button
                   type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => setRoundtableOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[13.5px] font-medium border transition hover:bg-[var(--dl-hover)]"
+                  style={{
+                    borderColor: roundtableOpen ? 'var(--dl-accent)' : 'var(--dl-border-strong)',
+                    backgroundColor: roundtableOpen ? 'var(--dl-accent-soft)' : undefined,
+                    color: 'var(--dl-text)',
+                  }}
+                >
+                  {busyAction === 'roundtable' ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Users className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+                  )}
+                  多模型圆桌讨论
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setShowLitDrawer((v) => !v)}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[13.5px] border transition hover:bg-[var(--dl-hover)] ml-auto"
                   style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
@@ -853,6 +943,121 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                       {busyAction === 'evolve' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
                       生成融合方向
                     </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Inline Multi-Model Roundtable Drawer */}
+              {roundtableOpen && (
+                <div
+                  className="rounded-xl p-3.5 border space-y-3 dl-fade-up"
+                  style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-accent-border)' }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[13.5px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
+                      <Users className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+                      选择参与圆桌的模型（如 DeepSeek / GPT / Claude / 本机 Ollama）
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenModelPool}
+                      className="text-[12.5px] hover:underline"
+                      style={{ color: 'var(--dl-accent)' }}
+                    >
+                      + 管理多模型池
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {availableCouncilModels.map((m) => {
+                      const picked = selectedCouncilModels.includes(m.id);
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedCouncilModels((prev) =>
+                              prev.includes(m.id) ? prev.filter((x) => x !== m.id) : [...prev, m.id],
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12.5px] border transition"
+                          style={{
+                            backgroundColor: picked ? 'var(--dl-accent)' : 'var(--dl-card)',
+                            color: picked ? 'var(--dl-accent-fg)' : 'var(--dl-text-secondary)',
+                            borderColor: picked ? 'var(--dl-accent)' : 'var(--dl-border-strong)',
+                          }}
+                        >
+                          {picked && <Check className="h-3 w-3" />}
+                          <span>{m.name}</span>
+                          {!m.ready && <span className="opacity-70">(未填密钥)</span>}
+                        </button>
+                      );
+                    })}
+                    {availableCouncilModels.length <= 1 && (
+                      <span className="text-[12.5px] self-center" style={{ color: 'var(--dl-text-muted)' }}>
+                        未添加扩展模型时将自动以 DeepSeek / GPT / Claude 多视角离线推演演示
+                      </span>
+                    )}
+                  </div>
+
+                  <input
+                    value={councilQuestion}
+                    onChange={(e) => setCouncilQuestion(e.target.value)}
+                    placeholder="可选：输入圆桌聚焦辩题（留空则对比当前全部候选方向并指出核心实验破绽）…"
+                    className="w-full rounded-xl border px-3 py-2 text-[13.5px] outline-none"
+                    style={{
+                      backgroundColor: 'var(--dl-card)',
+                      borderColor: 'var(--dl-border)',
+                      color: 'var(--dl-text)',
+                    }}
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-4 text-[13px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={councilCritique}
+                          onChange={(e) => setCouncilCritique(e.target.checked)}
+                          style={{ accentColor: 'var(--dl-accent)' }}
+                        />
+                        <span>启用模型间交叉质询</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={councilPromoteDir}
+                          onChange={(e) => setCouncilPromoteDir(e.target.checked)}
+                          style={{ accentColor: 'var(--dl-accent)' }}
+                        />
+                        <span>将圆桌共识转为新候选方向卡</span>
+                      </label>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRoundtableOpen(false)}
+                        className="px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
+                        style={{ color: 'var(--dl-text-secondary)' }}
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction === 'roundtable'}
+                        onClick={() => void handleRunRoundtable()}
+                        className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[13px] font-medium"
+                        style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                      >
+                        {busyAction === 'roundtable' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" />
+                        )}
+                        启动多模型圆桌
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -904,7 +1109,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
             </div>
 
             {/* Direction Choice Cards Grid (TapNow Signature Selection + Co-Scientist Scores) */}
-            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            <div className={`grid gap-4 ${showDocPane ? 'grid-cols-1 2xl:grid-cols-2' : 'grid-cols-1 xl:grid-cols-2'}`}>
               {activeSession.directions.map((dir) => {
                 const isSelected = activeSession.selected_direction_id === dir.id;
                 const isChecked = checkedIds.includes(dir.id);
@@ -1179,7 +1384,9 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                             </span>
                           )}
                         </div>
-                        {msg.role === 'assistant' ? (
+                        {msg.roundtable ? (
+                          <CouncilView council={msg.roundtable} showSynthesis />
+                        ) : msg.role === 'assistant' ? (
                           <MarkdownRenderer content={msg.content} />
                         ) : (
                           <div>{msg.content}</div>
@@ -1250,7 +1457,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
         {/* RIGHT SIDECAR PANE: Auto-Synced Living brainstorm.md (TapNow Signature UX) */}
         {showDocPane && (
           <aside
-            className="w-[42%] min-w-[340px] max-w-[560px] border-l flex flex-col shrink-0 overflow-hidden"
+            className="w-[38%] min-w-[330px] max-w-[460px] border-l flex flex-col shrink-0 overflow-hidden"
             style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
           >
             {/* Doc Toolbar */}

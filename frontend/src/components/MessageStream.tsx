@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { MessageItem, MessagePart } from '../types';
+import { CouncilView } from './CouncilView';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { LoopProgress, type Progress } from './ResearchLoop';
 import { CommandDecision, Sources } from './ResearchResults';
@@ -185,6 +186,9 @@ const AssistantPartsView: React.FC<{
       {stepParts.map((part) => {
         if (part.type === 'sources' && part.result) {
           return <Sources key={part.id} result={part.result} cid={cid} onUse={onUse} onRead={onRead} />;
+        }
+        if (part.type === 'council' && part.council) {
+          return <CouncilView key={part.id} council={part.council} showSynthesis={false} />;
         }
         if (part.type === 'tool' && part.status === 'pending') {
           return <CommandDecision key={part.id} cid={cid} part={part} />;

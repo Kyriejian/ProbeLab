@@ -23,6 +23,7 @@ import {
   Layers,
   Lightbulb,
   Loader2,
+  Lock,
   Moon,
   Package,
   PanelLeft,
@@ -33,6 +34,8 @@ import {
   Plus,
   Search,
   Settings,
+  Shield,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -40,6 +43,7 @@ import {
   Sun,
   Terminal as TerminalIcon,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import { api } from './api';
@@ -49,7 +53,7 @@ import { Exploration } from './components/Exploration';
 import { MessageStream } from './components/MessageStream';
 import { ReplicationLab, type LabPlan } from './components/ReplicationLab';
 import { Checklist, LoopSettings, initialOptions } from './components/ResearchLoop';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { SplashIntro } from './components/SplashIntro';
 import { BrainstormStudio } from './pages/BrainstormStudio';
 import { ImageStudio } from './pages/ImageStudio';
@@ -134,7 +138,7 @@ export default function App() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [watchModalOpen, setWatchModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'appearance' | 'chat' | 'image' | 'workspace'>('appearance');
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('appearance');
   const [showInspiration, setShowInspiration] = useState(false);
   const [brainstormSeed, setBrainstormSeed] = useState('');
   const [paperSeed, setPaperSeed] = useState('');
@@ -174,6 +178,9 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [modelOverride, setModelOverride] = useState('');
+  const [roundtableEnabled, setRoundtableEnabled] = useState(false);
+  const [roundtableModels, setRoundtableModels] = useState<string[]>([]);
+  const [roundtableCritique, setRoundtableCritique] = useState(true);
   const [sources, setSources] = useState(['OpenAlex', 'arXiv', 'PubMed', 'Crossref']);
   const session = useRef(0);
   const version = useRef(0);
@@ -722,6 +729,13 @@ export default function App() {
         mode_params: {
           ...modeParams,
           sources,
+          ...(roundtableEnabled
+            ? {
+                roundtable_enabled: true,
+                roundtable_models: roundtableModels,
+                roundtable_critique: roundtableCritique,
+              }
+            : {}),
           ...(supportsLoop && researchEnabled
             ? {
                 ...loopOptions,
@@ -873,7 +887,10 @@ export default function App() {
   const disabled = sending || uploading || isRunning;
   const isEmptyChat = messages.length === 0;
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0];
-  const effectiveModel = modelOverride.trim() || config?.chat.model || '未配置模型';
+  const effectiveModel = roundtableEnabled
+    ? `多模型圆桌 (${roundtableModels.length || '自动'})`
+    : modelOverride.trim() || config?.chat.model || '未配置模型';
+  const privacyMode = config?.privacy?.mode || 'shield';
   const shortStrategyLabel =
     view === 'auto_discovery' || topology === 'novix_5_agent'
       ? '探索'
@@ -973,12 +990,29 @@ export default function App() {
       {/* Main Rounded Floating Card */}
       <div className={`dl-composer rounded-[24px] ${compact ? 'px-4 pt-3 pb-2.5' : 'px-4 pt-3.5 pb-3'}`}>
         {/* Conditional Active Chips / Mode Controls / Paper URL (only rendered when active) */}
-        {(selectedSkills.length > 0 ||
+        {(roundtableEnabled ||
+          selectedSkills.length > 0 ||
           attachments.length > 0 ||
           candidate?.project === treeProject ||
           workflowMode === 'reproduce_paper' ||
           (activeModeObj && activeModeObj.controls.length > 0 && workflowMode !== 'auto_pilot')) && (
           <div className="flex flex-wrap items-center gap-1.5 pb-2.5">
+            {roundtableEnabled && (
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12.5px] border"
+                style={{
+                  backgroundColor: 'var(--dl-accent-soft)',
+                  borderColor: 'var(--dl-accent-border)',
+                  color: 'var(--dl-text)',
+                }}
+              >
+                <Users className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
+                <span>多模型圆桌 · {roundtableModels.length ? `${roundtableModels.length} 位模型` : '自动多视角'}</span>
+                <button type="button" onClick={() => setRoundtableEnabled(false)} className="opacity-60 hover:opacity-100">
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            )}
             {candidate?.project === treeProject && (
               <span
                 className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12.5px] border"
@@ -1398,6 +1432,89 @@ export default function App() {
                         color: 'var(--dl-text)',
                       }}
                     />
+                  </div>
+
+                  {/* Multi-Model Roundtable Toggle inside Chat Strategy Popover */}
+                  <div
+                    className="rounded-xl border p-2.5 space-y-2"
+                    style={{
+                      borderColor: roundtableEnabled ? 'var(--dl-accent-border)' : 'var(--dl-border)',
+                      backgroundColor: roundtableEnabled ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-[13px] font-medium cursor-pointer" style={{ color: 'var(--dl-text)' }}>
+                        <input
+                          type="checkbox"
+                          checked={roundtableEnabled}
+                          onChange={(e) => {
+                            const next = e.target.checked;
+                            setRoundtableEnabled(next);
+                            if (next && roundtableModels.length === 0 && config) {
+                              const ids = ['primary', ...(config.model_pool || []).filter((m) => m.enabled).map((m) => m.id)];
+                              setRoundtableModels(ids.slice(0, 4));
+                            }
+                          }}
+                          style={{ accentColor: 'var(--dl-accent)' }}
+                        />
+                        <Users className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
+                        <span>多模型圆桌讨论</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenPopover(null);
+                          setSettingsInitialTab('pool');
+                          setSettingsOpen(true);
+                        }}
+                        className="text-[12px] hover:underline"
+                        style={{ color: 'var(--dl-accent)' }}
+                      >
+                        配置模型池
+                      </button>
+                    </div>
+                    {roundtableEnabled && (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex flex-wrap gap-1.5">
+                          {[
+                            { id: 'primary', label: `主模型 (${config?.chat.model || '默认'})` },
+                            ...(config?.model_pool || [])
+                              .filter((m) => m.enabled)
+                              .map((m) => ({ id: m.id, label: m.name })),
+                          ].map((opt) => {
+                            const picked = roundtableModels.includes(opt.id);
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() =>
+                                  setRoundtableModels((prev) =>
+                                    prev.includes(opt.id) ? prev.filter((x) => x !== opt.id) : [...prev, opt.id],
+                                  )
+                                }
+                                className="px-2 py-0.5 rounded-full text-[12px] border transition"
+                                style={{
+                                  backgroundColor: picked ? 'var(--dl-accent)' : 'var(--dl-card)',
+                                  color: picked ? 'var(--dl-accent-fg)' : 'var(--dl-text-secondary)',
+                                  borderColor: picked ? 'var(--dl-accent)' : 'var(--dl-border)',
+                                }}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <label className="inline-flex items-center gap-1.5 text-[12px] cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
+                          <input
+                            type="checkbox"
+                            checked={roundtableCritique}
+                            onChange={(e) => setRoundtableCritique(e.target.checked)}
+                            style={{ accentColor: 'var(--dl-accent)' }}
+                          />
+                          <span>启用模型间交叉质询</span>
+                        </label>
+                      </div>
+                    )}
                   </div>
 
                   {/* Execution Style Segmented Pills */}
@@ -2016,6 +2133,41 @@ export default function App() {
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
+              onClick={() => {
+                setSettingsInitialTab('privacy');
+                setSettingsOpen(true);
+              }}
+              className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[12.5px] transition hover:bg-[var(--dl-hover)]"
+              style={{
+                color:
+                  privacyMode === 'local_only'
+                    ? '#d97706'
+                    : privacyMode === 'shield'
+                      ? '#059669'
+                      : 'var(--dl-text-muted)',
+              }}
+              title="点击配置科研数据隐私护盾"
+            >
+              {privacyMode === 'local_only' ? (
+                <>
+                  <Lock className="h-3.5 w-3.5" />
+                  <span>纯本地隔离</span>
+                </>
+              ) : privacyMode === 'shield' ? (
+                <>
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <span>隐私护盾</span>
+                </>
+              ) : (
+                <>
+                  <Shield className="h-3.5 w-3.5" />
+                  <span>标准直连</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
               aria-label="切换浅色或深色主题"
               onClick={() => handleAppearanceChange(isDark ? 'light' : 'dark', appearance)}
               className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
@@ -2093,6 +2245,10 @@ export default function App() {
                 initialTopic={brainstormSeed}
                 onConsumeInitialTopic={() => setBrainstormSeed('')}
                 onShowToast={showToast}
+                onOpenModelPool={() => {
+                  setSettingsInitialTab('pool');
+                  setSettingsOpen(true);
+                }}
                 onSendToFocused={(prompt) => {
                   startNewTask('focused', 'auto_pilot');
                   setInputText(prompt);
