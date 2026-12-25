@@ -45,10 +45,15 @@ import type {
   PublicConfig,
   ReferenceItem,
   ResearchBoardItem,
+  ResearchMission,
+  ResearchPlan,
   SeedSampleItem,
   SideChatReply,
   SkillImportPreview,
   SkillItem,
+  SprintContract,
+  SprintCriterion,
+  SprintEvaluation,
   SuggestedSkillDir,
   VenueItem,
   VolumeDataResponse,
@@ -1029,4 +1034,214 @@ export const api = {
       `/api/boards/${encodeURIComponent(boardId)}/gather`,
       { method: 'POST' },
     ),
+
+  // ---- Round 5C: Scientific Missions & Plan Weave ----
+  listMissions: (projectId?: string) =>
+    req<{ missions: ResearchMission[] }>(
+      projectId && projectId !== 'all'
+        ? `/api/missions?project_id=${encodeURIComponent(projectId)}`
+        : '/api/missions',
+    ),
+
+  createMission: (payload: {
+    project_id?: string;
+    title: string;
+    objective?: string;
+    template?: 'full_research' | 'repro_ablation' | 'custom';
+    generator_runtime_kind?: 'native' | 'cli';
+    generator_engine_id?: string;
+    evaluator_runtime_kind?: 'native' | 'cli';
+    evaluator_engine_id?: string;
+  }) =>
+    req<{ mission: ResearchMission }>('/api/missions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  getMission: (missionId: string) =>
+    req<{ mission: ResearchMission }>(`/api/missions/${encodeURIComponent(missionId)}`),
+
+  updateMission: (
+    missionId: string,
+    payload: Partial<{
+      title: string;
+      objective: string;
+      status: 'active' | 'completed' | 'paused';
+      generator_runtime_kind: 'native' | 'cli';
+      generator_engine_id: string;
+      evaluator_runtime_kind: 'native' | 'cli';
+      evaluator_engine_id: string;
+    }>,
+  ) =>
+    req<{ mission: ResearchMission }>(`/api/missions/${encodeURIComponent(missionId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteMission: (missionId: string) =>
+    req<{ deleted: boolean }>(`/api/missions/${encodeURIComponent(missionId)}`, { method: 'DELETE' }),
+
+  createMissionSprint: (
+    missionId: string,
+    payload: { title: string; description?: string; max_attempts?: number; criteria?: SprintCriterion[] },
+  ) =>
+    req<{ mission: ResearchMission }>(`/api/missions/${encodeURIComponent(missionId)}/sprints`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  saveSprintContract: (
+    sprintId: string,
+    payload: { criteria: SprintCriterion[]; status?: 'draft' | 'agreed' | 'revised'; note?: string; bump_version?: boolean },
+  ) =>
+    req<{ contract: SprintContract; mission: ResearchMission }>(
+      `/api/missions/sprints/${encodeURIComponent(sprintId)}/contract`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  runMissionSprint: (sprintId: string, payload: { extra_instruction?: string; permission_mode?: string } = {}) =>
+    req<{ mission: ResearchMission; sprint_id: string; conversation_id: string; run_id: string | null }>(
+      `/api/missions/sprints/${encodeURIComponent(sprintId)}/run`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  evaluateMissionSprint: (
+    sprintId: string,
+    payload: { evaluator_model_id?: string; manual_note?: string; force_verdict?: '' | 'pass' | 'rework' } = {},
+  ) =>
+    req<{ evaluation: SprintEvaluation; mission: ResearchMission }>(
+      `/api/missions/sprints/${encodeURIComponent(sprintId)}/evaluate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  listPlans: (projectId?: string) =>
+    req<{ plans: ResearchPlan[] }>(
+      projectId && projectId !== 'all' ? `/api/plans?project_id=${encodeURIComponent(projectId)}` : '/api/plans',
+    ),
+
+  createPlan: (payload: {
+    project_id?: string;
+    conversation_id?: string;
+    title: string;
+    goal?: string;
+    plan_md?: string;
+  }) =>
+    req<{ plan: ResearchPlan }>('/api/plans', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  getPlan: (planId: string) => req<{ plan: ResearchPlan }>(`/api/plans/${encodeURIComponent(planId)}`),
+
+  updatePlan: (
+    planId: string,
+    payload: Partial<{ title: string; goal: string; status: string; plan_md: string }>,
+  ) =>
+    req<{ plan: ResearchPlan }>(`/api/plans/${encodeURIComponent(planId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  deletePlan: (planId: string) =>
+    req<{ deleted: boolean }>(`/api/plans/${encodeURIComponent(planId)}`, { method: 'DELETE' }),
+
+  addPlanAnnotation: (
+    planId: string,
+    payload: { line_number: number; comment: string; quote?: string; severity?: 'must_fix' | 'suggestion' | 'question' },
+  ) =>
+    req<{ plan: ResearchPlan }>(`/api/plans/${encodeURIComponent(planId)}/annotations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  updatePlanAnnotation: (
+    planId: string,
+    annotationId: string,
+    payload: { status?: 'open' | 'resolved'; comment?: string },
+  ) =>
+    req<{ plan: ResearchPlan }>(
+      `/api/plans/${encodeURIComponent(planId)}/annotations/${encodeURIComponent(annotationId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deletePlanAnnotation: (planId: string, annotationId: string) =>
+    req<{ plan: ResearchPlan }>(
+      `/api/plans/${encodeURIComponent(planId)}/annotations/${encodeURIComponent(annotationId)}`,
+      { method: 'DELETE' },
+    ),
+
+  revisePlan: (planId: string, payload: { model_profile_id?: string; extra_note?: string } = {}) =>
+    req<{ plan: ResearchPlan; used_model: boolean; addressed_count: number }>(
+      `/api/plans/${encodeURIComponent(planId)}/revise`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  addPlanBlock: (
+    planId: string,
+    payload: {
+      title: string;
+      brief?: string;
+      kind?: 'implementation' | 'review';
+      depends_on?: string[];
+      acceptance_criteria?: string[];
+      runtime_kind?: 'native' | 'cli';
+      engine_id?: string;
+    },
+  ) =>
+    req<{ plan: ResearchPlan }>(`/api/plans/${encodeURIComponent(planId)}/blocks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  executePlanBlock: (planId: string, blockId: string, permission_mode = 'workspace') =>
+    req<{ plan: ResearchPlan; conversation_id: string; run_id: string | null }>(
+      `/api/plans/${encodeURIComponent(planId)}/blocks/${encodeURIComponent(blockId)}/execute`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ permission_mode }),
+      },
+    ),
+
+  reviewPlanBlock: (planId: string, blockId: string, payload: { passed: boolean; notes?: string }) =>
+    req<{ plan: ResearchPlan }>(
+      `/api/plans/${encodeURIComponent(planId)}/blocks/${encodeURIComponent(blockId)}/review`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  exportPlanToBoard: (planId: string) =>
+    req<{ board: ResearchBoardItem }>(`/api/plans/${encodeURIComponent(planId)}/export-board`, {
+      method: 'POST',
+    }),
 };

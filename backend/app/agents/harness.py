@@ -218,6 +218,40 @@ def search_references(
                     }
                 )
 
+    # 8. Research Missions (Round 5C)
+    if want in {"all", "mission"}:
+        for m in storage.list_missions(project_id=pid)[:8]:
+            prog = m.get("progress") or {}
+            lbl = m["title"][:60]
+            sub = f"冲刺 {prog.get('passed', 0)}/{prog.get('total', 0)} · {m.get('status', 'active')}"
+            if _match(lbl, sub):
+                results.append(
+                    {
+                        "uri": f"probelab://mission/{m['id']}",
+                        "kind": "mission",
+                        "label": lbl,
+                        "subtitle": sub,
+                        "badge": "冲刺",
+                    }
+                )
+
+    # 9. Scientific Plans / Plan Weave (Round 5C)
+    if want in {"all", "plan"}:
+        for pl in storage.list_research_plans(project_id=pid)[:8]:
+            st = pl.get("stats") or {}
+            lbl = pl["title"][:60]
+            sub = f"v{pl.get('version', 1)} · {st.get('passed_blocks', 0)}/{st.get('total_blocks', 0)} 块 · {st.get('open_annotations', 0)} 待批注"
+            if _match(lbl, sub):
+                results.append(
+                    {
+                        "uri": f"probelab://plan/{pl['id']}",
+                        "kind": "plan",
+                        "label": lbl,
+                        "subtitle": sub,
+                        "badge": "方案",
+                    }
+                )
+
     return results[: max(1, min(60, int(limit)))]
 
 
@@ -350,6 +384,34 @@ def resolve_reference(uri: str, *, full: bool = False) -> dict[str, Any] | None:
             "label": f"/{sk['slug']}",
             "summary": sk.get("description", ""),
             "content": str(sk.get("body") or "")[: (3200 if full else 1200)],
+        }
+
+    if kind == "mission":
+        m = storage.get_mission(ident)
+        if not m:
+            return None
+        sp_lines = "\n".join(
+            f"- Sprint {s['sprint_number']} ({s['status']}): {s['title']}"
+            for s in (m.get("sprints") or [])
+        )
+        return {
+            "uri": uri,
+            "kind": kind,
+            "label": m["title"],
+            "summary": f"科研冲刺 ({m['status']}) · 目标：{m.get('objective', '')[:120]}",
+            "content": f"目标：{m.get('objective', '')}\n冲刺阶段：\n{sp_lines}",
+        }
+
+    if kind == "plan":
+        pl = storage.get_research_plan(ident)
+        if not pl:
+            return None
+        return {
+            "uri": uri,
+            "kind": kind,
+            "label": f"{pl['title']} (v{pl['version']})",
+            "summary": f"实验方案 v{pl['version']} · {pl['status']}",
+            "content": (pl.get("plan_md") or "")[: (3600 if full else 1400)],
         }
 
     return None

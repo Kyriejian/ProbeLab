@@ -4,7 +4,7 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)
-![Tests](https://img.shields.io/badge/Pytest-177%20Passed-16a34a)
+![Tests](https://img.shields.io/badge/Pytest-178%20Passed-16a34a)
 ![Privacy](https://img.shields.io/badge/Privacy-Local--First%20%26%20Shield-059669)
 
 **ProbeLab** 是一款面向科研工作者的**本地优先（Local-First）全生命周期科研智能工作台 & 多智能体 Harness**。它将科研全流程打通为一个可追溯、可复现、可防数据泄露的闭环系统：**Alma 风格多智能体科研 Harness（统帅 Lead 编排 + `--isolated` 独立盲审隔离 + 科研看板 Research Board + 跨智能体 Handoff + `@` 科研对象引用图 + 实时纠偏 Steer/Queue + 旁白研究 Side Chat + 调度监控台）**、**项目级 6 阶段管道总控 + 持续知识代谢**、**多模型 / 本机 CLI 智能体混合圆桌**、**科研头脑风暴孵化器**、**自主探索与实验复现**、**发表级论文工坊 2.0（科研图件管理 + 视觉读图 + 图文联合 LaTeX 起草 + 数值/BibTeX 独立审稿核验）**，以及**内置 Mol\* 3D 分子、医学体数据 MPR、3D 网格、变更 Diff 与 `xterm.js` 终端的科学分屏工作台**。
@@ -96,6 +96,12 @@ flowchart LR
   - 输入 `@` 即时检索并引用知识卡、工作区文件、论文、图件、头脑风暴、历史会话、本机 CLI 与技能，发送时自动注入结构化 `<referenced_objects>` 上下文。
   - 任务运行中支持 **实时纠偏 (`Steer`)** 注入下一轮指令、**按会话隔离排队 (`Queue`)**、`Ctrl+S` 暂存草稿、`Ctrl+Alt+S` 旁白研究抽屉（支持切换模型池，不污染主实验流）、上下文占用环与工作区变更 `Changes` Diff 标签。
 - **Alma 级丝滑设置中心（`Ctrl+,`）与增强命令面板（`Ctrl+K`）**：宽敞双栏设置中心配备顶部实时关键词搜索、分组导航与平滑过渡动效，新增「快捷键总览」页；`Ctrl+K` 支持方向键导航与主题/调度台/旁白/设置项瞬时直达。
+- **科研冲刺中心（`科研冲刺` · Missions 冲刺契约与独立盲审验收）**：
+  - 将跨天科研课题拆解为阶段性冲刺（内置「完整实验验证与投稿」「论文复现与消融」「自定义」模板），支持分别指定执行引擎（Generator）与独立盲审引擎（Evaluator）。
+  - 每个 Sprint 执行前签署版本化 **验收契约 (`Sprint Contract`)**，执行后交由完全隔离（`--isolated`）的 **独立盲审验收官** 逐条评分（支持隐私护盾保护下的模型盲审、免密钥确定性科学核验与人工裁定），未通过则携反馈自动进入返工，验收通过后**自动沉淀至项目知识代谢**。
+- **实验方案行内批注与 DAG 编排（`方案编排` · Plan Weave）**：
+  - 支持像代码 PR Review 一样点击实验方案任意行挂载逐行批注（`必须修改` / `建议优化` / `待澄清`），并一键按批注自动修订升级方案版本（`v1 → v2…`）。
+  - 所有方案与 DAG 块持久化落盘至 `<项目目录>/.probelab/plans/<plan_id>/`（`plan.json / plan.md / state.json`），支持 `implementation` / `review (--isolated)` 块依赖门控、`maxReviewCycles` 审阅打回返工、一键导出为科研看板，并接入 `@` 科研引用图（`probelab://mission/...`、`probelab://plan/...`）。
 
 ---
 
@@ -163,6 +169,8 @@ ProbeLab/
 │   │   ├── storage.py               # SQLite 持久化（项目、会话、论文、图件、项目管道与知识卡）
 │   │   ├── config.py                # 双轨模型、多模型池、CLI 智能体、外观与隐私护盾配置
 │   │   ├── agents/
+│   │   │   ├── missions.py          # Round 5C: 科研冲刺 Missions、版本化验收契约与 --isolated 独立盲审评分
+│   │   │   ├── plan_weave.py        # Round 5C: 实验方案逐行行内批注、自动修订与文件落盘 DAG 门控
 │   │   │   ├── orchestrator.py      # Round 5B: 统帅 Lead 编排、--isolated 盲审隔离、科研看板与跨智能体 Handoff
 │   │   │   ├── harness.py           # Round 5A: 统一 @ 引用图、Herdr 调度台、上下文环、Side Chat 与工作区 Changes Diff
 │   │   │   ├── project_hub.py       # Round 4/4.5: 6 阶段项目管道与持续知识代谢引擎

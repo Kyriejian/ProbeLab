@@ -16,6 +16,7 @@ import {
   Cpu,
   Crown,
   EyeOff,
+  FileCheck2,
   FileSpreadsheet,
   FileText,
   FlaskConical,
@@ -52,6 +53,7 @@ import {
   SquarePen,
   Star,
   Sun,
+  Target,
   Terminal as TerminalIcon,
   Trash2,
   Users,
@@ -76,7 +78,9 @@ import { SideChatDrawer } from './components/SideChatDrawer';
 import { SplashIntro } from './components/SplashIntro';
 import { BrainstormStudio } from './pages/BrainstormStudio';
 import { ImageStudio } from './pages/ImageStudio';
+import { MissionsStudio } from './pages/MissionsStudio';
 import { PaperStudio } from './pages/PaperStudio';
+import { PlanWeaveStudio } from './pages/PlanWeaveStudio';
 import { ProjectHub } from './pages/ProjectHub';
 import { ResearchBoard } from './pages/ResearchBoard';
 import { SkillsLab } from './pages/SkillsLab';
@@ -1180,15 +1184,19 @@ export default function App() {
       ? '项目总控'
       : view === 'boards'
         ? '科研看板'
-        : view === 'brainstorm'
-          ? '头脑风暴'
-          : view === 'paper'
-            ? '论文工坊'
-            : view === 'images'
-              ? '科研绘图'
-              : view === 'skills'
-                ? '技能中心'
-                : activeConv?.title || (view === 'auto_discovery' ? '自主探索' : '新会话');
+        : view === 'missions'
+          ? '科研冲刺'
+          : view === 'plans'
+            ? '方案编排'
+            : view === 'brainstorm'
+              ? '头脑风暴'
+              : view === 'paper'
+                ? '论文工坊'
+                : view === 'images'
+                  ? '科研绘图'
+                  : view === 'skills'
+                    ? '技能中心'
+                    : activeConv?.title || (view === 'auto_discovery' ? '自主探索' : '新会话');
 
   const canSubmit = !disabled && (Boolean(inputText.trim()) || (workflowMode === 'reproduce_paper' && Boolean(paperUrlInput.trim())));
 
@@ -2243,6 +2251,34 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => switchWorkspace('missions')}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
+              style={{
+                color: view === 'missions' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                backgroundColor: view === 'missions' ? 'var(--dl-hover)' : undefined,
+                fontWeight: view === 'missions' ? 500 : 400,
+              }}
+            >
+              <Target className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+              <span>科研冲刺</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => switchWorkspace('plans')}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
+              style={{
+                color: view === 'plans' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                backgroundColor: view === 'plans' ? 'var(--dl-hover)' : undefined,
+                fontWeight: view === 'plans' ? 500 : 400,
+              }}
+            >
+              <FileCheck2 className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+              <span>方案编排</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => switchWorkspace('brainstorm')}
               className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
               style={{
@@ -2992,6 +3028,27 @@ export default function App() {
                 config={config}
                 cliAgents={cliAgents}
                 onOpenConversation={(cid) => void openConversation(cid)}
+                onShowToast={showToast}
+              />
+            </div>
+          ) : view === 'missions' ? (
+            <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
+              <MissionsStudio
+                projectId={activeProjectId}
+                config={config}
+                cliAgents={cliAgents}
+                onOpenConversation={(cid) => void openConversation(cid)}
+                onShowToast={showToast}
+              />
+            </div>
+          ) : view === 'plans' ? (
+            <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
+              <PlanWeaveStudio
+                projectId={activeProjectId}
+                config={config}
+                cliAgents={cliAgents}
+                onOpenConversation={(cid) => void openConversation(cid)}
+                onNavigateBoards={() => switchWorkspace('boards')}
                 onShowToast={showToast}
               />
             </div>

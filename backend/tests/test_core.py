@@ -1724,3 +1724,166 @@ def test_round5b_lead_blind_review_board_and_handoff() -> None:
 
 
 
+
+
+def test_round5c_missions_contracts_independent_eval_and_plan_weave() -> None:
+    """Round 5C: Scientific Missions (Contract + Independent Blind Eval + Metabolism) & Plan Weave (Inline Annotations + Disk DAG)."""
+    import shutil
+    from fastapi.testclient import TestClient
+    from app import storage
+    from app.main import app
+
+    pid = ""
+    proj_cwd = None
+    mission_id = ""
+    plan_id = ""
+    exported_board_id = ""
+    created_cids: list[str] = []
+    with TestClient(app) as client:
+        orig_cfg = client.get("/api/config").json()["config"]
+        try:
+            client.put(
+                "/api/config",
+                json={"chat": {"base_url": "https://api.openai.com/v1", "api_key": ""}, "privacy": {"mode": "shield"}},
+            )
+            proj = client.post("/api/projects", json={"name": "R5C Missions PlanWeave Test"}).json()["project"]
+            pid = proj["id"]
+            proj_cwd = Path(proj["cwd"])
+
+            # 1. Create Mission from template (repro_ablation -> 3 sprints with draft contracts)
+            m_resp = client.post(
+                "/api/missions",
+                json={
+                    "project_id": pid,
+                    "title": "固态电解质 GNN 复现冲刺",
+                    "objective": "完整复算基准指标并通过独立盲审验收",
+                    "template": "repro_ablation",
+                },
+            )
+            assert m_resp.status_code == 200
+            mission = m_resp.json()["mission"]
+            mission_id = mission["id"]
+            assert len(mission["sprints"]) == 3
+            s1 = mission["sprints"][0]
+
+            # 2. Edit & sign Sprint Contract v1
+            ctr_resp = client.put(
+                f"/api/missions/sprints/{s1['id']}/contract",
+                json={
+                    "status": "agreed",
+                    "criteria": [
+                        {"id": "c1", "label": "可复现实验脚本", "check": "工作区落盘 CSV 与脚本文件", "threshold": "文件落盘", "required": True},
+                        {"id": "c2", "label": "定量指标与统计检验", "check": "报告 RMSE/MAE 与 p < 0.05", "threshold": "含定量统计", "required": True},
+                        {"id": "c3", "label": "局限性披露", "check": "列出至少 2 条边界局限", "threshold": "含局限分析", "required": True},
+                    ],
+                },
+            )
+            assert ctr_resp.status_code == 200 and ctr_resp.json()["contract"]["status"] == "agreed"
+
+            # 3. Independent Evaluator FAILS when generator has no grounded output yet -> needs_rework
+            ev_fail = client.post(f"/api/missions/sprints/{s1['id']}/evaluate", json={})
+            assert ev_fail.status_code == 200
+            assert ev_fail.json()["evaluation"]["overall_passed"] is False
+            assert ev_fail.json()["mission"]["sprints"][0]["status"] == "needs_rework"
+
+            # 4. Seed realistic generator output + workspace file -> Independent Evaluator PASSES + promotes to Knowledge Metabolism!
+            gen_conv = client.post("/api/conversations", json={"project_id": pid, "title": "S1 Generator"}).json()["conversation"]
+            created_cids.append(gen_conv["id"])
+            (Path(gen_conv["cwd"]) / "repro_metrics.csv").write_text("model,mae\nours,0.019\nbaseline,0.031\n", encoding="utf-8")
+            storage.add_message(
+                gen_conv["id"],
+                "assistant",
+                (
+                    "已完成独立复算（DOI: 10.1038/s41524-024-01234-5）：主方法 MAE = 0.019 ± 0.002 eV/atom，"
+                    "显著优于强基线 0.031 ± 0.004 (paired Wilcoxon p = 0.004 < 0.05, 95% CI [0.009, 0.015])。"
+                    "结果表与脚本已写入工作区 repro_metrics.csv。局限性（Limitations）：在小样本 OOD 体系与高温相变区仍存在外推误差风险。"
+                ),
+            )
+            storage.update_mission_sprint(s1["id"], generator_conversation_id=gen_conv["id"], attempt_count=1)
+
+            ev_pass = client.post(f"/api/missions/sprints/{s1['id']}/evaluate", json={})
+            assert ev_pass.status_code == 200
+            assert ev_pass.json()["evaluation"]["overall_passed"] is True
+            assert ev_pass.json()["mission"]["sprints"][0]["status"] == "passed"
+            assert ev_pass.json()["mission"]["progress"]["passed"] == 1
+
+            k_cards = client.get(f"/api/projects/{pid}/knowledge").json()["cards"]
+            assert any("冲刺验收通过" in c["title"] for c in k_cards)
+
+            # 5. Plan Weave: Create plan -> verify crash-safe disk files (.probelab/plans/<id>/)
+            pl_resp = client.post(
+                "/api/plans",
+                json={"project_id": pid, "title": "五折交叉消融实验方案", "goal": "严格验证分子图网络泛化性"},
+            )
+            assert pl_resp.status_code == 200
+            plan = pl_resp.json()["plan"]
+            plan_id = plan["id"]
+            disk_dir = Path(plan["disk_dir"])
+            assert (disk_dir / "plan.json").is_file()
+            assert (disk_dir / "plan.md").is_file()
+            assert (disk_dir / "state.json").is_file()
+
+            # 6. Line-by-Line Inline Annotation -> Revise Plan (v1 -> v2, resolves open annotations)
+            ann_resp = client.post(
+                f"/api/plans/{plan_id}/annotations",
+                json={"line_number": 5, "comment": "请明确改用 5 折分层划分并记录随机种子 42/43/44", "severity": "must_fix"},
+            )
+            assert ann_resp.status_code == 200 and ann_resp.json()["plan"]["stats"]["open_annotations"] == 1
+
+            rev_resp = client.post(f"/api/plans/{plan_id}/revise", json={})
+            assert rev_resp.status_code == 200
+            rev_plan = rev_resp.json()["plan"]
+            assert rev_plan["version"] == 2
+            assert rev_plan["stats"]["open_annotations"] == 0
+            assert "5 折分层划分" in rev_plan["plan_md"]
+
+            # 7. DAG Dependency Gating & Review Cycles
+            blk1_id = rev_plan["blocks"][0]["id"]
+            blk2_id = rev_plan["blocks"][1]["id"]
+            assert client.post(f"/api/plans/{plan_id}/blocks/{blk2_id}/execute", json={}).status_code == 400
+
+            r_fail = client.post(f"/api/plans/{plan_id}/blocks/{blk1_id}/review", json={"passed": False, "notes": "补充基线表"})
+            assert r_fail.status_code == 200 and r_fail.json()["plan"]["blocks"][0]["status"] == "rework"
+            assert r_fail.json()["plan"]["blocks"][0]["review_cycles"] == 1
+
+            r_pass = client.post(f"/api/plans/{plan_id}/blocks/{blk1_id}/review", json={"passed": True, "notes": "已核验通过"})
+            assert r_pass.status_code == 200
+            assert r_pass.json()["plan"]["blocks"][0]["status"] == "passed"
+            assert r_pass.json()["plan"]["blocks"][1]["status"] == "ready"
+
+            # 8. Export Plan Weave DAG -> Research Board & @-Reference resolution for mission/plan
+            exp_resp = client.post(f"/api/plans/{plan_id}/export-board")
+            assert exp_resp.status_code == 200
+            exported_board_id = exp_resp.json()["board"]["id"]
+            assert len(exp_resp.json()["board"]["cards"]) == len(rev_plan["blocks"])
+
+            ref_m = client.get(f"/api/references/search?project_id={pid}&kind=mission").json()["items"]
+            ref_p = client.get(f"/api/references/search?project_id={pid}&kind=plan").json()["items"]
+            assert any(x["uri"] == f"probelab://mission/{mission_id}" for x in ref_m)
+            assert any(x["uri"] == f"probelab://plan/{plan_id}" for x in ref_p)
+        finally:
+            if exported_board_id:
+                client.delete(f"/api/boards/{exported_board_id}")
+            if mission_id:
+                client.delete(f"/api/missions/{mission_id}")
+            if plan_id:
+                client.delete(f"/api/plans/{plan_id}")
+            if created_cids:
+                client.post("/api/conversations/batch-delete", json={"ids": created_cids})
+            if pid:
+                with storage.get_conn() as conn:
+                    conn.execute("DELETE FROM research_missions WHERE project_id=?", (pid,))
+                    conn.execute("DELETE FROM research_plans WHERE project_id=?", (pid,))
+                    conn.execute("DELETE FROM research_boards WHERE project_id=?", (pid,))
+                    conn.execute("DELETE FROM knowledge_cards WHERE project_id=?", (pid,))
+                    conn.execute("DELETE FROM project_pipelines WHERE project_id=?", (pid,))
+                    conn.execute("DELETE FROM projects WHERE id=?", (pid,))
+            if proj_cwd and proj_cwd.exists():
+                shutil.rmtree(proj_cwd, ignore_errors=True)
+            client.put(
+                "/api/config",
+                json={
+                    "chat": {"base_url": orig_cfg["chat"]["base_url"], "model": orig_cfg["chat"]["model"]},
+                    "privacy": {"mode": orig_cfg["privacy"]["mode"]},
+                },
+            )

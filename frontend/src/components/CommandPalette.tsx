@@ -4,6 +4,7 @@ import {
   BookOpen,
   Clock,
   Compass,
+  FileCheck2,
   FileText,
   FlaskConical,
   FolderKanban,
@@ -20,6 +21,7 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
+  Target,
   Terminal,
   X,
 } from 'lucide-react';
@@ -118,6 +120,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         hint: '多 Agent 并发任务看板：待办 / 进行中 / 审阅 / 完成',
         icon: <KanbanSquare className="h-4 w-4" />,
         run: () => onNavigate('boards'),
+      },
+      {
+        key: 'act:missions',
+        section: '快捷功能',
+        label: '科研冲刺 (Missions & 独立盲审验收)',
+        hint: '版本化验收契约、执行器推进与独立 --isolated 逐条打分',
+        icon: <Target className="h-4 w-4" />,
+        run: () => onNavigate('missions'),
+      },
+      {
+        key: 'act:plans',
+        section: '快捷功能',
+        label: '方案编排 (Plan Weave & 行内批注)',
+        hint: '逐行实验方案审阅批注、一键修订与文件落盘 DAG 门控',
+        icon: <FileCheck2 className="h-4 w-4" />,
+        run: () => onNavigate('plans'),
       },
       {
         key: 'act:projects',

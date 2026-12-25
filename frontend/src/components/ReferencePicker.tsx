@@ -3,11 +3,13 @@ import {
   Blocks,
   BookOpen,
   FileBarChart2,
+  FileCheck2,
   FileText,
   Lightbulb,
   Loader2,
   MessageSquare,
   Sparkles,
+  Target,
   Terminal,
 } from 'lucide-react';
 import { api } from '../api';
@@ -31,6 +33,8 @@ const KIND_ICON: Record<ReferenceKind, React.ReactNode> = {
   thread: <MessageSquare className="h-3.5 w-3.5 text-zinc-500 shrink-0" />,
   cli: <Terminal className="h-3.5 w-3.5 text-indigo-500 shrink-0" />,
   skill: <Blocks className="h-3.5 w-3.5 text-cyan-500 shrink-0" />,
+  mission: <Target className="h-3.5 w-3.5 text-rose-500 shrink-0" />,
+  plan: <FileCheck2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />,
 };
 
 export const ReferencePicker: React.FC<Props> = ({
@@ -112,6 +116,8 @@ export const ReferencePicker: React.FC<Props> = ({
     { id: 'paper', label: '论文' },
     { id: 'figure', label: '图件' },
     { id: 'brainstorm', label: '头脑风暴' },
+    { id: 'mission', label: '冲刺' },
+    { id: 'plan', label: '方案' },
     { id: 'cli', label: 'CLI' },
     { id: 'skill', label: '技能' },
   ];

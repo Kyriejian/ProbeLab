@@ -1,4 +1,14 @@
-export type AppView = 'auto_discovery' | 'projects' | 'boards' | 'brainstorm' | 'focused' | 'paper' | 'images' | 'skills';
+export type AppView =
+  | 'auto_discovery'
+  | 'projects'
+  | 'boards'
+  | 'missions'
+  | 'plans'
+  | 'brainstorm'
+  | 'focused'
+  | 'paper'
+  | 'images'
+  | 'skills';
 
 export interface WorkflowControl {
   key: string;
@@ -1096,7 +1106,9 @@ export type ReferenceKind =
   | 'brainstorm'
   | 'thread'
   | 'cli'
-  | 'skill';
+  | 'skill'
+  | 'mission'
+  | 'plan';
 
 export interface ReferenceItem {
   uri: string;
@@ -1261,4 +1273,151 @@ export interface ResearchBoardItem {
   updated_at: number;
   cards: BoardCardItem[];
   counts: Record<BoardColumnStatus, number>;
+}
+
+// ---- Round 5C: Scientific Missions & Plan Weave ----
+
+export interface SprintCriterion {
+  id: string;
+  label: string;
+  check: string;
+  threshold: string;
+  required: boolean;
+}
+
+export interface SprintContract {
+  id: string;
+  sprint_id: string;
+  version: number;
+  criteria: SprintCriterion[];
+  negotiation_log: { ts: number; actor: string; note: string }[];
+  status: 'draft' | 'agreed' | 'revised';
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SprintGradeItem {
+  criterion_id: string;
+  label: string;
+  score: number;
+  passed: boolean;
+  required: boolean;
+  evidence: string;
+  critique: string;
+}
+
+export interface SprintEvaluation {
+  id: string;
+  sprint_id: string;
+  contract_id: string;
+  attempt_number: number;
+  generator_conversation_id: string;
+  evaluator_conversation_id: string;
+  grades: SprintGradeItem[];
+  overall_score: number;
+  overall_passed: boolean;
+  feedback_summary: string;
+  evaluator_mode: string;
+  created_at: number;
+}
+
+export type MissionSprintStatus =
+  | 'pending'
+  | 'contract_draft'
+  | 'running'
+  | 'evaluating'
+  | 'needs_rework'
+  | 'passed';
+
+export interface MissionSprint {
+  id: string;
+  mission_id: string;
+  sprint_number: number;
+  title: string;
+  description: string;
+  status: MissionSprintStatus;
+  generator_conversation_id: string;
+  evaluator_conversation_id: string;
+  attempt_count: number;
+  max_attempts: number;
+  contracts: SprintContract[];
+  active_contract: SprintContract | null;
+  evaluations: SprintEvaluation[];
+  latest_evaluation: SprintEvaluation | null;
+  generator_running?: boolean;
+  generator_elapsed_s?: number;
+  generator_preview?: string;
+  workspace_files?: string[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ResearchMission {
+  id: string;
+  project_id: string;
+  title: string;
+  objective: string;
+  status: 'active' | 'completed' | 'paused';
+  generator_runtime_kind: 'native' | 'cli';
+  generator_engine_id: string;
+  evaluator_runtime_kind: 'native' | 'cli';
+  evaluator_engine_id: string;
+  shared_summary: string;
+  sprints: MissionSprint[];
+  progress: { total: number; passed: number; percent: number };
+  created_at: number;
+  updated_at: number;
+}
+
+export interface PlanAnnotation {
+  id: string;
+  line_number: number;
+  quote: string;
+  comment: string;
+  severity: 'must_fix' | 'suggestion' | 'question';
+  author: string;
+  status: 'open' | 'resolved';
+  created_at: number;
+}
+
+export interface PlanBlock {
+  id: string;
+  kind: 'implementation' | 'review';
+  title: string;
+  brief: string;
+  depends_on: string[];
+  acceptance_criteria: string[];
+  runtime_kind: 'native' | 'cli';
+  engine_id: string;
+  status: 'pending' | 'ready' | 'running' | 'in_review' | 'rework' | 'passed' | 'blocked';
+  conversation_id: string;
+  review_cycles: number;
+  max_review_cycles: number;
+  result_summary: string;
+  review_notes: string;
+  running?: boolean;
+  deps_satisfied?: boolean;
+}
+
+export interface ResearchPlan {
+  id: string;
+  project_id: string;
+  conversation_id: string;
+  title: string;
+  goal: string;
+  status: 'draft' | 'in_review' | 'approved' | 'executing' | 'completed' | 'archived';
+  version: number;
+  plan_md: string;
+  blocks: PlanBlock[];
+  annotations: PlanAnnotation[];
+  revisions: { version: number; ts: number; summary: string; addressed_count?: number; used_model?: boolean }[];
+  disk_dir: string;
+  stats: {
+    total_blocks: number;
+    passed_blocks: number;
+    open_annotations: number;
+    total_annotations: number;
+  };
+  created_at: number;
+  updated_at: number;
 }

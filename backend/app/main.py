@@ -19,7 +19,7 @@ from .agents.llm_client import list_models, test_connection
 from .agents.paper_studio import DISCIPLINES, list_venues
 from .agents.pipelines import CASE_GALLERY, NOVIX_FIVE_AGENTS, WORKFLOW_MODES
 from .agents.runtime import execute_conversation_turn, resume_research
-from .agents import background, brainstorm, cli_agents, council, discovery, exploration, harness, literature, orchestrator, paper_audit, paper_studio, privacy, project_hub
+from .agents import background, brainstorm, cli_agents, council, discovery, exploration, harness, literature, missions, orchestrator, paper_audit, paper_studio, plan_weave, privacy, project_hub
 from .agents.tools import ToolExecutor
 from .config import (
     APP_ROOT,
@@ -1070,6 +1070,317 @@ async def api_send_board_card_feedback(card_id: str, req: CardFeedbackReq) -> di
 def api_gather_board_threads(board_id: str) -> dict[str, Any]:
     try:
         return orchestrator.gather_active_threads(board_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ---- Round 5C: Scientific Missions (Sprint Contracts & Independent Blind Evaluations) ----
+
+class CreateMissionReq(BaseModel):
+    project_id: str = "default"
+    title: str = Field(..., min_length=1, max_length=160)
+    objective: str = ""
+    template: str = "full_research"
+    generator_runtime_kind: str = "native"
+    generator_engine_id: str = "primary"
+    evaluator_runtime_kind: str = "native"
+    evaluator_engine_id: str = "primary"
+
+
+class UpdateMissionReq(BaseModel):
+    title: str | None = None
+    objective: str | None = None
+    status: str | None = None
+    generator_runtime_kind: str | None = None
+    generator_engine_id: str | None = None
+    evaluator_runtime_kind: str | None = None
+    evaluator_engine_id: str | None = None
+    shared_summary: str | None = None
+
+
+class CreateSprintReq(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    description: str = ""
+    max_attempts: int = 3
+    criteria: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SaveContractReq(BaseModel):
+    criteria: list[dict[str, Any]] = Field(default_factory=list)
+    status: str = "agreed"
+    note: str = ""
+    bump_version: bool = False
+
+
+class RunSprintReq(BaseModel):
+    extra_instruction: str = ""
+    permission_mode: str = "workspace"
+
+
+class EvaluateSprintReq(BaseModel):
+    evaluator_model_id: str = ""
+    manual_note: str = ""
+    force_verdict: str = ""
+
+
+@app.get("/api/missions/templates")
+def api_mission_templates() -> dict[str, Any]:
+    return {"templates": missions.MISSION_TEMPLATES}
+
+
+@app.get("/api/missions")
+def api_list_missions(project_id: str | None = None) -> dict[str, Any]:
+    return {"missions": missions.list_missions_synced(project_id=project_id)}
+
+
+@app.post("/api/missions")
+def api_create_mission(req: CreateMissionReq) -> dict[str, Any]:
+    m = missions.create_mission_from_template(**req.model_dump())
+    return {"mission": m}
+
+
+@app.get("/api/missions/{mission_id}")
+def api_get_mission(mission_id: str) -> dict[str, Any]:
+    try:
+        return {"mission": missions.get_mission_synced(mission_id)}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.patch("/api/missions/{mission_id}")
+def api_update_mission(mission_id: str, req: UpdateMissionReq) -> dict[str, Any]:
+    updated = storage.update_mission(mission_id, **req.model_dump(exclude_none=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="找不到该科研冲刺。")
+    return {"mission": missions.get_mission_synced(mission_id)}
+
+
+@app.delete("/api/missions/{mission_id}")
+def api_delete_mission(mission_id: str) -> dict[str, Any]:
+    return {"deleted": storage.delete_mission(mission_id)}
+
+
+@app.post("/api/missions/{mission_id}/sprints")
+def api_create_mission_sprint(mission_id: str, req: CreateSprintReq) -> dict[str, Any]:
+    if not storage.get_mission(mission_id):
+        raise HTTPException(status_code=404, detail="找不到该科研冲刺。")
+    sp = storage.create_mission_sprint(
+        mission_id=mission_id,
+        title=req.title,
+        description=req.description,
+        max_attempts=req.max_attempts,
+        criteria=req.criteria or [
+            {"id": "c1", "label": "可核验证据输出", "check": "产出可复现的定量指标或文献溯源", "threshold": "零编造证据", "required": True}
+        ],
+    )
+    return {"sprint": sp, "mission": missions.get_mission_synced(mission_id)}
+
+
+@app.put("/api/missions/sprints/{sprint_id}/contract")
+def api_save_sprint_contract(sprint_id: str, req: SaveContractReq) -> dict[str, Any]:
+    sp = storage.get_mission_sprint(sprint_id)
+    if not sp:
+        raise HTTPException(status_code=404, detail="找不到该冲刺阶段。")
+    contract = storage.save_sprint_contract(
+        sprint_id=sprint_id,
+        criteria=req.criteria,
+        status=req.status,
+        note=req.note,
+        bump_version=req.bump_version,
+    )
+    return {"contract": contract, "mission": missions.get_mission_synced(sp["mission_id"])}
+
+
+@app.post("/api/missions/sprints/{sprint_id}/run")
+async def api_run_mission_sprint(sprint_id: str, req: RunSprintReq) -> dict[str, Any]:
+    try:
+        return await missions.run_sprint_generator(
+            sprint_id,
+            extra_instruction=req.extra_instruction,
+            permission_mode=req.permission_mode,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/missions/sprints/{sprint_id}/evaluate")
+async def api_evaluate_mission_sprint(sprint_id: str, req: EvaluateSprintReq) -> dict[str, Any]:
+    try:
+        return await missions.evaluate_sprint_independent(
+            sprint_id,
+            evaluator_model_id=req.evaluator_model_id,
+            manual_note=req.manual_note,
+            force_verdict=req.force_verdict,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except privacy.PrivacyBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---- Round 5C: Scientific Plan Weave (Line-by-Line Protocol Review & DAG Blocks) ----
+
+class CreatePlanReq(BaseModel):
+    project_id: str = "default"
+    conversation_id: str = ""
+    title: str = Field(..., min_length=1, max_length=160)
+    goal: str = ""
+    plan_md: str = ""
+    blocks: list[dict[str, Any]] | None = None
+
+
+class UpdatePlanReq(BaseModel):
+    title: str | None = None
+    goal: str | None = None
+    status: str | None = None
+    plan_md: str | None = None
+    blocks: list[dict[str, Any]] | None = None
+
+
+class AddAnnotationReq(BaseModel):
+    line_number: int = Field(..., ge=1)
+    comment: str = Field(..., min_length=1, max_length=1000)
+    quote: str = ""
+    severity: str = "must_fix"
+
+
+class UpdateAnnotationReq(BaseModel):
+    status: str | None = None
+    comment: str | None = None
+
+
+class RevisePlanReq(BaseModel):
+    model_profile_id: str = ""
+    extra_note: str = ""
+
+
+class AddPlanBlockReq(BaseModel):
+    title: str = Field(..., min_length=1, max_length=140)
+    brief: str = ""
+    kind: str = "implementation"
+    depends_on: list[str] = Field(default_factory=list)
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    runtime_kind: str = "native"
+    engine_id: str = "primary"
+    max_review_cycles: int = 2
+
+
+class ExecuteBlockReq(BaseModel):
+    permission_mode: str = "workspace"
+
+
+class ReviewBlockReq(BaseModel):
+    passed: bool
+    notes: str = ""
+
+
+@app.get("/api/plans")
+def api_list_plans(project_id: str | None = None) -> dict[str, Any]:
+    return {"plans": plan_weave.list_plans_synced(project_id=project_id)}
+
+
+@app.post("/api/plans")
+def api_create_plan(req: CreatePlanReq) -> dict[str, Any]:
+    return {"plan": plan_weave.create_plan(**req.model_dump())}
+
+
+@app.get("/api/plans/{plan_id}")
+def api_get_plan(plan_id: str) -> dict[str, Any]:
+    try:
+        return {"plan": plan_weave.get_plan_synced(plan_id)}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.patch("/api/plans/{plan_id}")
+def api_update_plan(plan_id: str, req: UpdatePlanReq) -> dict[str, Any]:
+    try:
+        return {"plan": plan_weave.update_plan_content(plan_id, **req.model_dump(exclude_none=True))}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/plans/{plan_id}")
+def api_delete_plan(plan_id: str) -> dict[str, Any]:
+    return {"deleted": storage.delete_research_plan(plan_id)}
+
+
+@app.post("/api/plans/{plan_id}/annotations")
+def api_add_plan_annotation(plan_id: str, req: AddAnnotationReq) -> dict[str, Any]:
+    try:
+        return plan_weave.add_inline_annotation(plan_id, **req.model_dump())
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/plans/{plan_id}/annotations/{annotation_id}")
+def api_update_plan_annotation(plan_id: str, annotation_id: str, req: UpdateAnnotationReq) -> dict[str, Any]:
+    try:
+        return plan_weave.update_inline_annotation(plan_id, annotation_id, status=req.status, comment=req.comment)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/plans/{plan_id}/annotations/{annotation_id}")
+def api_delete_plan_annotation(plan_id: str, annotation_id: str) -> dict[str, Any]:
+    try:
+        return plan_weave.update_inline_annotation(plan_id, annotation_id, delete=True)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/plans/{plan_id}/revise")
+async def api_revise_plan(plan_id: str, req: RevisePlanReq) -> dict[str, Any]:
+    try:
+        return await plan_weave.revise_plan_from_annotations(
+            plan_id,
+            model_profile_id=req.model_profile_id,
+            extra_note=req.extra_note,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except privacy.PrivacyBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/plans/{plan_id}/blocks")
+def api_add_plan_block(plan_id: str, req: AddPlanBlockReq) -> dict[str, Any]:
+    try:
+        return plan_weave.add_plan_block(plan_id, **req.model_dump())
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/plans/{plan_id}/blocks/{block_id}/execute")
+async def api_execute_plan_block(plan_id: str, block_id: str, req: ExecuteBlockReq) -> dict[str, Any]:
+    try:
+        return await plan_weave.execute_plan_block(plan_id, block_id, permission_mode=req.permission_mode)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/plans/{plan_id}/blocks/{block_id}/review")
+def api_review_plan_block(plan_id: str, block_id: str, req: ReviewBlockReq) -> dict[str, Any]:
+    try:
+        return plan_weave.review_plan_block(plan_id, block_id, passed=req.passed, notes=req.notes)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/plans/{plan_id}/export-board")
+def api_export_plan_to_board(plan_id: str) -> dict[str, Any]:
+    try:
+        return plan_weave.export_plan_to_board(plan_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
