@@ -14,6 +14,7 @@ import {
   FileText,
   Folder,
   FolderArchive,
+  GitCompare,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -28,7 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { PptxPreviewData, WorkspaceFileContent, WorkspaceFileItem } from '../types';
+import type { PptxPreviewData, WorkspaceChangesResponse, WorkspaceFileContent, WorkspaceFileItem } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { MeshViewer } from './viewers/MeshViewer';
 import { MoleculeViewer } from './viewers/MoleculeViewer';
@@ -41,7 +42,7 @@ interface Props {
   onSelectPath: (path: string | null) => void;
   onClose: () => void;
   refreshSignal: number;
-  initialTab?: 'preview' | 'terminal';
+  initialTab?: 'preview' | 'changes' | 'terminal';
 }
 
 const TablePreview: React.FC<{ content: string; isTsv: boolean }> = ({ content, isTsv }) => {
@@ -218,11 +219,31 @@ export const SplitFileWorkbench: React.FC<Props> = ({
   const [seeding, setSeeding] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [showTree, setShowTree] = useState(true);
-  const [activeTab, setActiveTab] = useState<'preview' | 'terminal'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'preview' | 'changes' | 'terminal'>(initialTab);
+  const [changes, setChanges] = useState<WorkspaceChangesResponse | null>(null);
+  const [changesLoading, setChangesLoading] = useState(false);
 
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
+
+  const loadChanges = async () => {
+    setChangesLoading(true);
+    try {
+      const data = await api.getWorkspaceChanges(conversationId);
+      setChanges(data);
+    } catch {
+      setChanges(null);
+    } finally {
+      setChangesLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'changes') {
+      void loadChanges();
+    }
+  }, [activeTab, conversationId, refreshSignal]);
 
   const loadTree = async () => {
     try {
@@ -389,7 +410,7 @@ export const SplitFileWorkbench: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setActiveTab('preview')}
-              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 whitespace-nowrap transition"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 whitespace-nowrap transition"
               style={{
                 background: activeTab === 'preview' ? 'var(--dl-card)' : 'transparent',
                 color: activeTab === 'preview' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
@@ -400,13 +421,27 @@ export const SplitFileWorkbench: React.FC<Props> = ({
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('changes')}
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 whitespace-nowrap transition"
+              style={{
+                background: activeTab === 'changes' ? 'var(--dl-card)' : 'transparent',
+                color: activeTab === 'changes' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                fontWeight: activeTab === 'changes' ? 500 : 400,
+              }}
+              title="查看工作区文件变更与 Git Diff (Ctrl+D)"
+            >
+              <GitCompare className="h-3.5 w-3.5 shrink-0" /> 变更
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('terminal')}
-              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 whitespace-nowrap transition"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 whitespace-nowrap transition"
               style={{
                 background: activeTab === 'terminal' ? 'var(--dl-card)' : 'transparent',
                 color: activeTab === 'terminal' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
                 fontWeight: activeTab === 'terminal' ? 500 : 400,
               }}
+              title="内置科研终端 (Ctrl+J)"
             >
               <TerminalIcon className="h-3.5 w-3.5 shrink-0" /> 终端
             </button>
@@ -608,6 +643,110 @@ export const SplitFileWorkbench: React.FC<Props> = ({
           <div className="flex-1 overflow-auto p-5">
             {activeTab === 'terminal' ? (
               <WorkspaceTerminal conversationId={conversationId} onCommandComplete={() => loadTree()} />
+            ) : activeTab === 'changes' ? (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[13.5px]">
+                    <GitCompare className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+                    <span className="font-semibold" style={{ color: 'var(--dl-text)' }}>
+                      {changes?.mode === 'git' ? `Git 变更 (${changes.branch || 'HEAD'})` : '工作区最新产物与文件变更'}
+                    </span>
+                    <span className="text-[12px] font-mono" style={{ color: 'var(--dl-text-muted)' }}>
+                      {changes?.files.length || 0} 个文件
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadChanges()}
+                    className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12.5px] hover:bg-[var(--dl-hover)]"
+                    style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${changesLoading ? 'animate-spin' : ''}`} /> 刷新变更
+                  </button>
+                </div>
+
+                {changesLoading && !changes ? (
+                  <div className="py-10 flex items-center justify-center gap-2 text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                    <Loader2 className="h-4 w-4 animate-spin" /> 正在扫描工作区变更…
+                  </div>
+                ) : !changes || changes.files.length === 0 ? (
+                  <div
+                    className="rounded-2xl border border-dashed p-8 text-center text-[13.5px]"
+                    style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
+                  >
+                    当前工作区尚无改动文件。运行代码、生成科研图表或修改 LaTeX 后将自动在此追踪。
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-1">
+                      {changes.files.map((f) => (
+                        <button
+                          key={f.path}
+                          type="button"
+                          onClick={() => {
+                            onSelectPath(f.path);
+                            setActiveTab('preview');
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition hover:border-[var(--dl-accent)]"
+                          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold ${
+                                f.status.includes('D')
+                                  ? 'bg-rose-500/15 text-rose-600'
+                                  : f.status.includes('A') || f.status.includes('?')
+                                    ? 'bg-emerald-500/15 text-emerald-600'
+                                    : 'bg-amber-500/15 text-amber-600'
+                              }`}
+                            >
+                              {f.status}
+                            </span>
+                            <span className="text-[13px] font-mono truncate" style={{ color: 'var(--dl-text)' }}>
+                              {f.path}
+                            </span>
+                          </span>
+                          {f.size > 0 && (
+                            <span className="text-[11.5px] font-mono shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+                              {(f.size / 1024).toFixed(1)} KB
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+
+                    {changes.diff && (
+                      <div
+                        className="rounded-2xl border overflow-hidden"
+                        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                      >
+                        <div
+                          className="px-3.5 py-2 border-b text-[12px] font-mono"
+                          style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
+                        >
+                          Unified Diff
+                        </div>
+                        <pre className="p-3.5 text-[12px] leading-relaxed font-mono overflow-x-auto max-h-[52vh]">
+                          {changes.diff.split('\n').map((line, i) => {
+                            const cls = line.startsWith('+') && !line.startsWith('+++')
+                              ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 block'
+                              : line.startsWith('-') && !line.startsWith('---')
+                                ? 'text-rose-700 dark:text-rose-300 bg-rose-500/10 block'
+                                : line.startsWith('@@')
+                                  ? 'text-sky-600 dark:text-sky-400 block'
+                                  : 'block';
+                            return (
+                              <span key={i} className={cls}>
+                                {line || ' '}
+                              </span>
+                            );
+                          })}
+                        </pre>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
             ) : loading ? (
               <div className="h-full flex items-center justify-center text-[14px] gap-2" style={{ color: 'var(--dl-text-muted)' }}>
                 <Loader2 className="h-4 w-4 animate-spin" /> 正在加载文件…

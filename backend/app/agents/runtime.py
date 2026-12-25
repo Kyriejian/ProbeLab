@@ -23,7 +23,7 @@ from .privacy import is_local_url
 from ..files.workspace_fs import resolve_safe_path
 from .paper_studio import build_latex_skeleton, get_venue
 from .pipelines import get_workflow_mode
-from . import cli_agents, council, discovery, exploration, parallel, pacing, project_hub, stages
+from . import cli_agents, council, discovery, exploration, harness, parallel, pacing, project_hub, stages
 from .tools import ToolExecutor, is_destructive_command, tool_definitions
 
 
@@ -143,6 +143,17 @@ async def _run_react_loop(
     for turn in range(1, max_turns + 1):
         if run_state.cancel_event.is_set():
             break
+
+        # Drain any live user Steer instructions injected mid-run (Alma Harness Steer)
+        steers = event_bus.drain_steers(conversation_id)
+        if steers:
+            conv_msgs.append(
+                {
+                    "role": "user",
+                    "content": "【用户实时纠偏 Steer（请立即优先遵循以下最新指令调整当前步骤）】\n"
+                    + "\n".join(f"- {s}" for s in steers),
+                }
+            )
 
         # A resumed watch already has the same round's observations in stage_input.
         # Keep the preparation summary bounded. The work stage may still update the evidence.
@@ -557,6 +568,12 @@ async def _run_background_turn(
         # Build message history (bounded for context hygiene)
         chat_messages = history_messages(history, cfg.chat.context_window, len(system_prompt) + len(user_text))
         prompt_with_attachments = user_text
+        try:
+            ref_block = harness.extract_and_render_references(user_text)
+            if ref_block:
+                prompt_with_attachments += "\n\n" + ref_block
+        except Exception:
+            pass
         if attachments:
             prompt_with_attachments += "\n\n【工作区附件文件】\n" + "\n".join(f"- `{a}`" for a in attachments)
         chat_messages.append({"role": "user", "content": prompt_with_attachments})
@@ -632,6 +649,8 @@ async def _run_background_turn(
             agent_cfg = cli_agents.get_cli_agent(cfg, agent_id)
             if not agent_cfg:
                 raise ValueError(f"未找到编号为 `{agent_id}` 的 CLI 智能体配置。")
+            run_state.runtime_kind = "cli"
+            run_state.agent_label = agent_cfg.name
             cli_model = str(mode_params.get("cli_model") or agent_cfg.default_model or "")
             cli_effort = str(mode_params.get("cli_effort") or agent_cfg.effort or "high")
             cli_perm = str(mode_params.get("cli_permission") or agent_cfg.permission_mode or "workspace")

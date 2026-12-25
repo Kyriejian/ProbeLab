@@ -1429,6 +1429,136 @@ def test_round4_project_pipeline_and_knowledge_metabolism(monkeypatch):
             )
 
 
+def test_round5a_alma_harness_shell(monkeypatch):
+    """Round 5A: Alma-inspired dual dispatch monitor, @-references, context ring, steer, side-chat, and changes diff."""
+    import shutil
+    from app import storage
+    from app.agents import harness
+    from app.agents.llm_client import LLMResponse
+    from app.sse.bus import event_bus
+
+    with TestClient(app) as client:
+        orig_cfg = client.get("/api/config").json()["config"]
+        pid = None
+        cid = None
+        proj_cwd = None
+        try:
+            proj = client.post("/api/projects", json={"name": "R5A Harness Lab"}).json()["project"]
+            pid = proj["id"]
+            proj_cwd = Path(proj["cwd"])
+
+            conv = client.post("/api/conversations", json={"title": "R5A Main Experiment", "project_id": pid}).json()["conversation"]
+            cid = conv["id"]
+
+            # 1. Thread metadata merge (pinned, favorite, thread_status) preserves prior keys
+            p1 = client.patch(f"/api/conversations/{cid}", json={"metadata": {"pinned": True, "favorite": True}})
+            assert p1.status_code == 200
+            p2 = client.patch(f"/api/conversations/{cid}", json={"metadata": {"thread_status": "done"}})
+            assert p2.status_code == 200
+            meta = p2.json()["conversation"]["metadata"]
+            assert meta["pinned"] is True and meta["favorite"] is True and meta["thread_status"] == "done"
+
+            # 2. Seed a knowledge card and a workspace file -> test unified @-reference search, resolve & prompt rendering
+            kc = client.post(
+                f"/api/projects/{pid}/knowledge",
+                json={
+                    "card_type": "verified_finding",
+                    "title": "Solid Electrolyte Stability Window",
+                    "summary": "LPSCl maintains stability up to 4.25 V against Li-In.",
+                    "pinned": True,
+                },
+            ).json()["card"]
+            wf = client.put(
+                f"/api/conversations/{cid}/files/write",
+                json={"path": "scripts/ablation.py", "content": "print('MAE=0.021')\n"},
+            )
+            assert wf.status_code == 200
+
+            ref_search = client.get(f"/api/references/search?project_id={pid}&conversation_id={cid}&query=Stability")
+            assert ref_search.status_code == 200
+            uris = [it["uri"] for it in ref_search.json()["items"]]
+            assert f"probelab://knowledge/{kc['id']}" in uris
+
+            file_search = client.get(f"/api/references/search?project_id={pid}&conversation_id={cid}&kind=file")
+            assert file_search.status_code == 200
+            assert any("ablation.py" in it["label"] for it in file_search.json()["items"])
+
+            res_resp = client.post(
+                "/api/references/resolve",
+                json={"uris": [f"probelab://knowledge/{kc['id']}", f"probelab://file/{cid}/scripts/ablation.py"], "full": True},
+            )
+            assert res_resp.status_code == 200 and res_resp.json()["count"] == 2
+            rendered = harness.extract_and_render_references(
+                f"Check @[Stability](probelab://knowledge/{kc['id']}) and @[ablation.py](probelab://file/{cid}/scripts/ablation.py)"
+            )
+            assert "<referenced_objects>" in rendered and "4.25 V" in rendered and "MAE=0.021" in rendered
+
+            # 3. Context Usage Ring telemetry
+            ctx_u = client.get(f"/api/conversations/{cid}/context-usage")
+            assert ctx_u.status_code == 200
+            cu = ctx_u.json()
+            assert cu["used_tokens"] > 0 and cu["active_knowledge_cards"] >= 1
+
+            # 4. Workspace Changes tab (non-git scientific sandbox)
+            chg = client.get(f"/api/conversations/{cid}/changes")
+            assert chg.status_code == 200
+            assert any(f["path"] == "scripts/ablation.py" for f in chg.json()["files"])
+
+            # 5. Steer endpoint: 409 when idle, 200 + drain when active; Dispatch snapshot includes active run
+            assert client.post(f"/api/conversations/{cid}/steer", json={"text": "Focus on OOD split"}).status_code == 409
+            event_bus.start_run(cid, "run_r5a", "msg_r5a")
+            try:
+                st_ok = client.post(f"/api/conversations/{cid}/steer", json={"text": "Focus on OOD split"})
+                assert st_ok.status_code == 200 and st_ok.json()["ok"] is True
+                disp = client.get("/api/harness/dispatch")
+                assert disp.status_code == 200
+                dj = disp.json()
+                assert dj["counts"]["working"] >= 1
+                assert any(x["conversation_id"] == cid and x["steer_count"] == 1 for x in dj["working"])
+                drained = event_bus.drain_steers(cid)
+                assert drained == ["Focus on OOD split"]
+            finally:
+                event_bus.finish_run(cid, status="completed")
+
+            # 6. Side Chat: offline zero-key fallback, local_only 403 block, mocked LLM does NOT pollute main thread!
+            client.put("/api/config", json={"chat": {"base_url": "https://api.openai.com/v1", "api_key": ""}, "privacy": {"mode": "shield"}})
+            sc_off = client.post(f"/api/conversations/{cid}/side-chat", json={"question": "Explain LPSCl stability"})
+            assert sc_off.status_code == 200 and sc_off.json()["used_model"] is False
+
+            client.put("/api/config", json={"chat": {"base_url": "https://api.openai.com/v1", "api_key": "sk-dummy"}, "privacy": {"mode": "local_only"}})
+            assert client.post(f"/api/conversations/{cid}/side-chat", json={"question": "Test block"}).status_code == 403
+
+            client.put("/api/config", json={"chat": {"base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5"}, "privacy": {"mode": "shield"}})
+
+            async def fake_side_llm(*, cfg, messages, tools=None, stream=False, max_tokens=1600, **kw):
+                assert "Solid Electrolyte Stability Window" in str(messages[0]["content"])
+                return LLMResponse(text="LPSCl electrochemical window spans 1.7–2.1 V intrinsically.")
+
+            monkeypatch.setattr(harness, "complete_chat", fake_side_llm)
+            sc_live = client.post(f"/api/conversations/{cid}/side-chat", json={"question": "What is the intrinsic window?"})
+            assert sc_live.status_code == 200 and sc_live.json()["used_model"] is True
+            assert "1.7–2.1 V" in sc_live.json()["answer"]
+            # Main thread message list remains untouched (0 pollution)!
+            assert len(storage.list_messages(cid)) == 0
+        finally:
+            if cid:
+                client.post("/api/conversations/batch-delete", json={"ids": [cid]})
+            if pid:
+                with storage.get_conn() as conn:
+                    conn.execute("DELETE FROM knowledge_cards WHERE project_id=?", (pid,))
+                    conn.execute("DELETE FROM project_pipelines WHERE project_id=?", (pid,))
+                    conn.execute("DELETE FROM projects WHERE id=?", (pid,))
+            if proj_cwd and proj_cwd.exists():
+                shutil.rmtree(proj_cwd, ignore_errors=True)
+            client.put(
+                "/api/config",
+                json={
+                    "chat": {"base_url": orig_cfg["chat"]["base_url"], "model": orig_cfg["chat"]["model"]},
+                    "privacy": {"mode": orig_cfg["privacy"]["mode"]},
+                },
+            )
+
+
 
 
 

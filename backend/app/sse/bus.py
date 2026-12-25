@@ -19,6 +19,9 @@ class ActiveRunState:
     status: str = "running"
     task: asyncio.Task | None = None
     approvals: dict[str, asyncio.Future[bool]] = field(default_factory=dict)
+    steer_notes: list[str] = field(default_factory=list)
+    runtime_kind: str = "native"
+    agent_label: str = ""
     model: str = ""
     progress: dict[str, Any] = field(default_factory=dict)
     previous_elapsed: float = 0
@@ -50,6 +53,55 @@ class EventBus:
 
     def get_run(self, conversation_id: str) -> ActiveRunState | None:
         return self._runs.get(conversation_id)
+
+    def list_runs(self) -> list[ActiveRunState]:
+        return list(self._runs.values())
+
+    def pending_approvals(self, conversation_id: str) -> list[dict[str, Any]]:
+        state = self._runs.get(conversation_id)
+        if not state:
+            return []
+        out: list[dict[str, Any]] = []
+        parts_by_id = {str(p.get("id")): p for p in state.parts if p.get("id")}
+        for pid, fut in list(state.approvals.items()):
+            if fut.done():
+                continue
+            part = parts_by_id.get(pid) or {}
+            inp = part.get("input") if isinstance(part.get("input"), dict) else {}
+            cmd = str(inp.get("command") or inp.get("script_path") or inp.get("code") or "")[:160]
+            out.append(
+                {
+                    "part_id": pid,
+                    "tool": str(part.get("name") or "command"),
+                    "command": cmd,
+                    "label": str(part.get("label") or part.get("name") or "待审批操作"),
+                }
+            )
+        return out
+
+    def add_steer(self, conversation_id: str, text: str) -> bool:
+        state = self._runs.get(conversation_id)
+        cleaned = (text or "").strip()
+        if not state or not cleaned:
+            return False
+        state.steer_notes.append(cleaned[:1200])
+        self.upsert_part(
+            conversation_id,
+            {
+                "id": f"steer_{len(state.steer_notes)}_{int(time.time() * 1000) % 100000}",
+                "type": "reasoning",
+                "text": f"【用户实时纠偏 Steer】{cleaned[:360]}",
+            },
+        )
+        return True
+
+    def drain_steers(self, conversation_id: str) -> list[str]:
+        state = self._runs.get(conversation_id)
+        if not state or not state.steer_notes:
+            return []
+        notes = list(state.steer_notes)
+        state.steer_notes.clear()
+        return notes
 
     def cancel_run(self, conversation_id: str) -> bool:
         state = self._runs.get(conversation_id)

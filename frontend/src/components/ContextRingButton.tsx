@@ -1,0 +1,132 @@
+import React, { useEffect, useState } from 'react';
+import { Minimize2, Sparkles } from 'lucide-react';
+import { api } from '../api';
+import type { ContextUsageInfo } from '../types';
+
+interface Props {
+  conversationId: string | null;
+  messageCount: number;
+  disabled?: boolean;
+  onCompactNow: () => void;
+}
+
+export const ContextRingButton: React.FC<Props> = ({
+  conversationId,
+  messageCount,
+  disabled,
+  onCompactNow,
+}) => {
+  const [info, setInfo] = useState<ContextUsageInfo | null>(null);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (!conversationId) {
+      setInfo(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getContextUsage(conversationId)
+      .then((res) => {
+        if (!cancelled) setInfo(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId, messageCount]);
+
+  if (!conversationId || !info) return null;
+
+  const pct = Math.min(100, Math.max(2, info.percent));
+  const r = 7;
+  const circ = 2 * Math.PI * r;
+  const offset = circ * (1 - pct / 100);
+  const strokeColor = pct >= 82 ? '#e11d48' : pct >= 65 ? '#d97706' : 'var(--dl-accent)';
+
+  return (
+    <div className="relative" data-dl-popover-anchor>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="h-8 px-1.5 rounded-full inline-flex items-center gap-1 transition hover:bg-[var(--dl-hover)]"
+        title={`上下文占用 ${info.percent}% (${info.used_tokens.toLocaleString()} / ${info.context_window.toLocaleString()} tokens)`}
+      >
+        <svg width="18" height="18" viewBox="0 0 18 18" className="-rotate-90 shrink-0">
+          <circle cx="9" cy="9" r={r} fill="none" stroke="var(--dl-border-strong)" strokeWidth="2" opacity="0.45" />
+          <circle
+            cx="9"
+            cy="9"
+            r={r}
+            fill="none"
+            stroke={strokeColor}
+            strokeWidth="2"
+            strokeDasharray={circ}
+            strokeDashoffset={offset}
+            strokeLinecap="round"
+          />
+        </svg>
+        <span className="text-[11.5px] font-mono hidden sm:inline" style={{ color: 'var(--dl-text-muted)' }}>
+          {info.percent}%
+        </span>
+      </button>
+
+      {open && (
+        <div className="dl-popover dl-pop-in absolute bottom-10 right-0 z-50 w-72 rounded-2xl p-3.5 space-y-3 text-[12.5px]">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold" style={{ color: 'var(--dl-text)' }}>
+              上下文窗口占用
+            </span>
+            <span className="font-mono font-medium" style={{ color: strokeColor }}>
+              {info.percent}%
+            </span>
+          </div>
+
+          <div className="h-1.5 w-full rounded-full overflow-hidden" style={{ backgroundColor: 'var(--dl-subtle)' }}>
+            <div className="h-full rounded-full transition-all" style={{ width: `${pct}%`, backgroundColor: strokeColor }} />
+          </div>
+
+          <div className="space-y-1 font-mono text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+            <div className="flex justify-between">
+              <span>总估算 Token</span>
+              <span>
+                {info.used_tokens.toLocaleString()} / {info.context_window.toLocaleString()}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span>系统与知识代谢</span>
+              <span>{info.system_and_memory_tokens.toLocaleString()}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>对话与工具产物</span>
+              <span>{(info.conversation_tokens + info.tool_tokens).toLocaleString()}</span>
+            </div>
+          </div>
+
+          <div
+            className="flex items-center justify-between pt-2 border-t text-[12px]"
+            style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
+          >
+            <span className="inline-flex items-center gap-1">
+              <Sparkles className="h-3.5 w-3.5" style={{ color: info.auto_inject_knowledge ? '#10b981' : undefined }} />
+              知识代谢：{info.auto_inject_knowledge ? `${info.active_knowledge_cards} 张注入中` : '已暂停'}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            disabled={disabled || info.message_count < 2}
+            onClick={() => {
+              setOpen(false);
+              onCompactNow();
+            }}
+            className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-xl border text-[12.5px] font-medium transition hover:bg-[var(--dl-hover)] disabled:opacity-45"
+            style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+          >
+            <Minimize2 className="h-3.5 w-3.5" /> 立即压缩上下文 (/compact)
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

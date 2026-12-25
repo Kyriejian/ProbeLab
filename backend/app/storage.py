@@ -395,6 +395,7 @@ def get_conversation(conversation_id: str) -> dict[str, Any] | None:
 
 def update_conversation(conversation_id: str, **fields: Any) -> dict[str, Any] | None:
     allowed = {
+        "project_id",
         "title",
         "workspace_mode",
         "workflow_mode",
@@ -412,8 +413,12 @@ def update_conversation(conversation_id: str, **fields: Any) -> dict[str, Any] |
         if key not in allowed:
             continue
         if key == "metadata":
+            cur = get_conversation(conversation_id)
+            merged_meta = dict((cur or {}).get("metadata") or {})
+            if isinstance(val, dict):
+                merged_meta.update(val)
             updates.append("metadata_json = ?")
-            params.append(json.dumps(val or {}, ensure_ascii=False))
+            params.append(json.dumps(merged_meta, ensure_ascii=False))
         else:
             updates.append(f"{key} = ?")
             params.append(val)

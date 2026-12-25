@@ -6,9 +6,11 @@ import type {
   BrainstormSession,
   CliAgentPublic,
   ConfigPatchPayload,
+  ContextUsageInfo,
   ConversationItem,
   CouncilState,
   DayTestStatus,
+  DispatchSnapshot,
   ExplorationBranch,
   ExplorationChangePayload,
   ExplorationSpace,
@@ -37,7 +39,9 @@ import type {
   ProjectItem,
   ProjectPipelineState,
   PublicConfig,
+  ReferenceItem,
   SeedSampleItem,
+  SideChatReply,
   SkillImportPreview,
   SkillItem,
   SuggestedSkillDir,
@@ -45,6 +49,7 @@ import type {
   VolumeDataResponse,
   WatchScheduleConfig,
   WatchStatus,
+  WorkspaceChangesResponse,
   WorkspaceFileContent,
   WorkspaceFileItem,
 } from './types';
@@ -823,4 +828,53 @@ export const api = {
 
   projectKnowledgeLedgerUrl: (projectId: string) =>
     `/api/projects/${encodeURIComponent(projectId)}/knowledge/ledger`,
+
+  // ---- Round 5A: Alma-Inspired Scientific Harness APIs ----
+  getHarnessDispatch: () => req<DispatchSnapshot>('/api/harness/dispatch'),
+
+  searchReferences: (params: {
+    projectId?: string;
+    conversationId?: string;
+    query?: string;
+    kind?: string;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.projectId) qs.set('project_id', params.projectId);
+    if (params.conversationId) qs.set('conversation_id', params.conversationId);
+    if (params.query) qs.set('query', params.query);
+    if (params.kind) qs.set('kind', params.kind);
+    if (params.limit) qs.set('limit', String(params.limit));
+    return req<{ items: ReferenceItem[]; count: number }>(`/api/references/search?${qs.toString()}`);
+  },
+
+  resolveReferences: (uris: string[], full = false) =>
+    req<{ items: { uri: string; kind: string; label: string; summary: string; content: string; path?: string }[]; count: number }>(
+      '/api/references/resolve',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uris, full }),
+      },
+    ),
+
+  getContextUsage: (cid: string) =>
+    req<ContextUsageInfo>(`/api/conversations/${encodeURIComponent(cid)}/context-usage`),
+
+  steerConversation: (cid: string, text: string) =>
+    req<{ ok: boolean }>(`/api/conversations/${encodeURIComponent(cid)}/steer`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    }),
+
+  sideChat: (cid: string, payload: { question: string; history?: { role: string; content: string }[]; model_profile_id?: string }) =>
+    req<SideChatReply>(`/api/conversations/${encodeURIComponent(cid)}/side-chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  getWorkspaceChanges: (cid: string) =>
+    req<WorkspaceChangesResponse>(`/api/conversations/${encodeURIComponent(cid)}/changes`),
 };

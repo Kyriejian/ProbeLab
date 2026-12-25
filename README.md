@@ -4,7 +4,7 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)
-![Tests](https://img.shields.io/badge/Pytest-175%20Passed-16a34a)
+![Tests](https://img.shields.io/badge/Pytest-176%20Passed-16a34a)
 ![Privacy](https://img.shields.io/badge/Privacy-Local--First%20%26%20Shield-059669)
 
 **ProbeLab** 是一款面向科研工作者的**本地优先（Local-First）全生命周期科研智能工作台**。它将科研全流程打通为一个可追溯、可复现、可防数据泄露的闭环系统：**项目级 6 阶段管道总控 + 持续知识代谢**、**多模型 / 本机 CLI 智能体混合圆桌**、**科研头脑风暴孵化器**、**自主探索与实验复现**、**发表级论文工坊 2.0（科研图件管理 + 视觉读图 + 图文联合 LaTeX 起草 + 数值/BibTeX 独立审稿核验）**，以及**内置 Mol\* 3D 分子、医学体数据 MPR、3D 网格与 `xterm.js` 终端的科学分屏工作台**。
@@ -205,6 +205,7 @@ npm --prefix frontend run build
 | **Round 2 / 2.5 (`71a1dcf` → `bbaab78`)** | Traycer 级自适应 CLI/API 模型选择器、官方 SVG 图标、磁吸思考滑块、ProbeLab Bridge 与 Claude-Code 级原生 Agent |
 | **Round 3 / 3.5 (`71d6a61` → `de9862c`)** | 论文工坊 2.0：科研图件资产库、隐私保护视觉读图、图文联合 LaTeX 起草、数值/统计独立审稿、双源 BibTeX 反虚构校验与沙盒会话移交 |
 | **Round 4 / 4.5 (`58d7c54` → `b16991d`)** | Scientify × Novix 6 阶段项目管道总控、8 项自动联动投稿清单、全模块零点击持续知识代谢、实时上下文注入预览、卡片内联编辑与跨模块深链直达 |
+| **Round 5A (Alma Harness Shell)** | 借鉴 Alma 架构落地科研 Harness 交互壳：双态侧边栏（`科研 / 调度`，`Ctrl+Shift+A`）、会话置顶与收藏、统一 `@` 科研对象双链引用（`probelab://kind/id`）、上下文环形用量器、运行中 Steer 实时纠偏与排队、草稿暂存、`Side Chat` 旁白研究抽屉（`Ctrl+Alt+S`）与右侧 `变更 (Changes / Diff)` 标签页 |
 
 ---
 

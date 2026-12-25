@@ -19,7 +19,7 @@ from .agents.llm_client import list_models, test_connection
 from .agents.paper_studio import DISCIPLINES, list_venues
 from .agents.pipelines import CASE_GALLERY, NOVIX_FIVE_AGENTS, WORKFLOW_MODES
 from .agents.runtime import execute_conversation_turn, resume_research
-from .agents import background, brainstorm, cli_agents, council, discovery, exploration, literature, paper_audit, paper_studio, privacy, project_hub
+from .agents import background, brainstorm, cli_agents, council, discovery, exploration, harness, literature, paper_audit, paper_studio, privacy, project_hub
 from .agents.tools import ToolExecutor
 from .config import (
     APP_ROOT,
@@ -653,6 +653,7 @@ class CreateConversationReq(BaseModel):
 
 
 class UpdateConversationReq(BaseModel):
+    project_id: str | None = None
     title: str | None = None
     workspace_mode: str | None = None
     workflow_mode: str | None = None
@@ -660,6 +661,7 @@ class UpdateConversationReq(BaseModel):
     topology: str | None = None
     compute_target: str | None = None
     model: str | None = None
+    metadata: dict[str, Any] | None = None
 
 
 class BatchDeleteReq(BaseModel):
@@ -677,7 +679,11 @@ class SendMessageReq(BaseModel):
 def api_list_conversations(project_id: str | None = None, search: str = "") -> dict[str, Any]:
     rows = storage.list_conversations(project_id=project_id, search=search)
     for row in rows:
-        row["running"] = event_bus.get_run(row["id"]) is not None
+        run = event_bus.get_run(row["id"])
+        row["running"] = run is not None
+        approvals = event_bus.pending_approvals(row["id"]) if run else []
+        row["needs_input"] = len(approvals) > 0
+        row["pending_approvals"] = len(approvals)
     return {"conversations": rows}
 
 
@@ -750,6 +756,93 @@ async def api_send_message(conversation_id: str, req: SendMessageReq) -> dict[st
 async def api_stop_conversation(conversation_id: str) -> dict[str, Any]:
     cancelled = event_bus.cancel_run(conversation_id)
     return {"stopped": cancelled}
+
+
+# ---- Round 5A: Alma-Inspired Scientific Harness Endpoints ----
+
+class SteerReq(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1500)
+
+
+class ResolveRefsReq(BaseModel):
+    uris: list[str] = Field(default_factory=list)
+    full: bool = False
+
+
+class SideChatReq(BaseModel):
+    question: str = Field(..., min_length=1, max_length=4000)
+    history: list[dict[str, str]] = Field(default_factory=list)
+    model_profile_id: str = ""
+
+
+@app.get("/api/harness/dispatch")
+def api_harness_dispatch() -> dict[str, Any]:
+    return harness.get_dispatch_snapshot()
+
+
+@app.get("/api/references/search")
+def api_search_references(
+    project_id: str = "default",
+    conversation_id: str = "",
+    query: str = "",
+    kind: str = "all",
+    limit: int = 28,
+) -> dict[str, Any]:
+    items = harness.search_references(
+        project_id=project_id,
+        conversation_id=conversation_id,
+        query=query,
+        kind=kind,
+        limit=limit,
+    )
+    return {"items": items, "count": len(items)}
+
+
+@app.post("/api/references/resolve")
+def api_resolve_references(req: ResolveRefsReq) -> dict[str, Any]:
+    resolved = [r for u in req.uris[:20] if (r := harness.resolve_reference(u, full=req.full)) is not None]
+    return {"items": resolved, "count": len(resolved)}
+
+
+@app.get("/api/conversations/{conversation_id}/context-usage")
+def api_conversation_context_usage(conversation_id: str) -> dict[str, Any]:
+    try:
+        return harness.compute_context_usage(conversation_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/conversations/{conversation_id}/steer")
+def api_steer_conversation(conversation_id: str, req: SteerReq) -> dict[str, Any]:
+    if not event_bus.get_run(conversation_id):
+        raise HTTPException(status_code=409, detail="当前会话没有正在运行的任务，可直接发送普通消息。")
+    ok = event_bus.add_steer(conversation_id, req.text)
+    return {"ok": ok}
+
+
+@app.post("/api/conversations/{conversation_id}/side-chat")
+async def api_conversation_side_chat(conversation_id: str, req: SideChatReq) -> dict[str, Any]:
+    try:
+        return await harness.run_side_chat(
+            conversation_id=conversation_id,
+            question=req.question,
+            history=req.history,
+            model_profile_id=req.model_profile_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except privacy.PrivacyBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/conversations/{conversation_id}/changes")
+def api_conversation_changes(conversation_id: str) -> dict[str, Any]:
+    try:
+        return harness.get_workspace_changes(conversation_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 class ResearchControl(BaseModel):

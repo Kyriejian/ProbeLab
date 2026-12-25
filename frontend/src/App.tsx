@@ -6,6 +6,7 @@ import {
   Blocks,
   BookOpen,
   Check,
+  CheckCircle2,
   CheckSquare,
   ChevronDown,
   ChevronRight,
@@ -19,12 +20,14 @@ import {
   FolderKanban,
   FolderOpen,
   GitBranch,
+  GitCompare,
   GraduationCap,
   Image as ImageIcon,
   Layers,
   Lightbulb,
   Loader2,
   Lock,
+  MessageSquareDashed,
   Moon,
   Package,
   PanelLeft,
@@ -32,7 +35,9 @@ import {
   Paperclip,
   PenTool,
   Pencil,
+  Pin,
   Plus,
+  Radio,
   Search,
   Settings,
   Shield,
@@ -41,21 +46,27 @@ import {
   Sparkles,
   Square,
   SquarePen,
+  Star,
   Sun,
   Terminal as TerminalIcon,
   Trash2,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { api } from './api';
+import { AgentDispatchSidebar } from './components/AgentDispatchSidebar';
 import BackgroundWatch from './components/BackgroundWatch';
 import { CommandPalette } from './components/CommandPalette';
+import { ContextRingButton } from './components/ContextRingButton';
 import { Exploration } from './components/Exploration';
 import { MessageStream } from './components/MessageStream';
+import { ReferencePicker } from './components/ReferencePicker';
 import { ReplicationLab, type LabPlan } from './components/ReplicationLab';
 import { Checklist, LoopSettings, initialOptions } from './components/ResearchLoop';
 import { CliKindGlyph, RuntimeModelPicker, type ActiveRuntimeSelection } from './components/RuntimeModelPicker';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
+import { SideChatDrawer } from './components/SideChatDrawer';
 import { SplashIntro } from './components/SplashIntro';
 import { BrainstormStudio } from './pages/BrainstormStudio';
 import { ImageStudio } from './pages/ImageStudio';
@@ -81,6 +92,7 @@ import type {
   MessagePart,
   ProjectItem,
   PublicConfig,
+  ReferenceItem,
   SkillItem,
   SseEventFrame,
   VenueItem,
@@ -141,6 +153,8 @@ export default function App() {
 
   // Navigation & shell state
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 1120);
+  const [sidebarMode, setSidebarMode] = useState<'research' | 'dispatch'>('research');
+  const [sideChatOpen, setSideChatOpen] = useState(false);
   const [view, setView] = useState<AppView>('focused');
   const [commandOpen, setCommandOpen] = useState(false);
   const [watchModalOpen, setWatchModalOpen] = useState(false);
@@ -221,6 +235,12 @@ export default function App() {
   const [topology, setTopology] = useState<'single' | 'master_worker' | 'novix_5_agent'>('single');
   const [computeTarget, setComputeTarget] = useState<'cpu' | 'gpu'>('cpu');
   const [attachments, setAttachments] = useState<string[]>([]);
+  const [selectedRefs, setSelectedRefs] = useState<ReferenceItem[]>([]);
+  const [refPickerOpen, setRefPickerOpen] = useState(false);
+  const [refQuery, setRefQuery] = useState('');
+  const [queuedPrompt, setQueuedPrompt] = useState<string>('');
+  const [stashedDraft, setStashedDraft] = useState<string>('');
+  const [steering, setSteering] = useState(false);
   const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
   const [skillsCatalog, setSkillsCatalog] = useState<SkillItem[]>([]);
   const [skillPickerQuery, setSkillPickerQuery] = useState('');
@@ -229,7 +249,7 @@ export default function App() {
 
   // Split workbench
   const [splitOpen, setSplitOpen] = useState(false);
-  const [splitTab, setSplitTab] = useState<'preview' | 'terminal'>('preview');
+  const [splitTab, setSplitTab] = useState<'preview' | 'changes' | 'terminal'>('preview');
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [fileRefreshSignal, setFileRefreshSignal] = useState(0);
   const [splitRatio, setSplitRatio] = useState<number>(() => {
@@ -252,9 +272,10 @@ export default function App() {
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
   }, []);
 
-  const openSplitWorkbench = useCallback((tab: 'preview' | 'terminal', filePath?: string | null) => {
+  const openSplitWorkbench = useCallback((tab: 'preview' | 'changes' | 'terminal', filePath?: string | null) => {
     if (typeof window !== 'undefined' && window.innerWidth < 1680) {
       setSidebarOpen(false);
+      setSideChatOpen(false);
     }
     setSplitTab(tab);
     if (filePath !== undefined) setSelectedFile(filePath);
@@ -290,19 +311,56 @@ export default function App() {
     return () => mq.removeEventListener?.('change', onChange);
   }, [themeMode, appearance]);
 
-  // Global keyboard shortcuts (Ctrl+K, Escape)
+  // Global Alma-inspired keyboard shortcuts (Ctrl+K, Ctrl+B, Ctrl+Shift+A, Ctrl+Alt+B/S, Ctrl+J, Ctrl+D, Ctrl+Shift+S, Escape)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+      if (mod && !e.shiftKey && !e.altKey && k === 'k') {
         e.preventDefault();
         setCommandOpen((v) => !v);
+      } else if (mod && !e.shiftKey && !e.altKey && k === 'b') {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
+      } else if (mod && e.shiftKey && !e.altKey && k === 'a') {
+        e.preventDefault();
+        setSidebarOpen(true);
+        setSidebarMode((m) => (m === 'research' ? 'dispatch' : 'research'));
+      } else if (mod && e.altKey && !e.shiftKey && k === 'b') {
+        e.preventDefault();
+        if (activeConv) setSplitOpen((v) => !v);
+      } else if (mod && e.altKey && !e.shiftKey && k === 's') {
+        e.preventDefault();
+        setSideChatOpen((v) => !v);
+      } else if (mod && !e.shiftKey && !e.altKey && k === 'j') {
+        if (view === 'focused' || view === 'auto_discovery') {
+          e.preventDefault();
+          if (activeConv) {
+            if (splitOpen && splitTab === 'terminal') setSplitOpen(false);
+            else openSplitWorkbench('terminal');
+          }
+        }
+      } else if (mod && !e.shiftKey && !e.altKey && k === 'd') {
+        if (view === 'focused' || view === 'auto_discovery') {
+          e.preventDefault();
+          if (activeConv) {
+            if (splitOpen && splitTab === 'changes') setSplitOpen(false);
+            else openSplitWorkbench('changes');
+          }
+        }
+      } else if (mod && e.shiftKey && !e.altKey && k === 's') {
+        if (activeConv && !activeConv.running) {
+          e.preventDefault();
+          void handleToggleConvMeta(activeConv, { thread_status: 'done' }, true);
+        }
       } else if (e.key === 'Escape') {
         setOpenPopover(null);
+        setRefPickerOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [activeConv, view, splitOpen, splitTab, openSplitWorkbench]);
 
   // Click outside composer closes popovers
   useEffect(() => {
@@ -726,10 +784,15 @@ export default function App() {
       showToast('旧版后端不支持这条指令，请使用新版预览。');
       return;
     }
-    const combined =
+    const baseText =
       !raw.startsWith('/') && (overrideMode || workflowMode) === 'reproduce_paper' && paperUrlInput.trim()
         ? `目标论文 URL/DOI：${paperUrlInput.trim()}\n\n${raw || '请解析该论文核心方法并在本地复现关键实验与指标。'}`
         : raw;
+    const refTokens =
+      !overrideText && selectedRefs.length > 0
+        ? selectedRefs.map((r) => `@[${r.label}](${r.uri})`).join(' ')
+        : '';
+    const combined = [refTokens, baseText].filter(Boolean).join('\n\n').trim();
     if (!combined || isRunning || uploading || busy.current) return;
     const direct = /^\/(search|analyze|compact)(\s|$)/i.test(combined);
     if (researchEnabled && !direct && !config?.chat.has_api_key) {
@@ -807,6 +870,8 @@ export default function App() {
       });
       if (current !== session.current) return;
       setInputText('');
+      setSelectedRefs([]);
+      setRefPickerOpen(false);
       setPaperUrlInput('');
       setAttachments([]);
       setCandidate(undefined);
@@ -818,6 +883,74 @@ export default function App() {
       busy.current = false;
       setSending(false);
     }
+  };
+
+  // Auto-dispatch queued follow-up prompt as soon as an active run completes (Alma Queue pattern)
+  useEffect(() => {
+    if (!isRunning && !sending && !busy.current && queuedPrompt.trim()) {
+      const nextMsg = queuedPrompt;
+      setQueuedPrompt('');
+      void handleSend(nextMsg);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRunning, sending, queuedPrompt]);
+
+  const handleSteerNow = async () => {
+    const txt = inputText.trim();
+    if (!txt || !activeConv || !isRunning || steering) return;
+    setSteering(true);
+    try {
+      await api.steerConversation(activeConv.id, txt);
+      setInputText('');
+      showToast('已将实时纠偏指令注入运行中的 Agent');
+    } catch (err: any) {
+      showToast(err.message || '纠偏发送失败');
+    } finally {
+      setSteering(false);
+    }
+  };
+
+  const handleToggleConvMeta = async (
+    conv: ConversationItem,
+    patch: Record<string, unknown>,
+    openNextOnDone = false,
+  ) => {
+    try {
+      const res = await api.updateConversation(conv.id, { metadata: patch });
+      setConversations((list) => list.map((c) => (c.id === conv.id ? { ...c, metadata: res.conversation.metadata } : c)));
+      if (activeConv?.id === conv.id) {
+        setActiveConv((prev) => (prev ? { ...prev, metadata: res.conversation.metadata } : prev));
+      }
+      if (patch.pinned !== undefined) showToast(patch.pinned ? '已置顶至侧边栏顶部' : '已取消置顶');
+      else if (patch.favorite !== undefined) showToast(patch.favorite ? '已加入收藏会话' : '已取消收藏');
+      else if (patch.thread_status === 'done') {
+        showToast(`已将「${conv.title}」标记为完成`);
+        if (openNextOnDone) {
+          const nextConv = conversations.find(
+            (c) => c.id !== conv.id && (c.metadata?.thread_status as string | undefined) !== 'done',
+          );
+          if (nextConv) void openConversation(nextConv.id);
+        }
+      }
+    } catch (err: any) {
+      showToast(err.message || '更新会话标记失败');
+    }
+  };
+
+  const handleQuickStartCli = (cliId: string) => {
+    const target = cliAgents.find((a) => a.id === cliId);
+    setRuntimeSelection({
+      kind: 'cli',
+      engineId: cliId,
+      model: target?.default_model || '',
+      effort: target?.effort || 'high',
+      permissionMode: target?.permission_mode || 'workspace',
+      useWorktree: false,
+    });
+    setRoundtableEnabled(false);
+    startNewTask('focused', 'auto_pilot');
+    showToast(`已切换至 ${target?.name || cliId}，直接输入科研指令即可启动`);
+    window.setTimeout(() => textareaRef.current?.focus(), 60);
   };
 
   const handleLaunchPaperTask = async ({
@@ -1073,16 +1206,91 @@ export default function App() {
         </div>
       )}
 
+      {/* Inline @ Scientific Object Reference Picker (Alma References) */}
+      {refPickerOpen && (
+        <ReferencePicker
+          projectId={activeProjectId}
+          conversationId={activeConv?.id}
+          query={refQuery}
+          compact={compact}
+          onClose={() => setRefPickerOpen(false)}
+          onSelect={(item) => {
+            setInputText((prev) => prev.replace(/(^|\s)@[^\s]*$/, '$1'));
+            if (item.kind === 'skill') {
+              const slug = item.label.replace(/^\//, '');
+              setSelectedSkills((prev) => (prev.includes(slug) ? prev : [...prev, slug]));
+            } else {
+              setSelectedRefs((prev) => (prev.some((r) => r.uri === item.uri) ? prev : [...prev, item]));
+            }
+            setRefPickerOpen(false);
+            textareaRef.current?.focus();
+          }}
+        />
+      )}
+
       {/* Main Rounded Floating Card */}
       <div className={`dl-composer rounded-[24px] ${compact ? 'px-4 pt-3 pb-2.5' : 'px-4 pt-3.5 pb-3'}`}>
+        {/* Queued / Stashed Banner */}
+        {(queuedPrompt || stashedDraft) && (
+          <div className="flex flex-wrap items-center gap-2 pb-2 text-[12px]">
+            {queuedPrompt && (
+              <div className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/25 max-w-full">
+                <Clock className="h-3 w-3 shrink-0" />
+                <span className="truncate max-w-[260px]">已排队：{queuedPrompt}</span>
+                <button type="button" onClick={() => setQueuedPrompt('')} className="hover:opacity-100 opacity-75">
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+            {stashedDraft && (
+              <button
+                type="button"
+                onClick={() => {
+                  setInputText(stashedDraft);
+                  setStashedDraft('');
+                  textareaRef.current?.focus();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 border hover:bg-[var(--dl-hover)]"
+                style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                title="点击或按 Ctrl+S 取回暂存草稿"
+              >
+                <span>已暂存草稿 · 点击取回</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Conditional Active Chips / Mode Controls / Paper URL (only rendered when active) */}
         {(roundtableEnabled ||
+          selectedRefs.length > 0 ||
           selectedSkills.length > 0 ||
           attachments.length > 0 ||
           candidate?.project === treeProject ||
           workflowMode === 'reproduce_paper' ||
           (activeModeObj && activeModeObj.controls.length > 0 && workflowMode !== 'auto_pilot')) && (
           <div className="flex flex-wrap items-center gap-1.5 pb-2.5">
+            {selectedRefs.map((ref) => (
+              <span
+                key={ref.uri}
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] border"
+                style={{
+                  backgroundColor: 'var(--dl-accent-soft)',
+                  borderColor: 'var(--dl-accent-border)',
+                  color: 'var(--dl-text)',
+                }}
+                title={ref.uri}
+              >
+                <span className="text-[10.5px] font-medium opacity-75 whitespace-nowrap shrink-0">{ref.badge}</span>
+                <span className="max-w-[160px] truncate font-medium">@{ref.label}</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedRefs((list) => list.filter((x) => x.uri !== ref.uri))}
+                  className="opacity-60 hover:opacity-100"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
             {roundtableEnabled && (
               <span
                 className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12.5px] border"
@@ -1207,23 +1415,50 @@ export default function App() {
           onChange={(e) => {
             const val = e.target.value;
             setInputText(val);
-            if (val.endsWith('@') && (val.length === 1 || /\s@$/.test(val))) {
-              setSkillPickerQuery('');
-              setOpenPopover('skills');
+            const atMatch = /(?:^|\s)@([^\s@]*)$/.exec(val);
+            if (atMatch) {
+              setRefQuery(atMatch[1] || '');
+              setRefPickerOpen(true);
+            } else {
+              setRefPickerOpen(false);
             }
           }}
           onKeyDown={(e) => {
+            if (refPickerOpen && ['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(e.key)) {
+              return;
+            }
+            if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
+              e.preventDefault();
+              if (inputText.trim()) {
+                setStashedDraft(inputText);
+                setInputText('');
+                showToast('已暂存输入草稿（再按 Ctrl+S 取回）');
+              } else if (stashedDraft) {
+                setInputText(stashedDraft);
+                setStashedDraft('');
+                showToast('已取回暂存草稿');
+              }
+              return;
+            }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              void handleSend();
+              if (isRunning && inputText.trim()) {
+                setQueuedPrompt(inputText.trim());
+                setInputText('');
+                showToast('已加入下一轮发送队列');
+              } else {
+                void handleSend();
+              }
             }
           }}
           placeholder={
-            workflowMode === 'auto_pilot'
-              ? compact
-                ? '继续追问，/ 命令，@ 技能与文件'
-                : '随便问点什么，/ 命令，@ 上下文'
-              : activeModeObj?.placeholder || '描述你的科研目标…'
+            isRunning
+              ? '任务运行中：可输入新指令点击「纠偏」即时注入，或回车「排队」…'
+              : workflowMode === 'auto_pilot'
+                ? compact
+                  ? '继续追问，/ 命令，@ 引用知识卡/文件/论文/技能'
+                  : '随便问点什么，/ 命令，@ 引用科研对象'
+                : activeModeObj?.placeholder || '描述你的科研目标…'
           }
           className="w-full bg-transparent text-[15.5px] leading-[1.6] outline-none resize-none placeholder:text-[var(--dl-text-muted)]"
           style={{ color: 'var(--dl-text)', minHeight: compact ? 44 : 74 }}
@@ -1734,15 +1969,52 @@ export default function App() {
               )}
             </div>
 
+            {/* Context Usage Ring (Alma Harness) */}
+            <ContextRingButton
+              conversationId={activeConv?.id || null}
+              messageCount={messages.length}
+              disabled={disabled}
+              onCompactNow={() => void handleSend('/compact')}
+            />
+
             {isRunning ? (
-              <button
-                type="button"
-                onClick={() => activeConv && api.stopConversation(activeConv.id).catch((e) => showToast(e.message))}
-                className="h-8 px-3 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[13px] font-medium inline-flex items-center gap-1.5 transition"
-                title="停止当前任务"
-              >
-                <Square className="h-3 w-3 fill-current" /> 停止
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {inputText.trim() && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={steering}
+                      onClick={() => void handleSteerNow()}
+                      className="h-8 px-2.5 rounded-full text-[12.5px] font-medium inline-flex items-center gap-1 transition"
+                      style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                      title="实时纠偏：将指令注入正在运行的 Agent 下一轮"
+                    >
+                      <Zap className="h-3 w-3" /> 纠偏
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQueuedPrompt(inputText.trim());
+                        setInputText('');
+                        showToast('已加入下一轮发送队列');
+                      }}
+                      className="h-8 px-2.5 rounded-full border text-[12.5px] inline-flex items-center gap-1 hover:bg-[var(--dl-hover)]"
+                      style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                      title="排队：等待当前任务结束后自动发送"
+                    >
+                      排队
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => activeConv && api.stopConversation(activeConv.id).catch((e) => showToast(e.message))}
+                  className="h-8 px-3 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[13px] font-medium inline-flex items-center gap-1.5 transition"
+                  title="停止当前任务"
+                >
+                  <Square className="h-3 w-3 fill-current" /> 停止
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
@@ -1830,8 +2102,69 @@ export default function App() {
         }}
       >
         <div className="w-[238px] h-full flex flex-col">
-          {/* Top Navigation Items (matching Screenshot 2 spacing & clarity) */}
-          <nav className="px-2.5 pt-3 space-y-0.5">
+          {/* Alma-Style Dual-Mode Sidebar Switcher: 科研 (Research) vs 调度 (Agents / Herdr) */}
+          <div className="px-2.5 pt-2.5 pb-1">
+            <div
+              className="grid grid-cols-2 rounded-xl p-0.5 text-[12.5px] border"
+              style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
+            >
+              <button
+                type="button"
+                onClick={() => setSidebarMode('research')}
+                className="py-1 rounded-lg transition font-medium"
+                style={{
+                  backgroundColor: sidebarMode === 'research' ? 'var(--dl-card)' : 'transparent',
+                  color: sidebarMode === 'research' ? 'var(--dl-text)' : 'var(--dl-text-muted)',
+                }}
+                title="科研对话与工作台 (Ctrl+Shift+A)"
+              >
+                科研
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarMode('dispatch')}
+                className="py-1 rounded-lg transition font-medium inline-flex items-center justify-center gap-1"
+                style={{
+                  backgroundColor: sidebarMode === 'dispatch' ? 'var(--dl-card)' : 'transparent',
+                  color: sidebarMode === 'dispatch' ? 'var(--dl-text)' : 'var(--dl-text-muted)',
+                }}
+                title="多 Agent / CLI 实时调度监控台 (Ctrl+Shift+A)"
+              >
+                <Radio className="h-3 w-3" />
+                <span>调度</span>
+                {(() => {
+                  const needs = conversations.filter((c) => c.needs_input).length;
+                  const runs = conversations.filter((c) => c.running).length;
+                  if (needs > 0) {
+                    return <span className="px-1.5 rounded-full text-[10.5px] bg-amber-500 text-white">{needs}</span>;
+                  }
+                  if (runs > 0) {
+                    return (
+                      <span
+                        className="px-1.5 rounded-full text-[10.5px]"
+                        style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                      >
+                        {runs}
+                      </span>
+                    );
+                  }
+                  return null;
+                })()}
+              </button>
+            </div>
+          </div>
+
+          {sidebarMode === 'dispatch' ? (
+            <AgentDispatchSidebar
+              activeConvId={activeConv?.id}
+              onOpenConversation={(cid) => void openConversation(cid)}
+              onQuickStartCli={handleQuickStartCli}
+              onShowToast={showToast}
+            />
+          ) : (
+            <>
+              {/* Top Navigation Items */}
+              <nav className="px-2.5 pt-2 space-y-0.5">
             <button
               type="button"
               onClick={() => startNewTask('focused', 'auto_pilot')}
@@ -1949,6 +2282,61 @@ export default function App() {
               )}
             </button>
           </nav>
+
+          {/* Pinned & Favorites Quick Sections (Alma Sidebar Pattern) */}
+          {(() => {
+            const pinnedConvs = conversations.filter((c) => Boolean(c.metadata?.pinned)).slice(0, 3);
+            const favConvs = conversations.filter((c) => Boolean(c.metadata?.favorite) && !c.metadata?.pinned).slice(0, 5);
+            if (!pinnedConvs.length && !favConvs.length) return null;
+            return (
+              <div className="px-2.5 pt-3 space-y-2">
+                {pinnedConvs.length > 0 && (
+                  <div className="space-y-0.5">
+                    <div className="px-2 text-[11.5px] font-medium flex items-center gap-1" style={{ color: 'var(--dl-text-muted)' }}>
+                      <Pin className="h-3 w-3" /> 置顶
+                    </div>
+                    {pinnedConvs.map((c) => (
+                      <button
+                        key={`pin-${c.id}`}
+                        type="button"
+                        onClick={() => void openConversation(c.id)}
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-[13.5px] text-left transition hover:bg-[var(--dl-hover)]"
+                        style={{
+                          background: activeConv?.id === c.id ? 'var(--dl-hover)' : undefined,
+                          color: activeConv?.id === c.id ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                        }}
+                      >
+                        <Pin className="h-3 w-3 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+                        <span className="truncate flex-1">{c.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {favConvs.length > 0 && (
+                  <div className="space-y-0.5">
+                    <div className="px-2 text-[11.5px] font-medium flex items-center gap-1" style={{ color: 'var(--dl-text-muted)' }}>
+                      <Star className="h-3 w-3" /> 收藏
+                    </div>
+                    {favConvs.map((c) => (
+                      <button
+                        key={`fav-${c.id}`}
+                        type="button"
+                        onClick={() => void openConversation(c.id)}
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-[13.5px] text-left transition hover:bg-[var(--dl-hover)]"
+                        style={{
+                          background: activeConv?.id === c.id ? 'var(--dl-hover)' : undefined,
+                          color: activeConv?.id === c.id ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                        }}
+                      >
+                        <Star className="h-3 w-3 shrink-0 text-amber-500 fill-amber-500" />
+                        <span className="truncate flex-1">{c.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Projects Section ("项目  +") */}
           <div className="px-4 pt-6 pb-1.5 flex items-center justify-between">
@@ -2085,6 +2473,9 @@ export default function App() {
                                 {c.running && (
                                   <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" style={{ color: 'var(--dl-accent)' }} />
                                 )}
+                                {!c.running && (c.metadata?.thread_status as string | undefined) === 'done' && (
+                                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                                )}
                                 {renamingConvId === c.id ? (
                                   <input
                                     autoFocus
@@ -2127,6 +2518,43 @@ export default function App() {
                                           type="button"
                                           onClick={(e) => {
                                             e.stopPropagation();
+                                            void handleToggleConvMeta(c, { pinned: !c.metadata?.pinned });
+                                          }}
+                                          className="p-1 rounded-md hover:bg-[var(--dl-hover)]"
+                                          style={{ color: c.metadata?.pinned ? 'var(--dl-accent)' : 'var(--dl-text-muted)' }}
+                                          title={c.metadata?.pinned ? '取消置顶' : '置顶到侧边栏'}
+                                        >
+                                          <Pin className="h-3 w-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void handleToggleConvMeta(c, { favorite: !c.metadata?.favorite });
+                                          }}
+                                          className="p-1 rounded-md hover:bg-[var(--dl-hover)]"
+                                          style={{ color: c.metadata?.favorite ? '#f59e0b' : 'var(--dl-text-muted)' }}
+                                          title={c.metadata?.favorite ? '取消收藏' : '收藏会话'}
+                                        >
+                                          <Star className="h-3 w-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            const nextSt = c.metadata?.thread_status === 'done' ? 'active' : 'done';
+                                            void handleToggleConvMeta(c, { thread_status: nextSt });
+                                          }}
+                                          className="p-1 rounded-md hover:bg-[var(--dl-hover)]"
+                                          style={{ color: c.metadata?.thread_status === 'done' ? '#10b981' : 'var(--dl-text-muted)' }}
+                                          title={c.metadata?.thread_status === 'done' ? '恢复进行中' : '标记完成 (Ctrl+Shift+S)'}
+                                        >
+                                          <CheckCircle2 className="h-3 w-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
                                             setRenamingConvId(c.id);
                                             setRenameDraft(c.title);
                                           }}
@@ -2134,7 +2562,7 @@ export default function App() {
                                           style={{ color: 'var(--dl-text-muted)' }}
                                           title="重命名会话"
                                         >
-                                          <Pencil className="h-3.5 w-3.5" />
+                                          <Pencil className="h-3 w-3" />
                                         </button>
                                         <button
                                           type="button"
@@ -2142,7 +2570,7 @@ export default function App() {
                                           className="p-1 rounded-md hover:text-rose-500"
                                           title="删除会话"
                                         >
-                                          <Trash2 className="h-3.5 w-3.5" />
+                                          <Trash2 className="h-3 w-3" />
                                         </button>
                                       </div>
                                     )}
@@ -2159,6 +2587,8 @@ export default function App() {
               },
             )}
           </div>
+            </>
+          )}
 
           {/* Bottom-Left Clean Settings Trigger (matching Screenshot 2) */}
           <div className="px-2.5 py-3">
@@ -2297,6 +2727,44 @@ export default function App() {
               <>
                 <button
                   type="button"
+                  aria-label="切换旁白研究抽屉"
+                  onClick={async () => {
+                    if (!sideChatOpen) {
+                      if (!activeConv) await ensureConversation();
+                      if (typeof window !== 'undefined' && window.innerWidth < 1680) {
+                        setSplitOpen(false);
+                      }
+                    }
+                    setSideChatOpen((v) => !v);
+                  }}
+                  className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
+                  style={{
+                    color: sideChatOpen ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
+                    background: sideChatOpen ? 'var(--dl-accent-soft)' : undefined,
+                  }}
+                  title="旁白研究 Side Chat (Ctrl+Alt+S)"
+                >
+                  <MessageSquareDashed className="h-[17px] w-[17px]" strokeWidth={1.75} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="切换工作区变更"
+                  onClick={async () => {
+                    await ensureConversation();
+                    if (splitOpen && splitTab === 'changes') setSplitOpen(false);
+                    else openSplitWorkbench('changes');
+                  }}
+                  className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
+                  style={{
+                    color: splitOpen && splitTab === 'changes' ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
+                    background: splitOpen && splitTab === 'changes' ? 'var(--dl-accent-soft)' : undefined,
+                  }}
+                  title="查看工作区文件变更与 Diff (Ctrl+D)"
+                >
+                  <GitCompare className="h-[17px] w-[17px]" strokeWidth={1.75} />
+                </button>
+                <button
+                  type="button"
                   aria-label="切换终端"
                   onClick={async () => {
                     await ensureConversation();
@@ -2308,7 +2776,7 @@ export default function App() {
                     color: splitOpen && splitTab === 'terminal' ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
                     background: splitOpen && splitTab === 'terminal' ? 'var(--dl-accent-soft)' : undefined,
                   }}
-                  title="打开内置终端 (xterm.js)"
+                  title="打开内置终端 (Ctrl+J)"
                 >
                   <TerminalIcon className="h-[17px] w-[17px]" strokeWidth={1.75} />
                 </button>
@@ -2325,7 +2793,7 @@ export default function App() {
                     color: splitOpen && splitTab === 'preview' ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
                     background: splitOpen && splitTab === 'preview' ? 'var(--dl-accent-soft)' : undefined,
                   }}
-                  title="打开科学文件与 3D 分屏预览"
+                  title="打开科学文件与 3D 分屏预览 (Ctrl+Alt+B)"
                 >
                   <PanelRight className="h-[17px] w-[17px]" strokeWidth={1.75} />
                 </button>
@@ -2742,6 +3210,16 @@ export default function App() {
                   </>
                 )}
               </main>
+
+              {/* Ephemeral Side Chat Drawer (Alma Side Chat, Ctrl+Alt+S) */}
+              <SideChatDrawer
+                open={sideChatOpen}
+                conversationId={activeConv?.id || null}
+                conversationTitle={activeConv?.title || '新会话'}
+                onClose={() => setSideChatOpen(false)}
+                onInsertToComposer={(txt) => setInputText((old) => (old ? `${old}\n${txt}` : txt))}
+                onShowToast={showToast}
+              />
 
               {/* Resizable Split-Pane Scientific File Workbench */}
               {splitOpen && activeConv && (

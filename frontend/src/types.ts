@@ -363,6 +363,8 @@ export interface ConversationItem {
   status: string;
   running?: boolean;
   running_since?: number | null;
+  needs_input?: boolean;
+  pending_approvals?: number;
   metadata?: Record<string, unknown>;
   created_at: number;
   updated_at: number;
@@ -1082,4 +1084,100 @@ export interface KnowledgeMetabolizeStats {
   new_syntheses?: number;
   superseded_ids?: string[];
   note?: string;
+}
+
+// ---- Round 5A: Alma-Inspired Scientific Harness Primitives ----
+
+export type ReferenceKind =
+  | 'knowledge'
+  | 'file'
+  | 'paper'
+  | 'figure'
+  | 'brainstorm'
+  | 'thread'
+  | 'cli'
+  | 'skill';
+
+export interface ReferenceItem {
+  uri: string;
+  kind: ReferenceKind;
+  label: string;
+  subtitle: string;
+  badge: string;
+  pinned?: boolean;
+}
+
+export interface PendingApprovalItem {
+  part_id: string;
+  tool: string;
+  command: string;
+  label: string;
+}
+
+export interface DispatchThreadItem {
+  conversation_id: string;
+  title: string;
+  project_id: string;
+  project_name: string;
+  runtime_kind: string;
+  agent_label: string;
+  model: string;
+  elapsed_s?: number;
+  status: string;
+  approvals?: PendingApprovalItem[];
+  preview?: string;
+  steer_count?: number;
+  pinned?: boolean;
+  favorite?: boolean;
+  updated_at: number;
+}
+
+export interface DispatchSnapshot {
+  counts: {
+    needs_input: number;
+    working: number;
+    recent_done: number;
+    ready_cli: number;
+  };
+  needs_input: DispatchThreadItem[];
+  working: DispatchThreadItem[];
+  recent_done: DispatchThreadItem[];
+  ready_cli_agents: {
+    id: string;
+    name: string;
+    kind: string;
+    detected: boolean;
+    version: string;
+    default_model: string;
+  }[];
+  ts: number;
+}
+
+export interface ContextUsageInfo {
+  conversation_id: string;
+  used_tokens: number;
+  context_window: number;
+  ratio: number;
+  percent: number;
+  message_count: number;
+  system_and_memory_tokens: number;
+  conversation_tokens: number;
+  tool_tokens: number;
+  auto_inject_knowledge: boolean;
+  active_knowledge_cards: number;
+  suggest_compact: boolean;
+}
+
+export interface SideChatReply {
+  answer: string;
+  model: string;
+  used_model: boolean;
+  privacy_report?: Record<string, unknown>;
+}
+
+export interface WorkspaceChangesResponse {
+  mode: 'git' | 'workspace_files';
+  branch: string;
+  files: { path: string; status: string; size: number; mtime: number }[];
+  diff: string;
 }
