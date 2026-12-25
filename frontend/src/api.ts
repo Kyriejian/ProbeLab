@@ -18,6 +18,7 @@ import type {
   KnowledgeCard,
   KnowledgeCardStatus,
   KnowledgeCardType,
+  KnowledgeContextPreview,
   KnowledgeMetabolizeStats,
   MessageItem,
   MetaResponse,
@@ -717,7 +718,7 @@ export const api = {
       target_venue_id: string;
       auto_inject_knowledge: boolean;
       stage_overrides: Record<string, { status?: string; note?: string }>;
-      checklist: { id: string; checked: boolean; note?: string }[];
+      checklist: { id: string; checked?: boolean; note?: string; reset?: boolean }[];
     }>,
   ) =>
     req<{ pipeline: ProjectPipelineState }>(`/api/projects/${encodeURIComponent(projectId)}/pipeline`, {
@@ -725,6 +726,15 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+
+  previewKnowledgeContext: (
+    projectId: string,
+    target: 'chat' | 'brainstorm' | 'paper' = 'chat',
+    maxChars = 2400,
+  ) =>
+    req<KnowledgeContextPreview>(
+      `/api/projects/${encodeURIComponent(projectId)}/knowledge/context?target=${encodeURIComponent(target)}&max_chars=${maxChars}`,
+    ),
 
   listProjectKnowledge: (
     projectId: string,

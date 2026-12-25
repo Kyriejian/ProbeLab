@@ -148,7 +148,13 @@ export default function App() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('appearance');
   const [showInspiration, setShowInspiration] = useState(false);
   const [brainstormSeed, setBrainstormSeed] = useState('');
+  const [brainstormTargetSessionId, setBrainstormTargetSessionId] = useState('');
   const [paperSeed, setPaperSeed] = useState('');
+  const [paperTarget, setPaperTarget] = useState<{
+    paperId?: string;
+    tab?: 'setup' | 'figures' | 'write' | 'audit';
+    figureId?: string;
+  } | null>(null);
   const [imageSeed, setImageSeed] = useState('');
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({ default: true });
 
@@ -2347,6 +2353,14 @@ export default function App() {
                 onCreateProject={() => void handleCreateProject(true)}
                 onNavigateView={(nextView) => switchWorkspace(nextView)}
                 onOpenConversation={(cid) => void openConversation(cid)}
+                onOpenBrainstormSession={(sid) => {
+                  setBrainstormTargetSessionId(sid);
+                  setView('brainstorm');
+                }}
+                onOpenPaperTarget={(target) => {
+                  setPaperTarget(target);
+                  setView('paper');
+                }}
                 onSendToBrainstorm={(topic) => {
                   setBrainstormSeed(topic);
                   setView('brainstorm');
@@ -2374,6 +2388,8 @@ export default function App() {
                 cliAgents={cliAgents}
                 initialTopic={brainstormSeed}
                 onConsumeInitialTopic={() => setBrainstormSeed('')}
+                initialSessionId={brainstormTargetSessionId}
+                onConsumeInitialSessionId={() => setBrainstormTargetSessionId('')}
                 onShowToast={showToast}
                 onOpenModelPool={() => {
                   setSettingsInitialTab('pool');
@@ -2413,6 +2429,10 @@ export default function App() {
                 busy={sending}
                 initialTopic={paperSeed}
                 onConsumeInitialTopic={() => setPaperSeed('')}
+                initialPaperId={paperTarget?.paperId}
+                initialTab={paperTarget?.tab}
+                initialFigureId={paperTarget?.figureId}
+                onConsumeInitialTarget={() => setPaperTarget(null)}
                 onShowToast={showToast}
                 onLaunchPaperTask={handleLaunchPaperTask}
                 onOpenHandoffConversation={async ({ conversationId, prompt, copiedFiles }) => {

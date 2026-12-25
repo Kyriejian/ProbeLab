@@ -516,7 +516,14 @@ def select_direction(session_id: str, direction_id: str) -> dict[str, Any]:
         }
     )
     sess["document_md"] = render_brainstorm_document(sess)
-    return _save_session(sess)
+    saved = _save_session(sess)
+    try:
+        from . import project_hub
+
+        project_hub.metabolize_brainstorm_session(saved)
+    except Exception:
+        pass
+    return saved
 
 
 async def critique_session(session_id: str, req: CritiqueReq) -> tuple[dict[str, Any], bool]:
@@ -547,10 +554,18 @@ async def critique_session(session_id: str, req: CritiqueReq) -> tuple[dict[str,
             for d in dirs
             if d["id"] in target_ids
         ]
+        kb_block = ""
+        try:
+            from . import project_hub
+
+            kb_block = project_hub.build_knowledge_context(sess.get("project_id") or "default", target="brainstorm", max_chars=1200)
+        except Exception:
+            kb_block = ""
         prompt = (
             "你是顶会/顶刊虚拟审稿人（参考 Google AI Co-Scientist Reflection & Tournament Elo 评审机制）。\n"
             f"研究议题：{sess['topic']}\n"
-            f"待评审方向列表：{json.dumps(brief, ensure_ascii=False)}\n\n"
+            + (f"{kb_block}\n\n" if kb_block else "")
+            + f"待评审方向列表：{json.dumps(brief, ensure_ascii=False)}\n\n"
             "请严格输出 JSON 数组，为每个方向给出独立客观评分与最尖锐的审稿质疑，并给出相对 Elo 分数（1150-1350 之间，拉开强弱梯度）：\n"
             '[{"id":"dir_xxx","novelty":8,"feasibility":7,"impact":9,"elo":1265,"critique":"尖锐但具建设性的审稿质疑与改进建议(50-110字)"}]'
         )
@@ -603,7 +618,14 @@ async def critique_session(session_id: str, req: CritiqueReq) -> tuple[dict[str,
         }
     )
     sess["document_md"] = render_brainstorm_document(sess)
-    return _save_session(sess), used_model
+    saved = _save_session(sess)
+    try:
+        from . import project_hub
+
+        project_hub.metabolize_brainstorm_session(saved)
+    except Exception:
+        pass
+    return saved, used_model
 
 
 async def evolve_directions(session_id: str, req: EvolveReq) -> tuple[dict[str, Any], dict[str, Any], bool]:
@@ -713,9 +735,17 @@ async def discuss_session(session_id: str, req: DiscussReq) -> tuple[dict[str, A
     reply_text = ""
     cfg = load_config().chat
     if cfg.api_key.strip():
+        kb_block = ""
+        try:
+            from . import project_hub
+
+            kb_block = project_hub.build_knowledge_context(sess.get("project_id") or "default", target="brainstorm", max_chars=1400)
+        except Exception:
+            kb_block = ""
         sys_prompt = (
-            "你是 ProbeLab 科研头脑风暴协作者。请紧扣当前 `brainstorm.md` 活文档与候选方向，用精炼、严谨、可操作的中文回应用户讨论，"
+            "你是 ProbeLab 科研头脑风暴协作者。请紧扣当前 `brainstorm.md` 活文档、项目持续知识代谢与候选方向，用精炼、严谨、可操作的中文回应用户讨论，"
             "避免空泛套话，直接给出可写入实验设计或论文立项的具体建议。"
+            + (f"\n\n{kb_block}" if kb_block else "")
         )
         history = [{"role": "system", "content": sys_prompt}, {"role": "user", "content": f"当前 brainstorm.md：\n{sess['document_md'][:6000]}"}]
         for m in sess["messages"][-8:]:
@@ -838,10 +868,18 @@ async def roundtable_session(session_id: str, req: council.BrainstormRoundtableR
         f"- [{p['number']}] {p['title']} ({p.get('year') or ''})"
         for p in sess["literature"][:5]
     )
+    kb_block = ""
+    try:
+        from . import project_hub
+
+        kb_block = project_hub.build_knowledge_context(sess.get("project_id") or "default", target="brainstorm", max_chars=1400)
+    except Exception:
+        kb_block = ""
     context = (
         f"原始科研议题：{sess['topic']}\n"
         f"所属学科：{sess['discipline']}\n"
         + (f"讨论聚焦章节：{req.section}\n" if req.section else "")
+        + (f"\n{kb_block}\n" if kb_block else "")
         + f"\n当前候选方向：\n{dir_brief or '暂无'}\n"
         + (f"\n已锚定文献：\n{lit_brief}" if lit_brief else "")
     )
@@ -900,4 +938,17 @@ async def roundtable_session(session_id: str, req: council.BrainstormRoundtableR
         sess["directions"].insert(0, new_dir)
 
     sess["document_md"] = render_brainstorm_document(sess)
-    return _save_session(sess), result
+    saved = _save_session(sess)
+    try:
+        from . import project_hub
+
+        project_hub.metabolize_roundtable_result(
+            project_id=saved.get("project_id") or "default",
+            conversation_id=saved["id"],
+            title=saved.get("title") or "头脑风暴圆桌",
+            result=result,
+        )
+        project_hub.metabolize_brainstorm_session(saved)
+    except Exception:
+        pass
+    return saved, result

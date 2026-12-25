@@ -1344,6 +1344,68 @@ def test_round4_project_pipeline_and_knowledge_metabolism(monkeypatch):
             assert ledger.status_code == 200
             assert "ProbeLab Project Knowledge Metabolism Ledger" in ledger.text
             assert "Synthesized Equivariant Catalysis Conclusion" in ledger.text
+
+            # 8. Round 4.5 Hardening Checks:
+            # 8a. Non-existent project returns 404; cross-project card mutation returns 404; bad enum returns 400
+            assert client.get("/api/projects/nonexistent_proj_xyz/pipeline").status_code == 404
+            assert client.get("/api/projects/nonexistent_proj_xyz/knowledge").status_code == 404
+            assert client.patch(f"/api/projects/default/knowledge/{pinned_id}", json={"title": "Hijack"}).status_code == 404
+            assert client.patch(f"/api/projects/{pid}/knowledge/{pinned_id}", json={"status": "bogus"}).status_code == 400
+
+            # 8b. Inline card edit recomputes quantitative metrics automatically
+            edit_res = client.patch(
+                f"/api/projects/{pid}/knowledge/{pinned_id}",
+                json={"summary": "Updated OOD accuracy is 98.45% with 0.0241 eV MAE."},
+            )
+            assert edit_res.status_code == 200
+            edited_metrics = edit_res.json()["card"]["metrics"]
+            assert 98.45 in edited_metrics and 0.0241 in edited_metrics
+
+            # 8c. Transparent live context preview endpoint honors target & auto_inject flag
+            ctx_resp = client.get(f"/api/projects/{pid}/knowledge/context?target=paper&max_chars=1800")
+            assert ctx_resp.status_code == 200
+            ctx_json = ctx_resp.json()
+            assert ctx_json["target"] == "paper"
+            assert ctx_json["auto_inject_knowledge"] is True
+            assert ctx_json["char_count"] == len(ctx_json["context"]) and ctx_json["char_count"] > 40
+            assert "Cross-batch Catalyst Generalization" in ctx_json["context"]
+
+            # 8d. Partial checklist patch preserves other items' auto_verified & supports reset + main.pdf auto-verify
+            paper_cwd = Path(storage.get_paper_project(paper_id)["cwd"])
+            (paper_cwd / "main.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+            p_pdf = client.patch(
+                f"/api/projects/{pid}/pipeline",
+                json={"checklist": [{"id": "privacy_sanitized", "checked": True, "note": "Audited"}]},
+            ).json()["pipeline"]
+            zip_item = next(c for c in p_pdf["checklist"] if c["id"] == "zip_compiled")
+            priv_item = next(c for c in p_pdf["checklist"] if c["id"] == "privacy_sanitized")
+            assert zip_item["auto_verified"] is True and zip_item["checked"] is True
+            assert priv_item["manual_override"] is True and priv_item["checked"] is True
+            # Resetting privacy_sanitized clears manual_override back to auto state (False)
+            p_rst = client.patch(
+                f"/api/projects/{pid}/pipeline",
+                json={"checklist": [{"id": "privacy_sanitized", "reset": True}]},
+            ).json()["pipeline"]
+            priv_after = next(c for c in p_rst["checklist"] if c["id"] == "privacy_sanitized")
+            assert priv_after["manual_override"] is False and priv_after["checked"] is False
+
+            # 8e. High-SNR Brainstorm critique cap (<=1 brainstorm failure_lesson per session) + Roundtable metabolism
+            bs_fail_cards = [
+                c for c in storage.list_knowledge_cards(pid, card_type="failure_lesson", status="active")
+                if c.get("source_type") == "brainstorm"
+            ]
+            assert len(bs_fail_cards) <= 1, f"Brainstorm critique should stay focused on selected/top direction: {bs_fail_cards}"
+            rt_stats = project_hub.metabolize_roundtable_result(
+                project_id=pid,
+                conversation_id=cid,
+                title="Equivariance Scaling Council",
+                result={
+                    "live_count": 2,
+                    "entries": [{"name": "DeepSeek", "status": "done"}, {"name": "Claude", "status": "done"}],
+                    "synthesis": "Both models agree that L=2 spherical harmonics cut error to 0.028 eV with 2.1x lower latency.",
+                },
+            )
+            assert rt_stats["created"] == 1
         finally:
             if paper_id:
                 client.delete(f"/api/papers/{paper_id}")

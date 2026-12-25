@@ -992,9 +992,45 @@ def update_project_pipeline_record(project_id: str, **fields: Any) -> dict[str, 
     for k, v in fields.items():
         if k not in allowed:
             continue
-        if k in {"stage_overrides", "checklist"}:
-            updates.append(f"{k}_json = ?")
-            params.append(json.dumps(v if v is not None else ({} if k == "stage_overrides" else []), ensure_ascii=False))
+        if k == "stage_overrides":
+            merged_ov = dict(rec.get("stage_overrides") or {})
+            if isinstance(v, dict):
+                for sid, entry in v.items():
+                    if not isinstance(entry, dict):
+                        continue
+                    st_val = str(entry.get("status") or "").strip()
+                    note_val = str(entry.get("note") or "").strip()
+                    if st_val and st_val not in {"not_started", "in_progress", "completed", "blocked"}:
+                        st_val = ""
+                    if not st_val and not note_val:
+                        merged_ov.pop(str(sid), None)
+                    else:
+                        merged_ov[str(sid)] = {"status": st_val, "note": note_val[:300]}
+            updates.append("stage_overrides_json = ?")
+            params.append(json.dumps(merged_ov, ensure_ascii=False))
+        elif k == "checklist":
+            # Merge by item id so toggling one item never freezes unrelated auto-verified items!
+            by_id: dict[str, dict[str, Any]] = {
+                str(it["id"]): dict(it)
+                for it in (rec.get("checklist") or [])
+                if isinstance(it, dict) and it.get("id")
+            }
+            if isinstance(v, list):
+                for it in v:
+                    if not isinstance(it, dict) or not it.get("id"):
+                        continue
+                    cid = str(it["id"])
+                    if it.get("reset") is True:
+                        by_id.pop(cid, None)
+                        continue
+                    prev = by_id.get(cid) or {"id": cid}
+                    if "checked" in it and it["checked"] is not None:
+                        prev["checked"] = bool(it["checked"])
+                    if "note" in it and it["note"] is not None:
+                        prev["note"] = str(it["note"])[:300]
+                    by_id[cid] = prev
+            updates.append("checklist_json = ?")
+            params.append(json.dumps(list(by_id.values()), ensure_ascii=False))
         elif k == "auto_inject_knowledge":
             updates.append("auto_inject_knowledge = ?")
             params.append(1 if v else 0)
@@ -1088,12 +1124,17 @@ def upsert_knowledge_card(
                 (pid, fingerprint),
             ).fetchone()
             if existing:
-                # Refresh evidence/confidence on existing non-deprecated card without overwriting user edits/pin
+                # Refresh confidence & numeric metrics on existing card without overwriting user edits/pin/archive state
                 cur = _knowledge_dict(existing)
                 merged_conf = max(float(cur["confidence"]), conf)
+                merged_metrics = list(cur.get("metrics") or [])
+                if metrics and cur.get("source_type") != "manual":
+                    for mv in metrics:
+                        if mv not in merged_metrics and len(merged_metrics) < 30:
+                            merged_metrics.append(mv)
                 conn.execute(
-                    "UPDATE knowledge_cards SET confidence = ?, updated_at = ? WHERE id = ?",
-                    (merged_conf, now, cur["id"]),
+                    "UPDATE knowledge_cards SET confidence = ?, metrics_json = ?, updated_at = ? WHERE id = ?",
+                    (merged_conf, json.dumps(merged_metrics, ensure_ascii=False), now, cur["id"]),
                 )
                 refreshed = conn.execute("SELECT * FROM knowledge_cards WHERE id = ?", (cur["id"],)).fetchone()
                 return _knowledge_dict(refreshed), False
@@ -1147,12 +1188,25 @@ def update_knowledge_card(card_id: str, **fields: Any) -> dict[str, Any] | None:
         "metrics",
         "superseded_by",
     }
+    valid_types = {"verified_finding", "literature_evidence", "failure_lesson", "method_decision"}
+    valid_statuses = {"active", "superseded", "deprecated"}
+    limits = {"title": 220, "summary": 1600, "evidence": 1600, "avoid_rule": 600, "doi_or_ref": 240}
     updates: list[str] = []
     params: list[Any] = []
     for k, v in fields.items():
         if k not in allowed:
             continue
-        if k in {"tags", "metrics"}:
+        if k == "card_type":
+            if str(v) not in valid_types:
+                continue
+            updates.append("card_type = ?")
+            params.append(str(v))
+        elif k == "status":
+            if str(v) not in valid_statuses:
+                continue
+            updates.append("status = ?")
+            params.append(str(v))
+        elif k in {"tags", "metrics"}:
             updates.append(f"{k}_json = ?")
             params.append(json.dumps(v or [], ensure_ascii=False))
         elif k == "pinned":
@@ -1161,6 +1215,9 @@ def update_knowledge_card(card_id: str, **fields: Any) -> dict[str, Any] | None:
         elif k == "confidence":
             updates.append("confidence = ?")
             params.append(max(0.05, min(1.0, float(v))))
+        elif k in limits:
+            updates.append(f"{k} = ?")
+            params.append(str(v or "").strip()[: limits[k]])
         else:
             updates.append(f"{k} = ?")
             params.append(v)

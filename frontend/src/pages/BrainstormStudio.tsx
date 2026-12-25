@@ -45,6 +45,8 @@ interface BrainstormStudioProps {
   cliAgents: CliAgentPublic[];
   initialTopic?: string;
   onConsumeInitialTopic?: () => void;
+  initialSessionId?: string;
+  onConsumeInitialSessionId?: () => void;
   onShowToast: (msg: string) => void;
   onOpenModelPool: () => void;
   onOpenCliSettings: () => void;
@@ -157,6 +159,8 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
   cliAgents,
   initialTopic,
   onConsumeInitialTopic,
+  initialSessionId,
+  onConsumeInitialSessionId,
   onShowToast,
   onOpenModelPool,
   onOpenCliSettings,
@@ -238,6 +242,29 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
       onConsumeInitialTopic?.();
     }
   }, [initialTopic, onConsumeInitialTopic]);
+
+  // Accept deep-link session ID from ProjectHub
+  useEffect(() => {
+    if (!initialSessionId) return;
+    let cancelled = false;
+    api
+      .getBrainstorm(initialSessionId)
+      .then((res) => {
+        if (cancelled) return;
+        setCreatingNew(false);
+        setActiveSession(res.session);
+        setSessions((prev) =>
+          prev.some((s) => s.id === res.session.id) ? prev : [res.session, ...prev],
+        );
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) onConsumeInitialSessionId?.();
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialSessionId, onConsumeInitialSessionId]);
 
   const syncSessionInList = useCallback((updated: BrainstormSession) => {
     setActiveSession(updated);

@@ -49,6 +49,10 @@ interface Props {
   busy: boolean;
   initialTopic?: string;
   onConsumeInitialTopic?: () => void;
+  initialPaperId?: string;
+  initialTab?: StudioTab;
+  initialFigureId?: string;
+  onConsumeInitialTarget?: () => void;
   onShowToast: (msg: string) => void;
   onLaunchPaperTask: (payload: {
     venue: VenueItem;
@@ -99,6 +103,10 @@ export const PaperStudio: React.FC<Props> = ({
   busy,
   initialTopic,
   onConsumeInitialTopic,
+  initialPaperId,
+  initialTab,
+  initialFigureId,
+  onConsumeInitialTarget,
   onShowToast,
   onLaunchPaperTask,
   onOpenHandoffConversation,
@@ -276,6 +284,25 @@ export const PaperStudio: React.FC<Props> = ({
       onConsumeInitialTopic?.();
     }
   }, [initialTopic, onConsumeInitialTopic]);
+
+  // Accept deep-link paper / figure / tab target from ProjectHub
+  useEffect(() => {
+    if (!initialPaperId && !initialTab) return;
+    let cancelled = false;
+    const apply = async () => {
+      if (initialPaperId) {
+        await openPaper(initialPaperId);
+      }
+      if (cancelled) return;
+      if (initialFigureId) setSelectedFigId(initialFigureId);
+      if (initialTab) setTab(initialTab);
+      onConsumeInitialTarget?.();
+    };
+    void apply();
+    return () => {
+      cancelled = true;
+    };
+  }, [initialPaperId, initialTab, initialFigureId, openPaper, onConsumeInitialTarget]);
 
   const activeFigures = activePaper?.figures || [];
   const selectedFigure: PaperFigure | null = useMemo(

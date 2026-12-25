@@ -1,18 +1,24 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
   ArrowRight,
   BookOpen,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Circle,
   ClipboardCheck,
+  Copy,
   Download,
+  Eye,
   FileBarChart2,
   FlaskConical,
   FolderKanban,
   Lightbulb,
   Loader2,
+  Pencil,
   Pin,
   Plus,
   RefreshCw,
@@ -30,6 +36,7 @@ import type {
   AppView,
   KnowledgeCard,
   KnowledgeCardType,
+  KnowledgeContextPreview,
   PipelineStage,
   PipelineStageStatus,
   ProjectItem,
@@ -47,6 +54,12 @@ interface ProjectHubProps {
   onCreateProject: () => void;
   onNavigateView: (view: AppView) => void;
   onOpenConversation: (conversationId: string) => void;
+  onOpenBrainstormSession: (sessionId: string) => void;
+  onOpenPaperTarget: (target: {
+    paperId?: string;
+    tab?: 'setup' | 'figures' | 'write' | 'audit';
+    figureId?: string;
+  }) => void;
   onSendToBrainstorm: (topic: string) => void;
   onSendToPaper: (seed: string) => void;
   onStartLiteratureSearch: (query: string) => void;
@@ -120,6 +133,17 @@ const CARD_TYPE_META: Record<
 
 type KnowledgeFilter = 'all_active' | KnowledgeCardType | 'archived';
 
+interface CardEditDraft {
+  id: string;
+  card_type: KnowledgeCardType;
+  title: string;
+  summary: string;
+  evidence: string;
+  avoid_rule: string;
+  doi_or_ref: string;
+  confidence: number;
+}
+
 const formatTs = (ts?: number) => {
   if (!ts) return '尚未同步';
   try {
@@ -139,6 +163,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   onCreateProject,
   onNavigateView,
   onOpenConversation,
+  onOpenBrainstormSession,
+  onOpenPaperTarget,
   onSendToBrainstorm,
   onSendToPaper,
   onStartLiteratureSearch,
@@ -157,14 +183,27 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   const [stageNoteDraft, setStageNoteDraft] = useState('');
   const [savingStage, setSavingStage] = useState(false);
 
+  // Live Knowledge Context Preview Drawer
+  const [ctxPreviewOpen, setCtxPreviewOpen] = useState(false);
+  const [ctxTarget, setCtxTarget] = useState<'chat' | 'brainstorm' | 'paper'>('chat');
+  const [ctxPreview, setCtxPreview] = useState<KnowledgeContextPreview | null>(null);
+  const [ctxLoading, setCtxLoading] = useState(false);
+  const [copiedCtx, setCopiedCtx] = useState(false);
+
   // Knowledge metabolism workbench state
   const [knowledgeFilter, setKnowledgeFilter] = useState<KnowledgeFilter>('all_active');
+  const [pinnedOnly, setPinnedOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [cards, setCards] = useState<KnowledgeCard[]>([]);
   const [cardsLoading, setCardsLoading] = useState(false);
   const [metabolizing, setMetabolizing] = useState(false);
   const [distilling, setDistilling] = useState(false);
   const [distillModelId, setDistillModelId] = useState('');
+
+  // Card evidence expand & inline edit state
+  const [expandedEvidenceIds, setExpandedEvidenceIds] = useState<Record<string, boolean>>({});
+  const [editingCard, setEditingCard] = useState<CardEditDraft | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // Manual new knowledge card form
   const [newCardOpen, setNewCardOpen] = useState(false);
@@ -178,6 +217,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   const [newCardPinned, setNewCardPinned] = useState(false);
   const [creatingCard, setCreatingCard] = useState(false);
 
+  const knowledgeSectionRef = useRef<HTMLElement>(null);
   const effectivePid = activeProjectId && activeProjectId !== 'all' ? activeProjectId : 'default';
 
   const loadPipeline = useCallback(
@@ -222,6 +262,18 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
     }
   }, [effectivePid, knowledgeFilter, searchQuery, onShowToast]);
 
+  const loadContextPreview = useCallback(async () => {
+    setCtxLoading(true);
+    try {
+      const res = await api.previewKnowledgeContext(effectivePid, ctxTarget, 2400);
+      setCtxPreview(res);
+    } catch (err: any) {
+      onShowToast(err.message || '加载注入上下文失败');
+    } finally {
+      setCtxLoading(false);
+    }
+  }, [effectivePid, ctxTarget, onShowToast]);
+
   useEffect(() => {
     void loadPipeline();
   }, [loadPipeline]);
@@ -229,6 +281,10 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   useEffect(() => {
     void loadKnowledgeCards();
   }, [loadKnowledgeCards]);
+
+  useEffect(() => {
+    if (ctxPreviewOpen) void loadContextPreview();
+  }, [ctxPreviewOpen, loadContextPreview, pipeline?.last_metabolized_at, pipeline?.auto_inject_knowledge, cards.length]);
 
   const selectedStage = useMemo(
     () => pipeline?.stages.find((s) => s.id === selectedStageId) || pipeline?.stages[0] || null,
@@ -238,6 +294,11 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   useEffect(() => {
     setStageNoteDraft(selectedStage?.note || '');
   }, [selectedStage?.id, selectedStage?.note]);
+
+  const displayedCards = useMemo(
+    () => (pinnedOnly ? cards.filter((c) => c.pinned) : cards),
+    [cards, pinnedOnly],
+  );
 
   const metaDirty = Boolean(
     pipeline && (goalDraft !== (pipeline.goal || '') || venueDraft !== (pipeline.target_venue_id || '')),
@@ -276,14 +337,9 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
     if (!pipeline || !selectedStage) return;
     setSavingStage(true);
     try {
-      const overrides: Record<string, { status?: string; note?: string }> = {};
-      for (const st of pipeline.stages) {
-        if (st.manual_status || st.note) {
-          overrides[st.id] = { status: st.manual_status, note: st.note };
-        }
-      }
-      overrides[selectedStage.id] = { status: manualStatus, note };
-      const res = await api.updateProjectPipeline(effectivePid, { stage_overrides: overrides });
+      const res = await api.updateProjectPipeline(effectivePid, {
+        stage_overrides: { [selectedStage.id]: { status: manualStatus, note } },
+      });
       setPipeline(res.pipeline);
       onShowToast(`已更新「${selectedStage.title}」阶段状态`);
     } catch (err: any) {
@@ -295,16 +351,29 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
 
   const handleToggleChecklistItem = async (checkId: string) => {
     if (!pipeline) return;
-    const nextList = pipeline.checklist.map((item) => ({
-      id: item.id,
-      checked: item.id === checkId ? !item.checked : item.checked,
-      note: item.note,
-    }));
+    const target = pipeline.checklist.find((item) => item.id === checkId);
+    if (!target) return;
     try {
-      const res = await api.updateProjectPipeline(effectivePid, { checklist: nextList });
+      // Send ONLY the toggled item so server-side merge preserves live auto_verified on all other items!
+      const res = await api.updateProjectPipeline(effectivePid, {
+        checklist: [{ id: checkId, checked: !target.checked, note: target.note }],
+      });
       setPipeline(res.pipeline);
     } catch (err: any) {
       onShowToast(err.message || '更新投稿清单失败');
+    }
+  };
+
+  const handleResetChecklistItem = async (checkId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      const res = await api.updateProjectPipeline(effectivePid, {
+        checklist: [{ id: checkId, reset: true }],
+      });
+      setPipeline(res.pipeline);
+      onShowToast('已恢复该项为自动核验状态');
+    } catch (err: any) {
+      onShowToast(err.message || '恢复自动核验失败');
     }
   };
 
@@ -376,6 +445,44 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
     }
   };
 
+  const handleStartEditCard = (card: KnowledgeCard) => {
+    setEditingCard({
+      id: card.id,
+      card_type: card.card_type,
+      title: card.title,
+      summary: card.summary,
+      evidence: card.evidence,
+      avoid_rule: card.avoid_rule,
+      doi_or_ref: card.doi_or_ref,
+      confidence: card.confidence,
+    });
+  };
+
+  const handleSaveEditCard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCard || !editingCard.title.trim()) return;
+    setSavingEdit(true);
+    try {
+      const res = await api.updateProjectKnowledge(effectivePid, editingCard.id, {
+        card_type: editingCard.card_type,
+        title: editingCard.title.trim(),
+        summary: editingCard.summary.trim(),
+        evidence: editingCard.evidence.trim(),
+        avoid_rule: editingCard.avoid_rule.trim(),
+        doi_or_ref: editingCard.doi_or_ref.trim(),
+        confidence: editingCard.confidence,
+      });
+      setPipeline(res.pipeline);
+      setEditingCard(null);
+      await loadKnowledgeCards();
+      onShowToast('知识卡片已更新并重新同步至记忆台账');
+    } catch (err: any) {
+      onShowToast(err.message || '保存卡片修改失败');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   const handlePinCard = async (card: KnowledgeCard) => {
     try {
       const res = await api.updateProjectKnowledge(effectivePid, card.id, { pinned: !card.pinned });
@@ -403,6 +510,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
     try {
       const res = await api.deleteProjectKnowledge(effectivePid, card.id);
       setPipeline(res.pipeline);
+      if (editingCard?.id === card.id) setEditingCard(null);
       await loadKnowledgeCards();
       onShowToast('知识卡片已删除');
     } catch (err: any) {
@@ -412,14 +520,25 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
 
   const handleJumpStage = (stage: PipelineStage) => {
     if (stage.id === 'ideation') {
-      if (pipeline?.goal) onSendToBrainstorm(pipeline.goal);
-      else onNavigateView('brainstorm');
+      if (stage.artifacts[0]?.kind === 'brainstorm') {
+        onOpenBrainstormSession(stage.artifacts[0].id);
+      } else if (pipeline?.goal) {
+        onSendToBrainstorm(pipeline.goal);
+      } else {
+        onNavigateView('brainstorm');
+      }
     } else if (stage.id === 'literature') {
       onStartLiteratureSearch(pipeline?.goal || pipeline?.project.name || '');
     } else if (stage.id === 'experiments') {
       onNavigateView('auto_discovery');
+    } else if (stage.id === 'figures') {
+      const firstFig = stage.artifacts[0];
+      onOpenPaperTarget({ paperId: firstFig?.paper_id, tab: 'figures', figureId: firstFig?.id });
+    } else if (stage.id === 'manuscript') {
+      const firstPaper = stage.artifacts[0];
+      onOpenPaperTarget({ paperId: firstPaper?.id, tab: 'write' });
     } else {
-      onNavigateView('paper');
+      onOpenPaperTarget({ tab: 'audit' });
     }
   };
 
@@ -463,7 +582,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                 >
                   {(projects.length ? projects : pipeline ? [pipeline.project] : []).map((p) => (
                     <option key={p.id} value={p.id} style={{ background: 'var(--dl-card)', color: 'var(--dl-text)' }}>
-                      {p.id === 'default' && (p.name === 'Default Research Lab' || p.name === 'Default Research Project' || p.name === 'DeepLab')
+                      {p.id === 'default' &&
+                      (p.name === 'Default Research Lab' || p.name === 'Default Research Project' || p.name === 'DeepLab')
                         ? 'ProbeLab 默认科研项目'
                         : p.name}
                     </option>
@@ -512,7 +632,22 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                 className="h-2 w-2 rounded-full"
                 style={{ backgroundColor: pipeline?.auto_inject_knowledge ? '#10b981' : '#9ca3af' }}
               />
-              <span>自动注入跨会话记忆：{pipeline?.auto_inject_knowledge ? '开启' : '暂停'}</span>
+              <span>自动注入记忆：{pipeline?.auto_inject_knowledge ? '开启' : '暂停'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCtxPreviewOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[13px] border transition hover:bg-[var(--dl-hover)]"
+              style={{
+                borderColor: ctxPreviewOpen ? 'var(--dl-accent)' : 'var(--dl-border)',
+                color: ctxPreviewOpen ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
+                backgroundColor: ctxPreviewOpen ? 'var(--dl-accent-soft)' : undefined,
+              }}
+              title="查看实际注入到对话/CLI、头脑风暴与论文工坊的提示词上下文"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>注入预览</span>
             </button>
 
             <button
@@ -550,6 +685,99 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
             </a>
           </div>
         </div>
+
+        {/* Live Context Injection Preview Drawer */}
+        {ctxPreviewOpen && (
+          <div className="dl-card rounded-2xl p-4 sm:p-5 space-y-3 dl-fade-up">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[14px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                  跨会话记忆注入预览
+                </span>
+                <div className="inline-flex items-center rounded-xl p-0.5 border" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}>
+                  {(
+                    [
+                      { id: 'chat', label: '对话 / CLI' },
+                      { id: 'brainstorm', label: '头脑风暴' },
+                      { id: 'paper', label: '论文工坊 2.0' },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setCtxTarget(t.id)}
+                      className="px-2.5 py-1 rounded-lg text-[12.5px] transition"
+                      style={{
+                        backgroundColor: ctxTarget === t.id ? 'var(--dl-card)' : 'transparent',
+                        color: ctxTarget === t.id ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                        fontWeight: ctxTarget === t.id ? 500 : 400,
+                      }}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                {ctxPreview && (
+                  <span className="text-[12px] font-mono" style={{ color: 'var(--dl-text-muted)' }}>
+                    {ctxPreview.char_count} / {ctxPreview.max_chars} 字符
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {ctxPreview?.context && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(ctxPreview.context).then(() => {
+                        setCopiedCtx(true);
+                        window.setTimeout(() => setCopiedCtx(false), 1800);
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12.5px] border hover:bg-[var(--dl-hover)]"
+                    style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                  >
+                    {copiedCtx ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedCtx ? '已复制' : '复制上下文'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCtxPreviewOpen(false)}
+                  className="p-1 rounded-lg hover:bg-[var(--dl-hover)]"
+                  style={{ color: 'var(--dl-text-muted)' }}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {ctxLoading ? (
+              <div className="py-4 flex items-center gap-2 text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在生成实时注入预览…
+              </div>
+            ) : !ctxPreview?.auto_inject_knowledge ? (
+              <div className="rounded-xl px-3.5 py-2.5 text-[13px] bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25">
+                当前项目已暂停「自动注入记忆」，因此上述模块不会自动收到知识卡上下文；重新开启即可恢复零点击注入。
+              </div>
+            ) : !ctxPreview?.context ? (
+              <div className="rounded-xl px-3.5 py-2.5 text-[13px]" style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-muted)' }}>
+                当前项目尚无活跃知识卡，暂不注入额外上下文。
+              </div>
+            ) : (
+              <pre
+                className="rounded-xl p-3.5 text-[12.5px] leading-relaxed overflow-x-auto max-h-60 whitespace-pre-wrap font-mono border"
+                style={{
+                  backgroundColor: 'var(--dl-subtle)',
+                  borderColor: 'var(--dl-border)',
+                  color: 'var(--dl-text-secondary)',
+                }}
+              >
+                {ctxPreview.context}
+              </pre>
+            )}
+          </div>
+        )}
 
         {/* Project Goal, Target Venue & Quick Epistemic Telemetry */}
         <div className="dl-card rounded-2xl p-4 sm:p-5 space-y-4">
@@ -657,7 +885,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                   项目全流程管道（Scientify × Novix Lifecycle）
                 </h2>
                 <p className="text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
-                  点击任意阶段查看关联产物、人工覆写进度备注或一键跳转对应工作台
+                  点击任意阶段查看关联产物、人工覆写进度备注，点击具体产物卡片可直达对应会话、图件或手稿
                 </p>
               </div>
             </div>
@@ -710,8 +938,11 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
               <div className="dl-card rounded-2xl p-5 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="space-y-1 max-w-2xl">
-                    <div className="flex items-center gap-2.5">
-                      <span className="text-[13px] font-mono px-2 py-0.5 rounded-lg" style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span
+                        className="text-[13px] font-mono px-2 py-0.5 rounded-lg"
+                        style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+                      >
                         STAGE 0{selectedStage.order}
                       </span>
                       <h3 className="text-[16px] font-semibold" style={{ color: 'var(--dl-text)' }}>
@@ -740,7 +971,9 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                           ? '发起文献检索'
                           : selectedStage.id === 'experiments'
                             ? '打开自主探索'
-                            : '进入论文工坊 2.0'}
+                            : selectedStage.id === 'figures'
+                              ? '打开科研图件库'
+                              : '进入论文工坊 2.0'}
                     </span>
                     <ArrowRight className="h-4 w-4" />
                   </button>
@@ -751,7 +984,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                   <div className="space-y-3 pt-1">
                     <div className="flex items-center justify-between text-[13px]">
                       <span className="font-medium" style={{ color: 'var(--dl-text)' }}>
-                        顶会 / 顶刊投稿合规清单（自动联动论文审稿与 BibTeX 校验）
+                        顶会 / 顶刊投稿合规清单（单条精准覆写，其余项保持实时自动核验）
                       </span>
                       <span className="font-mono" style={{ color: 'var(--dl-accent)' }}>
                         {checklistDone} / {pipeline.checklist.length} 已完成
@@ -759,11 +992,18 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                       {pipeline.checklist.map((item) => (
-                        <button
+                        <div
                           key={item.id}
-                          type="button"
+                          role="button"
+                          tabIndex={0}
                           onClick={() => void handleToggleChecklistItem(item.id)}
-                          className="flex items-start gap-3 p-3.5 rounded-xl border text-left transition hover:bg-[var(--dl-hover)]"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              void handleToggleChecklistItem(item.id);
+                            }
+                          }}
+                          className="flex items-start gap-3 p-3.5 rounded-xl border text-left transition cursor-pointer hover:bg-[var(--dl-hover)]"
                           style={{
                             borderColor: item.checked ? 'rgba(16, 185, 129, 0.35)' : 'var(--dl-border)',
                             backgroundColor: item.checked ? 'rgba(16, 185, 129, 0.05)' : 'var(--dl-subtle)',
@@ -774,30 +1014,43 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                           ) : (
                             <Circle className="h-5 w-5 shrink-0 mt-0.5" style={{ color: 'var(--dl-text-muted)' }} />
                           )}
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span
-                                className={`text-[13.5px] font-medium ${item.checked ? 'line-through opacity-80' : ''}`}
-                                style={{ color: 'var(--dl-text)' }}
-                              >
-                                {item.title}
-                              </span>
-                              {item.auto_verified && (
-                                <span className="px-2 py-0.5 rounded-full text-[11px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                                  自动核验通过
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`text-[13.5px] font-medium ${item.checked ? 'line-through opacity-80' : ''}`}
+                                  style={{ color: 'var(--dl-text)' }}
+                                >
+                                  {item.title}
                                 </span>
-                              )}
+                                {item.auto_verified && (
+                                  <span className="px-2 py-0.5 rounded-full text-[11px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                                    自动核验通过
+                                  </span>
+                                )}
+                                {item.manual_override && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => void handleResetChecklistItem(item.id, e)}
+                                    className="px-2 py-0.5 rounded-full text-[11px] border hover:bg-[var(--dl-hover)]"
+                                    style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
+                                    title="清除人工勾选并恢复自动核验"
+                                  >
+                                    恢复自动
+                                  </button>
+                                )}
+                              </div>
                             </div>
                             <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
                               {item.detail}
                             </p>
                           </div>
-                        </button>
+                        </div>
                       ))}
                     </div>
                   </div>
                 ) : (
-                  /* Stages 1-5: Linked Module Artifacts */
+                  /* Stages 1-5: Deep-Linked Module Artifacts */
                   <div className="space-y-2">
                     <div className="text-[12.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
                       当前阶段关联产物（{selectedStage.artifacts.length}）
@@ -816,15 +1069,31 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                             key={art.id}
                             type="button"
                             onClick={() => {
-                              if (art.kind === 'conversation') onOpenConversation(art.id);
-                              else if (art.kind === 'brainstorm') onNavigateView('brainstorm');
-                              else if (art.kind === 'paper' || art.kind === 'figure') onNavigateView('paper');
+                              if (art.kind === 'conversation') {
+                                onOpenConversation(art.id);
+                              } else if (art.kind === 'brainstorm') {
+                                onOpenBrainstormSession(art.id);
+                              } else if (art.kind === 'figure') {
+                                onOpenPaperTarget({ paperId: art.paper_id, tab: 'figures', figureId: art.id });
+                              } else if (art.kind === 'paper') {
+                                onOpenPaperTarget({ paperId: art.id, tab: 'write' });
+                              } else if (art.kind === 'knowledge') {
+                                setKnowledgeFilter('literature_evidence');
+                                setSearchQuery(art.title.slice(0, 24));
+                                knowledgeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                              }
                             }}
-                            className="rounded-xl p-3 border text-left transition hover:border-[var(--dl-accent)] space-y-1"
+                            className="rounded-xl p-3 border text-left transition hover:border-[var(--dl-accent)] space-y-1 group"
                             style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
                           >
-                            <div className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
-                              {art.title}
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                                {art.title}
+                              </span>
+                              <ArrowRight
+                                className="h-3.5 w-3.5 opacity-0 group-hover:opacity-100 transition shrink-0"
+                                style={{ color: 'var(--dl-accent)' }}
+                              />
                             </div>
                             <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
                               {art.meta || art.kind}
@@ -902,7 +1171,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
         )}
 
         {/* Section 2: Continuous Knowledge Metabolism Workbench */}
-        <section className="space-y-4">
+        <section ref={knowledgeSectionRef} className="space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <h2 className="text-[16px] font-semibold" style={{ color: 'var(--dl-text)' }}>
@@ -1012,6 +1281,15 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                 style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
               />
 
+              <input
+                type="text"
+                value={newCardEvidence}
+                onChange={(e) => setNewCardEvidence(e.target.value)}
+                placeholder="原始证据溯源 / 实验命令或数据表说明（可选）"
+                className="w-full rounded-xl px-3.5 py-2 text-[13.5px] border outline-none"
+                style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+              />
+
               {newCardType === 'failure_lesson' && (
                 <div className="space-y-1">
                   <label className="text-[12.5px] font-medium text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
@@ -1107,6 +1385,21 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                   </button>
                 );
               })}
+
+              <button
+                type="button"
+                onClick={() => setPinnedOnly((v) => !v)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[13px] border transition"
+                style={{
+                  borderColor: pinnedOnly ? 'var(--dl-accent)' : 'var(--dl-border)',
+                  backgroundColor: pinnedOnly ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
+                  color: pinnedOnly ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
+                }}
+              >
+                <Pin className="h-3 w-3" />
+                <span>仅看置顶</span>
+                <span className="text-[11.5px] opacity-80 font-mono">{summary?.pinned ?? 0}</span>
+              </button>
             </div>
 
             <div className="relative min-w-[220px] flex-1 max-w-xs">
@@ -1119,13 +1412,23 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="检索结论、DOI 或避坑规则…"
-                className="w-full rounded-xl pl-8 pr-3 py-1.5 text-[13px] border outline-none"
+                className="w-full rounded-xl pl-8 pr-8 py-1.5 text-[13px] border outline-none"
                 style={{
                   backgroundColor: 'var(--dl-card)',
                   borderColor: 'var(--dl-border)',
                   color: 'var(--dl-text)',
                 }}
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-[var(--dl-hover)]"
+                  style={{ color: 'var(--dl-text-muted)' }}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
           </div>
 
@@ -1134,18 +1437,22 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
             <div className="py-10 flex items-center justify-center gap-2 text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
               <Loader2 className="h-4 w-4 animate-spin" /> 正在加载知识卡片…
             </div>
-          ) : cards.length === 0 ? (
+          ) : displayedCards.length === 0 ? (
             <div
               className="dl-card rounded-2xl p-10 text-center space-y-3 border-dashed"
               style={{ borderColor: 'var(--dl-border)' }}
             >
               <div className="text-[15px] font-medium" style={{ color: 'var(--dl-text)' }}>
-                {knowledgeFilter === 'archived' ? '暂无已归档或被替代的知识卡片' : '当前筛选下暂无知识卡片'}
+                {pinnedOnly
+                  ? '当前筛选下没有已置顶的知识卡片'
+                  : knowledgeFilter === 'archived'
+                    ? '暂无已归档或被替代的知识卡片'
+                    : '当前筛选下暂无知识卡片'}
               </div>
               <p className="text-[13.5px] max-w-lg mx-auto" style={{ color: 'var(--dl-text-muted)' }}>
-                运行一次头脑风暴、科研实验会话或论文图件审稿后，ProbeLab 会自动代谢沉淀结论与避坑教训；你也可以点击上方「代谢同步全部资产」立即汇聚已有成果。
+                运行一次头脑风暴、/search 文献检索、实验会话或论文图件审稿后，ProbeLab 会自动代谢沉淀结论与避坑教训；你也可以点击「代谢同步全部资产」立即汇聚已有成果。
               </p>
-              {knowledgeFilter !== 'archived' && (
+              {knowledgeFilter !== 'archived' && !pinnedOnly && (
                 <div className="pt-1 flex items-center justify-center gap-2">
                   <button
                     type="button"
@@ -1168,9 +1475,120 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-              {cards.map((card) => {
+              {displayedCards.map((card) => {
                 const tMeta = CARD_TYPE_META[card.card_type] || CARD_TYPE_META.verified_finding;
                 const isArchived = card.status !== 'active';
+                const isEditing = editingCard?.id === card.id;
+                const showEvidence = Boolean(expandedEvidenceIds[card.id]);
+
+                if (isEditing && editingCard) {
+                  return (
+                    <form
+                      key={card.id}
+                      onSubmit={handleSaveEditCard}
+                      className="dl-card rounded-2xl p-4 sm:p-5 space-y-3"
+                      style={{ borderColor: 'var(--dl-accent)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                          编辑知识卡
+                        </span>
+                        <select
+                          value={editingCard.card_type}
+                          onChange={(e) => setEditingCard({ ...editingCard, card_type: e.target.value as KnowledgeCardType })}
+                          className="rounded-lg px-2.5 py-1 text-[12.5px] border outline-none"
+                          style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                        >
+                          <option value="verified_finding">已验证结论</option>
+                          <option value="literature_evidence">文献证据卡</option>
+                          <option value="failure_lesson">失败实验教训</option>
+                          <option value="method_decision">方法与方向共识</option>
+                        </select>
+                      </div>
+
+                      <input
+                        required
+                        type="text"
+                        value={editingCard.title}
+                        onChange={(e) => setEditingCard({ ...editingCard, title: e.target.value })}
+                        placeholder="标题"
+                        className="w-full rounded-xl px-3 py-1.5 text-[14px] border outline-none"
+                        style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                      />
+
+                      <textarea
+                        rows={2}
+                        value={editingCard.summary}
+                        onChange={(e) => setEditingCard({ ...editingCard, summary: e.target.value })}
+                        placeholder="摘要"
+                        className="w-full rounded-xl px-3 py-1.5 text-[13.5px] border outline-none resize-none"
+                        style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                      />
+
+                      <input
+                        type="text"
+                        value={editingCard.avoid_rule}
+                        onChange={(e) => setEditingCard({ ...editingCard, avoid_rule: e.target.value })}
+                        placeholder="负向避坑约束（可选）"
+                        className="w-full rounded-xl px-3 py-1.5 text-[13px] border outline-none"
+                        style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                      />
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input
+                          type="text"
+                          value={editingCard.doi_or_ref}
+                          onChange={(e) => setEditingCard({ ...editingCard, doi_or_ref: e.target.value })}
+                          placeholder="DOI / 引用标签"
+                          className="rounded-xl px-3 py-1.5 text-[13px] border outline-none"
+                          style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                        />
+                        <label className="flex items-center gap-2 text-[12.5px] px-1" style={{ color: 'var(--dl-text-secondary)' }}>
+                          <span>置信度 {Math.round(editingCard.confidence * 100)}%</span>
+                          <input
+                            type="range"
+                            min={0.5}
+                            max={1}
+                            step={0.05}
+                            value={editingCard.confidence}
+                            onChange={(e) => setEditingCard({ ...editingCard, confidence: Number(e.target.value) })}
+                            className="flex-1"
+                            style={{ accentColor: 'var(--dl-accent)' }}
+                          />
+                        </label>
+                      </div>
+
+                      <textarea
+                        rows={2}
+                        value={editingCard.evidence}
+                        onChange={(e) => setEditingCard({ ...editingCard, evidence: e.target.value })}
+                        placeholder="原始证据溯源"
+                        className="w-full rounded-xl px-3 py-1.5 text-[12.5px] border outline-none resize-none font-mono"
+                        style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                      />
+
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditingCard(null)}
+                          className="px-3 py-1.5 rounded-xl text-[12.5px] border hover:bg-[var(--dl-hover)]"
+                          style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingEdit || !editingCard.title.trim()}
+                          className="px-3.5 py-1.5 rounded-xl text-[12.5px] font-medium disabled:opacity-50"
+                          style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                        >
+                          {savingEdit ? '保存中…' : '保存修改'}
+                        </button>
+                      </div>
+                    </form>
+                  );
+                }
+
                 return (
                   <article
                     key={card.id}
@@ -1246,19 +1664,57 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                           ))}
                         </div>
                       )}
+
+                      {card.evidence && (
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedEvidenceIds((prev) => ({ ...prev, [card.id]: !prev[card.id] }))
+                            }
+                            className="inline-flex items-center gap-1 text-[12px] hover:underline"
+                            style={{ color: 'var(--dl-text-muted)' }}
+                          >
+                            {showEvidence ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                            <span>{showEvidence ? '收起证据溯源' : '查看证据溯源'}</span>
+                          </button>
+                          {showEvidence && (
+                            <pre
+                              className="mt-1.5 rounded-xl p-2.5 text-[12px] leading-relaxed whitespace-pre-wrap font-mono border max-h-40 overflow-y-auto"
+                              style={{
+                                backgroundColor: 'var(--dl-subtle)',
+                                borderColor: 'var(--dl-border)',
+                                color: 'var(--dl-text-secondary)',
+                              }}
+                            >
+                              {card.evidence}
+                            </pre>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div
                       className="pt-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-[12px]"
                       style={{ borderColor: 'var(--dl-border)' }}
                     >
-                      <span className="truncate max-w-[200px]" style={{ color: 'var(--dl-text-muted)' }}>
+                      <span className="truncate max-w-[180px]" style={{ color: 'var(--dl-text-muted)' }}>
                         {card.source_label || card.source_type} · {formatTs(card.updated_at)}
                       </span>
 
                       <div className="flex flex-wrap items-center gap-1">
                         {!isArchived && (
                           <>
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditCard(card)}
+                              className="px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)] transition inline-flex items-center gap-1"
+                              style={{ color: 'var(--dl-text-secondary)' }}
+                              title="编辑知识卡"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              <span>编辑</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => void handlePinCard(card)}

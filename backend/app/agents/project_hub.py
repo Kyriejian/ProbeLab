@@ -109,10 +109,22 @@ DEFAULT_SUBMISSION_CHECKLIST: list[dict[str, Any]] = [
     {
         "id": "zip_compiled",
         "title": "投稿 ZIP 打包与 Overleaf / 本机编译验收",
-        "detail": "已从论文工坊 2.0 导出完整投稿包 ZIP 并验证 LaTeX 排版无严重 Overfull 溢出。",
-        "auto_key": "",
+        "detail": "已在论文工坊 2.0 编译通过 main.pdf 或导出投稿包 ZIP 并验证 LaTeX 排版无严重 Overfull 溢出。",
+        "auto_key": "pdf_compiled",
     },
 ]
+
+VALID_CARD_TYPES = {"verified_finding", "literature_evidence", "failure_lesson", "method_decision"}
+VALID_CARD_STATUSES = {"active", "superseded", "deprecated"}
+
+
+def resolve_project_id(project_id: str, *, strict: bool = False) -> str:
+    pid = project_id if project_id and project_id != "all" else "default"
+    if pid != "default" and storage.get_project(pid) is None:
+        if strict:
+            raise LookupError(f"找不到科研项目 `{project_id}`。")
+        return "default"
+    return pid
 
 
 def _fingerprint(card_type: str, title: str, core: str = "") -> str:
@@ -285,9 +297,48 @@ def metabolize_conversation_turn(
     return {"created": len(created_ids), "updated": updated_count, "created_ids": created_ids}
 
 
-def metabolize_project_artifacts(project_id: str) -> dict[str, Any]:
-    """Full deterministic project-wide knowledge metabolism across Brainstorm, Conversations, and Paper Studio 2.0."""
-    pid = project_id if project_id and project_id != "all" else "default"
+def metabolize_roundtable_result(
+    *,
+    project_id: str,
+    conversation_id: str,
+    title: str,
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    """Capture high-signal multi-model roundtable consensus into a method_decision knowledge card."""
+    pid = resolve_project_id(project_id)
+    synthesis = str((result or {}).get("synthesis") or "").strip()
+    if len(synthesis) < 24:
+        return {"created": 0, "updated": 0}
+    clean = re.sub(r"[#*_`>]+", "", " ".join(synthesis.split())).strip()
+    entries = [e for e in (result.get("entries") or []) if e.get("status") == "done"]
+    panel = ", ".join(str(e.get("name") or e.get("model") or "")[:24] for e in entries[:4]) or "多模型圆桌"
+    card_title = f"圆桌共识：{title[:56]}"
+    _, is_new = storage.upsert_knowledge_card(
+        project_id=pid,
+        card_type="method_decision",
+        title=card_title,
+        summary=clean[:700],
+        evidence=f"参与视角 ({len(entries)}): {panel}",
+        source_type="roundtable",
+        source_id=conversation_id,
+        source_label=f"多模型圆桌 · {title[:30]}",
+        confidence=0.86 if int(result.get("live_count") or 0) > 0 else 0.72,
+        tags=["auto-metabolized", "roundtable-consensus"],
+        metrics=_extract_metrics_from_text(clean),
+        fingerprint=_fingerprint("method_decision", card_title, clean[:120]),
+    )
+    storage.update_project_pipeline_record(pid, last_metabolized_at=time.time())
+    sync_project_knowledge_ledger(pid)
+    return {"created": 1 if is_new else 0, "updated": 0 if is_new else 1}
+
+
+def metabolize_brainstorm_session(sess: dict[str, Any], *, sync_ledger: bool = True) -> dict[str, Any]:
+    """High-SNR harvester for a single Brainstorm Studio session.
+
+    Only promotes the locked direction (and top high-Elo candidate) plus the focused critique
+    of the selected/leading direction so unselected noise never floods failure_lesson cards.
+    """
+    pid = resolve_project_id(str(sess.get("project_id") or "default"))
     created = 0
     updated = 0
 
@@ -298,71 +349,192 @@ def metabolize_project_artifacts(project_id: str) -> dict[str, Any]:
         else:
             updated += 1
 
-    # 1. Harvest Brainstorm Studio sessions
-    from . import brainstorm as bs_mod
+    dirs = list(sess.get("directions") or [])
+    sel_id = str(sess.get("selected_direction_id") or "")
+    chosen = next((d for d in dirs if d.get("id") == sel_id), None)
+    sorted_dirs = sorted(dirs, key=lambda x: int(x.get("elo") or 0), reverse=True)
+    focus_dir = chosen or (sorted_dirs[0] if sorted_dirs else None)
 
-    for sess in bs_mod.list_sessions(project_id=pid):
-        sel_id = sess.get("selected_direction_id") or ""
-        for d in sess.get("directions") or []:
-            is_sel = d.get("id") == sel_id
-            if is_sel or int(d.get("elo") or 0) >= 1520:
-                _record(
-                    storage.upsert_knowledge_card(
-                        project_id=pid,
-                        card_type="method_decision" if is_sel else "verified_finding",
-                        title=f"{'锁定研究方向' if is_sel else '高分候选方向'}：{d.get('title') or sess['title']}",
-                        summary=f"核心假说：{d.get('hypothesis') or ''}\n方法路径：{d.get('method') or ''}".strip(),
-                        evidence=f"Elo={d.get('elo', 1500)} | Novelty={d.get('novelty', 0)} | Feasibility={d.get('feasibility', 0)} | Gap: {d.get('literature_gap') or ''}",
-                        source_type="brainstorm",
-                        source_id=sess["id"],
-                        source_label=f"头脑风暴 · {sess['title'][:36]}",
-                        confidence=0.92 if is_sel else 0.78,
-                        pinned=is_sel,
-                        tags=["brainstorm", "locked-hypothesis" if is_sel else "candidate"],
-                        fingerprint=_fingerprint("method_decision" if is_sel else "verified_finding", str(d.get("title") or ""), str(d.get("hypothesis") or "")),
-                    )
+    for d in dirs:
+        is_sel = bool(sel_id and d.get("id") == sel_id)
+        is_top_elo = not is_sel and d is (sorted_dirs[0] if sorted_dirs else None) and int(d.get("elo") or 0) >= 1320
+        if is_sel or is_top_elo:
+            _record(
+                storage.upsert_knowledge_card(
+                    project_id=pid,
+                    card_type="method_decision" if is_sel else "verified_finding",
+                    title=f"{'锁定研究方向' if is_sel else '高分候选方向'}：{d.get('title') or sess['title']}",
+                    summary=f"核心假说：{d.get('hypothesis') or ''}\n方法路径：{d.get('method') or ''}".strip(),
+                    evidence=f"Elo={d.get('elo', 1200)} | Novelty={d.get('novelty', 0)} | Feasibility={d.get('feasibility', 0)} | Gap: {d.get('literature_gap') or ''}",
+                    source_type="brainstorm",
+                    source_id=sess["id"],
+                    source_label=f"头脑风暴 · {sess['title'][:36]}",
+                    confidence=0.92 if is_sel else 0.8,
+                    pinned=is_sel,
+                    tags=["brainstorm", "locked-hypothesis" if is_sel else "top-candidate"],
+                    fingerprint=_fingerprint(
+                        "method_decision" if is_sel else "verified_finding",
+                        str(d.get("title") or ""),
+                        str(d.get("hypothesis") or ""),
+                    ),
                 )
-            critique = str(d.get("critique") or "").strip()
-            if critique and len(critique) >= 16:
-                _record(
-                    storage.upsert_knowledge_card(
-                        project_id=pid,
-                        card_type="failure_lesson",
-                        title=f"审稿风险预警：{str(d.get('title') or '')[:64]}",
-                        summary=critique[:500],
-                        evidence=f"来自头脑风暴对抗审稿（{sess['title']}）",
-                        avoid_rule=f"设计实验与撰写论文时须正面回应或规避：{critique[:180]}",
-                        source_type="brainstorm",
-                        source_id=sess["id"],
-                        source_label=f"头脑风暴审稿 · {sess['title'][:32]}",
-                        confidence=0.76,
-                        tags=["brainstorm", "reviewer-risk"],
-                        fingerprint=_fingerprint("failure_lesson", str(d.get("title") or ""), critique[:120]),
-                    )
+            )
+
+    # Harvest critique ONLY for the locked (or top-ranked) direction to keep negative-constraint SNR crisp
+    if focus_dir:
+        critique = str(focus_dir.get("critique") or "").strip()
+        if critique and len(critique) >= 16:
+            _record(
+                storage.upsert_knowledge_card(
+                    project_id=pid,
+                    card_type="failure_lesson",
+                    title=f"主方向审稿风险：{str(focus_dir.get('title') or '')[:60]}",
+                    summary=critique[:500],
+                    evidence=f"来自头脑风暴对抗审稿（{sess['title']} · 方向 {focus_dir.get('letter', '')}）",
+                    avoid_rule=f"设计实验与撰写论文时须正面回应或规避：{critique[:180]}",
+                    source_type="brainstorm",
+                    source_id=sess["id"],
+                    source_label=f"头脑风暴审稿 · {sess['title'][:32]}",
+                    confidence=0.82 if chosen else 0.75,
+                    tags=["brainstorm", "reviewer-risk"],
+                    fingerprint=_fingerprint("failure_lesson", str(focus_dir.get("title") or ""), critique[:120]),
                 )
-        for lit in (sess.get("literature") or [])[:5]:
-            ltitle = str(lit.get("title") or "").strip()
-            if not ltitle:
-                continue
-            doi = str(lit.get("doi") or lit.get("url") or "").strip()
+            )
+
+    for lit in (sess.get("literature") or [])[:5]:
+        ltitle = str(lit.get("title") or "").strip()
+        if not ltitle:
+            continue
+        doi = str(lit.get("doi") or lit.get("url") or "").strip()
+        _record(
+            storage.upsert_knowledge_card(
+                project_id=pid,
+                card_type="literature_evidence",
+                title=ltitle[:140],
+                summary=str(lit.get("abstract") or f"关联头脑风暴「{sess['title']}」的锚定文献。")[:360],
+                evidence=f"{', '.join((lit.get('authors') or [])[:3])} ({lit.get('year') or ''}) · {lit.get('venue') or ''}",
+                doi_or_ref=doi,
+                source_type="brainstorm",
+                source_id=sess["id"],
+                source_label=f"头脑风暴文献 · {sess['title'][:30]}",
+                confidence=0.84 if doi else 0.72,
+                tags=["brainstorm", "literature"],
+                fingerprint=_fingerprint("literature_evidence", ltitle, doi),
+            )
+        )
+
+    if sync_ledger and (created or updated):
+        storage.update_project_pipeline_record(pid, last_metabolized_at=time.time())
+        sync_project_knowledge_ledger(pid)
+    return {"created": created, "updated": updated}
+
+
+def metabolize_paper_project(paper: dict[str, Any], *, sync_ledger: bool = True) -> dict[str, Any]:
+    """Incremental harvester for a single Paper Studio 2.0 manuscript (figures, CSV, BibTeX, peer review)."""
+    pid = resolve_project_id(str(paper.get("project_id") or "default"))
+    created = 0
+    updated = 0
+
+    def _record(res: tuple[dict[str, Any], bool]) -> None:
+        nonlocal created, updated
+        if res[1]:
+            created += 1
+        else:
+            updated += 1
+
+    for fig in paper.get("figures") or []:
+        findings = [str(x).strip() for x in (fig.get("key_findings") or []) if str(x).strip()]
+        ds = fig.get("data_summary") or {}
+        va = fig.get("vision_analysis") or {}
+        if not findings and va.get("quantitative_findings"):
+            findings = [str(x) for x in va["quantitative_findings"]]
+        if not findings and ds.get("columns"):
+            findings = [
+                f"{c['name']}: mean={c['mean']}±{c['std']} (range {c['min']}–{c['max']}, n={c['n']})"
+                for c in ds["columns"][:4]
+                if c.get("numeric")
+            ]
+        if findings or fig.get("caption"):
+            summary_txt = " ".join(findings) if findings else str(fig.get("caption") or "")
+            gt_nums = [float(x) for x in (ds.get("ground_truth_numbers") or [])[:40]] or _extract_metrics_from_text(summary_txt)
+            _record(
+                storage.upsert_knowledge_card(
+                    project_id=pid,
+                    card_type="verified_finding",
+                    title=f"Fig. {fig['order_index']} ({fig['label']}) · {fig.get('title') or paper['title'][:36]}",
+                    summary=summary_txt[:800],
+                    evidence=f"论文《{paper['title']}》图件 {fig['file_path']}" + (f" + 原始表 {fig['data_file_path']}" if fig.get("data_file_path") else ""),
+                    doi_or_ref=fig["label"],
+                    source_type="paper_figure",
+                    source_id=paper["id"],
+                    source_label=f"论文图件 · {paper['title'][:30]}",
+                    confidence=0.95 if fig.get("data_file_path") else 0.85,
+                    tags=["paper-figure", fig["label"]] + (["csv-grounded"] if fig.get("data_file_path") else []),
+                    metrics=gt_nums,
+                    fingerprint=_fingerprint("verified_finding", f"{paper['id']}|{fig['label']}", summary_txt[:100]),
+                )
+            )
+
+    for entry in (paper.get("bib_report") or {}).get("entries") or []:
+        if entry.get("status") == "verified" and entry.get("title"):
             _record(
                 storage.upsert_knowledge_card(
                     project_id=pid,
                     card_type="literature_evidence",
-                    title=ltitle[:140],
-                    summary=str(lit.get("abstract") or f"关联头脑风暴「{sess['title']}」的锚定文献。")[:360],
-                    evidence=f"{', '.join((lit.get('authors') or [])[:3])} ({lit.get('year') or ''}) · {lit.get('venue') or ''}",
-                    doi_or_ref=doi,
-                    source_type="brainstorm",
-                    source_id=sess["id"],
-                    source_label=f"头脑风暴文献 · {sess['title'][:30]}",
-                    confidence=0.84 if doi else 0.72,
-                    tags=["brainstorm", "literature"],
-                    fingerprint=_fingerprint("literature_evidence", ltitle, doi),
+                    title=str(entry["title"])[:140],
+                    summary=f"已通过 {entry.get('source', 'CrossRef/OpenAlex')} 双源校验的论文参考文献（\\cite{{{entry['key']}}}）。",
+                    evidence=f"Year: {entry.get('year', '')} | DOI: {entry.get('doi', '')}",
+                    doi_or_ref=str(entry.get("doi") or entry["key"]),
+                    source_type="paper_bib",
+                    source_id=paper["id"],
+                    source_label=f"已校验引文 · {entry['key']}",
+                    confidence=0.96,
+                    tags=["verified-bibtex", entry["key"]],
+                    fingerprint=_fingerprint("literature_evidence", str(entry["title"]), str(entry.get("doi") or "")),
                 )
             )
 
-    # 2. Harvest Conversations (messages & tool/CLI runs)
+    for iss in ((paper.get("review_report") or {}).get("peer_review") or {}).get("major_issues") or []:
+        iss_s = str(iss).strip()
+        if len(iss_s) >= 12:
+            _record(
+                storage.upsert_knowledge_card(
+                    project_id=pid,
+                    card_type="failure_lesson",
+                    title=f"独立审稿拦截：{iss_s[:64]}",
+                    summary=iss_s[:500],
+                    evidence=f"来自论文《{paper['title']}》独立审稿核验报告",
+                    avoid_rule=f"投稿前必须闭环修复：{iss_s[:180]}",
+                    source_type="paper_review",
+                    source_id=paper["id"],
+                    source_label=f"独立审稿 · {paper['title'][:28]}",
+                    confidence=0.9,
+                    tags=["peer-review", "must-fix"],
+                    fingerprint=_fingerprint("failure_lesson", paper["id"], iss_s[:120]),
+                )
+            )
+
+    if sync_ledger and (created or updated):
+        storage.update_project_pipeline_record(pid, last_metabolized_at=time.time())
+        sync_project_knowledge_ledger(pid)
+    return {"created": created, "updated": updated}
+
+
+def metabolize_project_artifacts(project_id: str, *, strict: bool = False) -> dict[str, Any]:
+    """Full deterministic project-wide knowledge metabolism across Brainstorm, Conversations, and Paper Studio 2.0."""
+    pid = resolve_project_id(project_id, strict=strict)
+    created = 0
+    updated = 0
+
+    # 1. Harvest Brainstorm Studio sessions
+    from . import brainstorm as bs_mod
+
+    for sess in bs_mod.list_sessions(project_id=pid):
+        r = metabolize_brainstorm_session(sess, sync_ledger=False)
+        created += r["created"]
+        updated += r["updated"]
+
+    # 2. Harvest Conversations (messages & tool/CLI runs & roundtable syntheses)
     for conv in storage.list_conversations(project_id=pid)[:40]:
         msgs = storage.list_messages(conv["id"])
         for m in msgs:
@@ -376,83 +548,24 @@ def metabolize_project_artifacts(project_id: str) -> dict[str, Any]:
                 )
                 created += res["created"]
                 updated += res["updated"]
+                for p in m["parts"]:
+                    if p.get("type") == "council" and isinstance(p.get("council"), dict):
+                        rr = metabolize_roundtable_result(
+                            project_id=pid,
+                            conversation_id=conv["id"],
+                            title=conv.get("title") or "多模型圆桌",
+                            result=p["council"],
+                        )
+                        created += rr["created"]
+                        updated += rr["updated"]
 
     # 3. Harvest Paper Studio 2.0 (Figures + CSV ground-truth + Verified BibTeX + Review Major Issues)
     for p_summary in storage.list_paper_projects(project_id=pid):
         paper = storage.get_paper_project(p_summary["id"])
-        if not paper:
-            continue
-        for fig in paper.get("figures") or []:
-            findings = [str(x).strip() for x in (fig.get("key_findings") or []) if str(x).strip()]
-            ds = fig.get("data_summary") or {}
-            va = fig.get("vision_analysis") or {}
-            if not findings and va.get("quantitative_findings"):
-                findings = [str(x) for x in va["quantitative_findings"]]
-            if not findings and ds.get("columns"):
-                findings = [
-                    f"{c['name']}: mean={c['mean']}±{c['std']} (range {c['min']}–{c['max']}, n={c['n']})"
-                    for c in ds["columns"][:4]
-                    if c.get("numeric")
-                ]
-            if findings or fig.get("caption"):
-                summary_txt = " ".join(findings) if findings else str(fig.get("caption") or "")
-                gt_nums = [float(x) for x in (ds.get("ground_truth_numbers") or [])[:40]] or _extract_metrics_from_text(summary_txt)
-                _record(
-                    storage.upsert_knowledge_card(
-                        project_id=pid,
-                        card_type="verified_finding",
-                        title=f"Fig. {fig['order_index']} ({fig['label']}) · {fig.get('title') or paper['title'][:36]}",
-                        summary=summary_txt[:800],
-                        evidence=f"论文《{paper['title']}》图件 {fig['file_path']}" + (f" + 原始表 {fig['data_file_path']}" if fig.get("data_file_path") else ""),
-                        doi_or_ref=fig["label"],
-                        source_type="paper_figure",
-                        source_id=paper["id"],
-                        source_label=f"论文图件 · {paper['title'][:30]}",
-                        confidence=0.95 if fig.get("data_file_path") else 0.85,
-                        tags=["paper-figure", fig["label"]] + (["csv-grounded"] if fig.get("data_file_path") else []),
-                        metrics=gt_nums,
-                        fingerprint=_fingerprint("verified_finding", f"{paper['id']}|{fig['label']}", summary_txt[:100]),
-                    )
-                )
-        # Verified BibTeX entries -> Literature Evidence Cards
-        for entry in (paper.get("bib_report") or {}).get("entries") or []:
-            if entry.get("status") == "verified" and entry.get("title"):
-                _record(
-                    storage.upsert_knowledge_card(
-                        project_id=pid,
-                        card_type="literature_evidence",
-                        title=str(entry["title"])[:140],
-                        summary=f"已通过 {entry.get('source', 'CrossRef/OpenAlex')} 双源校验的论文参考文献（\\cite{{{entry['key']}}}）。",
-                        evidence=f"Year: {entry.get('year', '')} | DOI: {entry.get('doi', '')}",
-                        doi_or_ref=str(entry.get("doi") or entry["key"]),
-                        source_type="paper_bib",
-                        source_id=paper["id"],
-                        source_label=f"已校验引文 · {entry['key']}",
-                        confidence=0.96,
-                        tags=["verified-bibtex", entry["key"]],
-                        fingerprint=_fingerprint("literature_evidence", str(entry["title"]), str(entry.get("doi") or "")),
-                    )
-                )
-        # Review Major Issues -> Failure / Improvement Lesson Cards
-        for iss in ((paper.get("review_report") or {}).get("peer_review") or {}).get("major_issues") or []:
-            iss_s = str(iss).strip()
-            if len(iss_s) >= 12:
-                _record(
-                    storage.upsert_knowledge_card(
-                        project_id=pid,
-                        card_type="failure_lesson",
-                        title=f"独立审稿拦截：{iss_s[:64]}",
-                        summary=iss_s[:500],
-                        evidence=f"来自论文《{paper['title']}》独立审稿核验报告",
-                        avoid_rule=f"投稿前必须闭环修复：{iss_s[:180]}",
-                        source_type="paper_review",
-                        source_id=paper["id"],
-                        source_label=f"独立审稿 · {paper['title'][:28]}",
-                        confidence=0.9,
-                        tags=["peer-review", "must-fix"],
-                        fingerprint=_fingerprint("failure_lesson", paper["id"], iss_s[:120]),
-                    )
-                )
+        if paper:
+            pr = metabolize_paper_project(paper, sync_ledger=False)
+            created += pr["created"]
+            updated += pr["updated"]
 
     storage.update_project_pipeline_record(pid, last_metabolized_at=time.time())
     sync_project_knowledge_ledger(pid)
@@ -464,10 +577,10 @@ def metabolize_project_artifacts(project_id: str) -> dict[str, Any]:
     }
 
 
-async def distill_project_knowledge(project_id: str, model_profile_id: str = "") -> dict[str, Any]:
+async def distill_project_knowledge(project_id: str, model_profile_id: str = "", *, strict: bool = False) -> dict[str, Any]:
     """Run deterministic metabolism first, then optionally use an LLM (Privacy-Shield protected)
     to synthesize higher-order cross-session insights and flag superseded/redundant cards."""
-    base = metabolize_project_artifacts(project_id)
+    base = metabolize_project_artifacts(project_id, strict=strict)
     pid = base["project_id"]
     active_cards = storage.list_knowledge_cards(pid, status="active", limit=60)
     if len(active_cards) < 2:
@@ -679,12 +792,12 @@ def sync_project_knowledge_ledger(project_id: str) -> Path | None:
         return None
 
 
-def compute_project_pipeline(project_id: str) -> dict[str, Any]:
+def compute_project_pipeline(project_id: str, *, strict: bool = False) -> dict[str, Any]:
     """Assemble live 6-stage Scientify x Novix Project Pipeline + Submission Checklist + Knowledge Summary."""
     from . import brainstorm as bs_mod
     from . import paper_studio
 
-    pid = project_id if project_id and project_id != "all" else "default"
+    pid = resolve_project_id(project_id, strict=strict)
     proj = storage.get_project(pid) or storage.list_projects()[0]
     pid = proj["id"]
     rec = storage.get_project_pipeline_record(pid)
@@ -716,6 +829,7 @@ def compute_project_pipeline(project_id: str) -> dict[str, Any]:
     has_clean_bib = False
     has_all_figs_referenced = False
     has_complete_sections = False
+    has_compiled_pdf = False
     total_bib_verified = 0
     total_bib_issues = 0
 
@@ -724,6 +838,8 @@ def compute_project_pipeline(project_id: str) -> dict[str, Any]:
         all_figures.extend(figs)
         csv_bound_figs += sum(1 for f in figs if f.get("data_file_path"))
         fdv_analyzed_figs += sum(1 for f in figs if (f.get("vision_analysis") or {}).get("chart_type"))
+        if p.get("cwd") and (Path(p["cwd"]) / "main.pdf").is_file():
+            has_compiled_pdf = True
         det = (p.get("review_report") or {}).get("deterministic") or {}
         if det:
             sc = int(det.get("readiness_score") or 0)
@@ -749,6 +865,7 @@ def compute_project_pipeline(project_id: str) -> dict[str, Any]:
         "bibtex_clean": has_clean_bib,
         "sections_complete": has_complete_sections,
         "repro_ready": (len(exp_convs) > 0 or csv_bound_figs > 0) and len(active_cards) > 0,
+        "pdf_compiled": has_compiled_pdf,
     }
 
     # Build interactive Submission Checklist (merge saved manual ticks + live auto-checks)
@@ -758,13 +875,15 @@ def compute_project_pipeline(project_id: str) -> dict[str, Any]:
         sid = item["id"]
         prev = saved_checks.get(sid) or {}
         auto_ok = bool(auto_flags.get(item["auto_key"], False)) if item["auto_key"] else False
-        checked = bool(prev["checked"]) if "checked" in prev else auto_ok
+        has_manual = "checked" in prev
+        checked = bool(prev["checked"]) if has_manual else auto_ok
         checklist.append(
             {
                 "id": sid,
                 "title": item["title"],
                 "detail": item["detail"],
                 "auto_verified": auto_ok,
+                "manual_override": has_manual,
                 "checked": checked,
                 "note": str(prev.get("note") or ""),
             }

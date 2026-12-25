@@ -1529,6 +1529,10 @@ async def api_attach_figure_data(paper_id: str, figure_id: str, file: UploadFile
         keep = {str(o.get("data_file_path") or "") for o in (updated_paper.get("figures") or [])}
         paper_studio.cleanup_figure_files(str(cwd), [old_data], keep)
     paper_studio.sync_paper_workspace_files(updated_paper)
+    try:
+        project_hub.metabolize_paper_project(updated_paper)
+    except Exception:
+        pass
     return {
         "figure": {**updated_fig, "latex_snippet": paper_studio.build_figure_latex(updated_fig, two_column=bool(updated_paper["two_column"]))},
         "paper": _enrich_paper(updated_paper),
@@ -1567,6 +1571,10 @@ async def api_analyze_paper_figure(paper_id: str, figure_id: str, req: AnalyzeFi
     updated_paper = storage.get_paper_project(paper_id)
     assert updated_fig is not None and updated_paper is not None
     paper_studio.sync_paper_workspace_files(updated_paper)
+    try:
+        project_hub.metabolize_paper_project(updated_paper)
+    except Exception:
+        pass
     return {
         "analysis": analysis,
         "figure": {**updated_fig, "latex_snippet": paper_studio.build_figure_latex(updated_fig, two_column=bool(updated_paper["two_column"]))},
@@ -1619,6 +1627,10 @@ async def api_review_paper(paper_id: str, req: ReviewPaperReq) -> dict[str, Any]
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     updated = storage.update_paper_project(paper_id, review_report=report)
     assert updated is not None
+    try:
+        project_hub.metabolize_paper_project(updated)
+    except Exception:
+        pass
     return {"report": report, "paper": _enrich_paper(updated)}
 
 
@@ -1635,6 +1647,10 @@ async def api_verify_paper_bib(paper_id: str, req: VerifyBibReq) -> dict[str, An
     updated = storage.update_paper_project(paper_id, **updates)
     assert updated is not None
     paper_studio.sync_paper_workspace_files(updated)
+    try:
+        project_hub.metabolize_paper_project(updated)
+    except Exception:
+        pass
     return {"report": report, "paper": _enrich_paper(updated)}
 
 
@@ -1752,15 +1768,22 @@ class DistillKnowledgeReq(BaseModel):
 
 @app.get("/api/projects/{project_id}/pipeline")
 def api_get_project_pipeline(project_id: str) -> dict[str, Any]:
-    return {"pipeline": project_hub.compute_project_pipeline(project_id)}
+    try:
+        return {"pipeline": project_hub.compute_project_pipeline(project_id, strict=True)}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.patch("/api/projects/{project_id}/pipeline")
 def api_update_project_pipeline(project_id: str, req: UpdatePipelineReq) -> dict[str, Any]:
+    try:
+        pid = project_hub.resolve_project_id(project_id, strict=True)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     payload = {k: v for k, v in req.model_dump().items() if v is not None}
-    storage.update_project_pipeline_record(project_id, **payload)
-    project_hub.sync_project_knowledge_ledger(project_id)
-    return {"pipeline": project_hub.compute_project_pipeline(project_id)}
+    storage.update_project_pipeline_record(pid, **payload)
+    project_hub.sync_project_knowledge_ledger(pid)
+    return {"pipeline": project_hub.compute_project_pipeline(pid, strict=True)}
 
 
 @app.get("/api/projects/{project_id}/knowledge")
@@ -1770,15 +1793,46 @@ def api_list_project_knowledge(
     status: str = "active",
     query: str = "",
 ) -> dict[str, Any]:
-    cards = storage.list_knowledge_cards(project_id, card_type=card_type, status=status, query=query)
+    try:
+        pid = project_hub.resolve_project_id(project_id, strict=True)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    cards = storage.list_knowledge_cards(pid, card_type=card_type, status=status, query=query)
     return {"cards": cards, "count": len(cards)}
+
+
+@app.get("/api/projects/{project_id}/knowledge/context")
+def api_preview_knowledge_context(project_id: str, target: str = "chat", max_chars: int = 2400) -> dict[str, Any]:
+    """Transparent live preview of the exact Knowledge Metabolism context block injected into prompts."""
+    try:
+        pid = project_hub.resolve_project_id(project_id, strict=True)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    safe_target = target if target in {"chat", "brainstorm", "paper"} else "chat"
+    safe_chars = max(400, min(6000, int(max_chars)))
+    rec = storage.get_project_pipeline_record(pid)
+    ctx = project_hub.build_knowledge_context(pid, target=safe_target, max_chars=safe_chars)
+    return {
+        "project_id": pid,
+        "target": safe_target,
+        "auto_inject_knowledge": bool(rec.get("auto_inject_knowledge", True)),
+        "max_chars": safe_chars,
+        "char_count": len(ctx),
+        "context": ctx,
+    }
 
 
 @app.post("/api/projects/{project_id}/knowledge")
 def api_create_project_knowledge(project_id: str, req: CreateKnowledgeCardReq) -> dict[str, Any]:
+    try:
+        pid = project_hub.resolve_project_id(project_id, strict=True)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if req.card_type not in project_hub.VALID_CARD_TYPES:
+        raise HTTPException(status_code=400, detail=f"不支持的知识卡类型：{req.card_type}")
     metrics = list(req.metrics) or project_hub._extract_metrics_from_text(f"{req.title} {req.summary} {req.evidence}")
     card, _ = storage.upsert_knowledge_card(
-        project_id=project_id,
+        project_id=pid,
         card_type=req.card_type,
         title=req.title,
         summary=req.summary,
@@ -1786,59 +1840,86 @@ def api_create_project_knowledge(project_id: str, req: CreateKnowledgeCardReq) -
         avoid_rule=req.avoid_rule,
         doi_or_ref=req.doi_or_ref,
         source_type="manual",
-        source_id=project_id,
+        source_id=pid,
         source_label="研究员手动沉淀",
         confidence=req.confidence,
         pinned=req.pinned,
         tags=req.tags,
         metrics=metrics,
     )
-    project_hub.sync_project_knowledge_ledger(project_id)
-    return {"card": card, "pipeline": project_hub.compute_project_pipeline(project_id)}
+    project_hub.sync_project_knowledge_ledger(pid)
+    return {"card": card, "pipeline": project_hub.compute_project_pipeline(pid)}
 
 
 @app.patch("/api/projects/{project_id}/knowledge/{card_id}")
 def api_update_project_knowledge(project_id: str, card_id: str, req: UpdateKnowledgeCardReq) -> dict[str, Any]:
+    try:
+        pid = project_hub.resolve_project_id(project_id, strict=True)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     existing = storage.get_knowledge_card(card_id)
-    if not existing:
+    if not existing or existing["project_id"] != pid:
         raise HTTPException(status_code=404, detail="找不到该知识卡片。")
     payload = {k: v for k, v in req.model_dump().items() if v is not None}
+    if "card_type" in payload and payload["card_type"] not in project_hub.VALID_CARD_TYPES:
+        raise HTTPException(status_code=400, detail=f"不支持的知识卡类型：{payload['card_type']}")
+    if "status" in payload and payload["status"] not in project_hub.VALID_CARD_STATUSES:
+        raise HTTPException(status_code=400, detail=f"不支持的知识卡状态：{payload['status']}")
+    if any(k in payload for k in ("title", "summary", "evidence")):
+        merged_txt = f"{payload.get('title', existing['title'])} {payload.get('summary', existing['summary'])} {payload.get('evidence', existing['evidence'])}"
+        extracted = project_hub._extract_metrics_from_text(merged_txt)
+        if extracted:
+            payload["metrics"] = extracted
     updated = storage.update_knowledge_card(card_id, **payload)
-    project_hub.sync_project_knowledge_ledger(existing["project_id"])
-    return {"card": updated, "pipeline": project_hub.compute_project_pipeline(project_id)}
+    project_hub.sync_project_knowledge_ledger(pid)
+    return {"card": updated, "pipeline": project_hub.compute_project_pipeline(pid)}
 
 
 @app.delete("/api/projects/{project_id}/knowledge/{card_id}")
 def api_delete_project_knowledge(project_id: str, card_id: str) -> dict[str, Any]:
+    try:
+        pid = project_hub.resolve_project_id(project_id, strict=True)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     existing = storage.get_knowledge_card(card_id)
+    if not existing or existing["project_id"] != pid:
+        raise HTTPException(status_code=404, detail="找不到该知识卡片。")
     deleted = storage.delete_knowledge_card(card_id)
-    if existing:
-        project_hub.sync_project_knowledge_ledger(existing["project_id"])
-    return {"deleted": deleted, "pipeline": project_hub.compute_project_pipeline(project_id)}
+    project_hub.sync_project_knowledge_ledger(pid)
+    return {"deleted": deleted, "pipeline": project_hub.compute_project_pipeline(pid)}
 
 
 @app.post("/api/projects/{project_id}/knowledge/metabolize")
 def api_metabolize_project(project_id: str) -> dict[str, Any]:
-    stats = project_hub.metabolize_project_artifacts(project_id)
-    return {"stats": stats, "pipeline": project_hub.compute_project_pipeline(project_id)}
+    try:
+        stats = project_hub.metabolize_project_artifacts(project_id, strict=True)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"stats": stats, "pipeline": project_hub.compute_project_pipeline(stats["project_id"])}
 
 
 @app.post("/api/projects/{project_id}/knowledge/distill")
 async def api_distill_project_knowledge(project_id: str, req: DistillKnowledgeReq) -> dict[str, Any]:
     try:
-        stats = await project_hub.distill_project_knowledge(project_id, model_profile_id=req.model_profile_id)
+        stats = await project_hub.distill_project_knowledge(project_id, model_profile_id=req.model_profile_id, strict=True)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except privacy.PrivacyBlockedError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    return {"stats": stats, "pipeline": project_hub.compute_project_pipeline(project_id)}
+    return {"stats": stats, "pipeline": project_hub.compute_project_pipeline(stats["project_id"])}
 
 
 @app.get("/api/projects/{project_id}/knowledge/ledger")
 def api_export_knowledge_ledger(project_id: str) -> Response:
-    md = project_hub.render_knowledge_ledger_md(project_id)
+    try:
+        pid = project_hub.resolve_project_id(project_id, strict=True)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    md = project_hub.render_knowledge_ledger_md(pid)
     return Response(
         content=md.encode("utf-8"),
         media_type="text/markdown; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="knowledge_metabolism_{project_id}.md"'},
+        headers={"Content-Disposition": f'attachment; filename="knowledge_metabolism_{pid}.md"'},
     )
 
 

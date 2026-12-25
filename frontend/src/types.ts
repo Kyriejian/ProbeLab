@@ -1034,8 +1034,18 @@ export interface SubmissionCheckItem {
   title: string;
   detail: string;
   auto_verified: boolean;
+  manual_override?: boolean;
   checked: boolean;
   note: string;
+}
+
+export interface KnowledgeContextPreview {
+  project_id: string;
+  target: 'chat' | 'brainstorm' | 'paper';
+  auto_inject_knowledge: boolean;
+  max_chars: number;
+  char_count: number;
+  context: string;
 }
 
 export interface ProjectKnowledgeSummary {

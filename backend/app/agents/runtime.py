@@ -518,6 +518,17 @@ async def _run_background_turn(
             saved = storage.update_message(run_state.assistant_message_id, content=direct,
                 parts=run_state.parts, metadata={"status": "completed", "artifacts": executor.created_artifacts})
             storage.update_conversation(conversation_id, status="idle", running_since=None)
+            if not mode_params.get("unattended"):
+                try:
+                    project_hub.metabolize_conversation_turn(
+                        project_id=conv.get("project_id") or "default",
+                        conversation_id=conversation_id,
+                        conversation_title=conv.get("title") or "快捷科研指令",
+                        parts=list(run_state.parts),
+                        assistant_text=direct,
+                    )
+                except Exception:
+                    pass
             event_bus.finish_run(conversation_id, status="completed", message=saved)
             return
 
@@ -554,11 +565,20 @@ async def _run_background_turn(
         roundtable_models = mode_params.get("roundtable_models")
         if isinstance(roundtable_models, list) and (len(roundtable_models) >= 2 or mode_params.get("roundtable_enabled")):
             part_id = f"council_{uuid.uuid4().hex[:8]}"
+            ctx_blocks: list[str] = []
+            try:
+                kb_rt = project_hub.build_knowledge_context(conv.get("project_id") or "default", target="chat", max_chars=1400)
+                if kb_rt:
+                    ctx_blocks.append(kb_rt)
+            except Exception:
+                pass
             ctx_lines = [
                 f"{'用户' if m.get('role') == 'user' else '助手'}：{str(m.get('content') or '')[:320]}"
                 for m in chat_messages[:-1][-6:]
             ]
-            context_str = "\n".join(ctx_lines)
+            if ctx_lines:
+                ctx_blocks.append("\n".join(ctx_lines))
+            context_str = "\n\n".join(ctx_blocks)
 
             async def _on_council_progress(state: dict[str, Any]) -> None:
                 event_bus.upsert_part(
@@ -593,6 +613,16 @@ async def _run_background_turn(
                 },
             )
             storage.update_conversation(conversation_id, status="idle", running_since=None)
+            if not mode_params.get("unattended"):
+                try:
+                    project_hub.metabolize_roundtable_result(
+                        project_id=conv.get("project_id") or "default",
+                        conversation_id=conversation_id,
+                        title=conv.get("title") or "多模型圆桌",
+                        result=result,
+                    )
+                except Exception:
+                    pass
             event_bus.finish_run(conversation_id, status="completed", message=saved)
             return
 
