@@ -335,6 +335,72 @@ def init_db() -> None:
             );
 
             CREATE INDEX IF NOT EXISTS idx_research_plans_project ON research_plans(project_id, updated_at);
+
+            CREATE TABLE IF NOT EXISTS mcp_servers (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                transport TEXT NOT NULL DEFAULT 'stdio',
+                command TEXT NOT NULL DEFAULT '',
+                args_json TEXT NOT NULL DEFAULT '[]',
+                url TEXT NOT NULL DEFAULT '',
+                headers_json TEXT NOT NULL DEFAULT '{}',
+                env_json TEXT NOT NULL DEFAULT '{}',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'disconnected',
+                tools_json TEXT NOT NULL DEFAULT '[]',
+                last_error TEXT NOT NULL DEFAULT '',
+                last_connected_at REAL NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS secrets_vault (
+                name TEXT PRIMARY KEY,
+                encrypted_value TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                inject_env INTEGER NOT NULL DEFAULT 1,
+                scope TEXT NOT NULL DEFAULT 'all',
+                value_length INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS usage_logs (
+                id TEXT PRIMARY KEY,
+                source TEXT NOT NULL DEFAULT 'native',
+                provider TEXT NOT NULL DEFAULT 'openai',
+                model TEXT NOT NULL DEFAULT '',
+                purpose TEXT NOT NULL DEFAULT 'chat',
+                conversation_id TEXT NOT NULL DEFAULT '',
+                project_id TEXT NOT NULL DEFAULT 'default',
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0,
+                estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
+                latency_ms INTEGER NOT NULL DEFAULT 0,
+                masked_count INTEGER NOT NULL DEFAULT 0,
+                is_local INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_usage_logs_created ON usage_logs(created_at);
+
+            CREATE TABLE IF NOT EXISTS lifecycle_hooks (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                event TEXT NOT NULL,
+                command TEXT NOT NULL,
+                matcher TEXT NOT NULL DEFAULT '',
+                timeout_sec INTEGER NOT NULL DEFAULT 20,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                fail_open INTEGER NOT NULL DEFAULT 1,
+                last_status TEXT NOT NULL DEFAULT '',
+                last_output TEXT NOT NULL DEFAULT '',
+                last_run_at REAL NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
             """
         )
         # Ensure default project exists
@@ -2176,4 +2242,397 @@ def update_research_plan(plan_id: str, **fields: Any) -> dict[str, Any] | None:
 def delete_research_plan(plan_id: str) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM research_plans WHERE id = ?", (plan_id,))
+        return cur.rowcount > 0
+
+
+# ---- Round 5D: MCP Servers, Write-Only Secrets Vault, Usage Telemetry & Lifecycle Hooks ----
+
+def _mcp_server_dict(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "description": row["description"],
+        "transport": row["transport"],
+        "command": row["command"],
+        "args": json.loads(row["args_json"] or "[]"),
+        "url": row["url"],
+        "headers": json.loads(row["headers_json"] or "{}"),
+        "env": json.loads(row["env_json"] or "{}"),
+        "enabled": bool(row["enabled"]),
+        "status": row["status"],
+        "tools": json.loads(row["tools_json"] or "[]"),
+        "last_error": row["last_error"],
+        "last_connected_at": float(row["last_connected_at"] or 0),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def list_mcp_servers() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM mcp_servers ORDER BY created_at DESC").fetchall()
+        return [_mcp_server_dict(r) for r in rows]
+
+
+def get_mcp_server(server_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
+        return _mcp_server_dict(row) if row else None
+
+
+def create_mcp_server(
+    *,
+    name: str,
+    description: str = "",
+    transport: str = "stdio",
+    command: str = "",
+    args: list[str] | None = None,
+    url: str = "",
+    headers: dict[str, str] | None = None,
+    env: dict[str, str] | None = None,
+    enabled: bool = True,
+) -> dict[str, Any]:
+    sid = "mcp_" + uuid.uuid4().hex[:10]
+    tr = transport if transport in {"stdio", "http", "sse"} else "stdio"
+    now = _now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO mcp_servers
+            (id, name, description, transport, command, args_json, url, headers_json, env_json,
+             enabled, status, tools_json, last_error, last_connected_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'disconnected', '[]', '', 0, ?, ?)
+            """,
+            (
+                sid,
+                (name or "MCP Server").strip()[:80],
+                (description or "").strip()[:300],
+                tr,
+                (command or "").strip()[:300],
+                json.dumps(args or [], ensure_ascii=False),
+                (url or "").strip()[:500],
+                json.dumps(headers or {}, ensure_ascii=False),
+                json.dumps(env or {}, ensure_ascii=False),
+                1 if enabled else 0,
+                now,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM mcp_servers WHERE id = ?", (sid,)).fetchone()
+        return _mcp_server_dict(row)
+
+
+def update_mcp_server(server_id: str, **fields: Any) -> dict[str, Any] | None:
+    allowed = {
+        "name",
+        "description",
+        "transport",
+        "command",
+        "args",
+        "url",
+        "headers",
+        "env",
+        "enabled",
+        "status",
+        "tools",
+        "last_error",
+        "last_connected_at",
+    }
+    updates: list[str] = []
+    params: list[Any] = []
+    for k, v in fields.items():
+        if k not in allowed or v is None:
+            continue
+        if k in {"args", "headers", "env", "tools"}:
+            updates.append(f"{k}_json = ?")
+            params.append(json.dumps(v, ensure_ascii=False))
+        elif k == "enabled":
+            updates.append("enabled = ?")
+            params.append(1 if v else 0)
+        elif k == "last_connected_at":
+            updates.append("last_connected_at = ?")
+            params.append(float(v))
+        else:
+            updates.append(f"{k} = ?")
+            params.append(str(v).strip()[:1200])
+    if not updates:
+        return get_mcp_server(server_id)
+    updates.append("updated_at = ?")
+    params.append(_now())
+    params.append(server_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE mcp_servers SET {', '.join(updates)} WHERE id = ?", params)
+        row = conn.execute("SELECT * FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
+        return _mcp_server_dict(row) if row else None
+
+
+def delete_mcp_server(server_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,))
+        return cur.rowcount > 0
+
+
+def list_secrets_meta() -> list[dict[str, Any]]:
+    """STRICT WRITE-ONLY: returns metadata ONLY, never encrypted or plaintext secret values."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT name, note, inject_env, scope, value_length, created_at, updated_at FROM secrets_vault ORDER BY name ASC"
+        ).fetchall()
+        return [
+            {
+                "name": r["name"],
+                "note": r["note"],
+                "inject_env": bool(r["inject_env"]),
+                "scope": r["scope"],
+                "value_length": int(r["value_length"]),
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+
+
+def list_secrets_raw() -> list[dict[str, Any]]:
+    """Server-side internal use ONLY for vault decryption/injection."""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM secrets_vault ORDER BY name ASC").fetchall()
+        return [dict(r) for r in rows]
+
+
+def upsert_secret_row(
+    *,
+    name: str,
+    encrypted_value: str,
+    value_length: int,
+    note: str = "",
+    inject_env: bool = True,
+    scope: str = "all",
+) -> dict[str, Any]:
+    now = _now()
+    sc = scope if scope in {"all", "mcp", "hooks", "tools"} else "all"
+    with get_conn() as conn:
+        existing = conn.execute("SELECT created_at FROM secrets_vault WHERE name = ?", (name,)).fetchone()
+        created = float(existing["created_at"]) if existing else now
+        conn.execute(
+            """
+            INSERT INTO secrets_vault (name, encrypted_value, note, inject_env, scope, value_length, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(name) DO UPDATE SET
+                encrypted_value = excluded.encrypted_value,
+                note = excluded.note,
+                inject_env = excluded.inject_env,
+                scope = excluded.scope,
+                value_length = excluded.value_length,
+                updated_at = excluded.updated_at
+            """,
+            (name, encrypted_value, note.strip()[:300], 1 if inject_env else 0, sc, int(value_length), created, now),
+        )
+        return {
+            "name": name,
+            "note": note.strip()[:300],
+            "inject_env": bool(inject_env),
+            "scope": sc,
+            "value_length": int(value_length),
+            "created_at": created,
+            "updated_at": now,
+        }
+
+
+def delete_secret_row(name: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM secrets_vault WHERE name = ?", (name,))
+        return cur.rowcount > 0
+
+
+def record_usage_log(
+    *,
+    source: str = "native",
+    provider: str = "openai",
+    model: str = "",
+    purpose: str = "chat",
+    conversation_id: str = "",
+    project_id: str = "default",
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    total_tokens: int = 0,
+    estimated_cost_usd: float = 0.0,
+    latency_ms: int = 0,
+    masked_count: int = 0,
+    is_local: bool = False,
+) -> dict[str, Any]:
+    uid = "usg_" + uuid.uuid4().hex[:10]
+    now = _now()
+    tot = int(total_tokens) or (int(prompt_tokens) + int(completion_tokens))
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO usage_logs
+            (id, source, provider, model, purpose, conversation_id, project_id,
+             prompt_tokens, completion_tokens, total_tokens, estimated_cost_usd,
+             latency_ms, masked_count, is_local, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                uid,
+                source[:32],
+                provider[:32],
+                model[:120],
+                purpose[:40],
+                conversation_id[:64],
+                project_id[:64],
+                max(0, int(prompt_tokens)),
+                max(0, int(completion_tokens)),
+                max(0, tot),
+                round(max(0.0, float(estimated_cost_usd)), 6),
+                max(0, int(latency_ms)),
+                max(0, int(masked_count)),
+                1 if is_local else 0,
+                now,
+            ),
+        )
+    return {"id": uid, "total_tokens": tot, "estimated_cost_usd": round(max(0.0, float(estimated_cost_usd)), 6), "created_at": now}
+
+
+def list_usage_logs(days: int = 30, limit: int = 500) -> list[dict[str, Any]]:
+    cutoff = _now() - max(1, min(365, int(days))) * 86400
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM usage_logs WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
+            (cutoff, max(1, min(2000, int(limit)))),
+        ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "source": r["source"],
+                "provider": r["provider"],
+                "model": r["model"],
+                "purpose": r["purpose"],
+                "conversation_id": r["conversation_id"],
+                "project_id": r["project_id"],
+                "prompt_tokens": int(r["prompt_tokens"]),
+                "completion_tokens": int(r["completion_tokens"]),
+                "total_tokens": int(r["total_tokens"]),
+                "estimated_cost_usd": float(r["estimated_cost_usd"]),
+                "latency_ms": int(r["latency_ms"]),
+                "masked_count": int(r["masked_count"]),
+                "is_local": bool(r["is_local"]),
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+
+
+def clear_usage_logs() -> int:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM usage_logs")
+        return cur.rowcount
+
+
+def _hook_dict(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "event": row["event"],
+        "command": row["command"],
+        "matcher": row["matcher"],
+        "timeout_sec": int(row["timeout_sec"]),
+        "enabled": bool(row["enabled"]),
+        "fail_open": bool(row["fail_open"]),
+        "last_status": row["last_status"],
+        "last_output": row["last_output"],
+        "last_run_at": float(row["last_run_at"] or 0),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def list_lifecycle_hooks(event: str | None = None) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        if event:
+            rows = conn.execute(
+                "SELECT * FROM lifecycle_hooks WHERE event = ? ORDER BY created_at ASC",
+                (event,),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM lifecycle_hooks ORDER BY created_at DESC").fetchall()
+        return [_hook_dict(r) for r in rows]
+
+
+def get_lifecycle_hook(hook_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM lifecycle_hooks WHERE id = ?", (hook_id,)).fetchone()
+        return _hook_dict(row) if row else None
+
+
+def create_lifecycle_hook(
+    *,
+    name: str,
+    event: str,
+    command: str,
+    matcher: str = "",
+    timeout_sec: int = 20,
+    enabled: bool = True,
+    fail_open: bool = True,
+) -> dict[str, Any]:
+    hid = "hok_" + uuid.uuid4().hex[:10]
+    ev = event if event in {"pre_turn", "post_turn", "pre_tool", "post_tool", "post_sprint_pass"} else "post_turn"
+    now = _now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO lifecycle_hooks
+            (id, name, event, command, matcher, timeout_sec, enabled, fail_open,
+             last_status, last_output, last_run_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '', 0, ?, ?)
+            """,
+            (
+                hid,
+                (name or "科研钩子").strip()[:100],
+                ev,
+                command.strip()[:1200],
+                (matcher or "").strip()[:160],
+                max(2, min(60, int(timeout_sec))),
+                1 if enabled else 0,
+                1 if fail_open else 0,
+                now,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM lifecycle_hooks WHERE id = ?", (hid,)).fetchone()
+        return _hook_dict(row)
+
+
+def update_lifecycle_hook(hook_id: str, **fields: Any) -> dict[str, Any] | None:
+    allowed = {"name", "event", "command", "matcher", "timeout_sec", "enabled", "fail_open", "last_status", "last_output", "last_run_at"}
+    updates: list[str] = []
+    params: list[Any] = []
+    for k, v in fields.items():
+        if k not in allowed or v is None:
+            continue
+        if k in {"enabled", "fail_open"}:
+            updates.append(f"{k} = ?")
+            params.append(1 if v else 0)
+        elif k == "timeout_sec":
+            updates.append("timeout_sec = ?")
+            params.append(max(2, min(60, int(v))))
+        elif k == "last_run_at":
+            updates.append("last_run_at = ?")
+            params.append(float(v))
+        else:
+            updates.append(f"{k} = ?")
+            params.append(str(v)[:2000])
+    if not updates:
+        return get_lifecycle_hook(hook_id)
+    updates.append("updated_at = ?")
+    params.append(_now())
+    params.append(hook_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE lifecycle_hooks SET {', '.join(updates)} WHERE id = ?", params)
+        row = conn.execute("SELECT * FROM lifecycle_hooks WHERE id = ?", (hook_id,)).fetchone()
+        return _hook_dict(row) if row else None
+
+
+def delete_lifecycle_hook(hook_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM lifecycle_hooks WHERE id = ?", (hook_id,))
         return cur.rowcount > 0

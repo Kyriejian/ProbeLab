@@ -21,7 +21,7 @@ from urllib.parse import quote_plus, urlparse
 import httpx
 from pypdf import PdfReader
 
-from . import literature, table_analysis
+from . import infra, literature, mcp_manager, table_analysis
 from ..files.workspace_fs import (
     detect_preview_kind,
     list_workspace_tree,
@@ -365,7 +365,7 @@ def tool_definitions() -> list[dict[str, Any]]:
                 },
             },
         },
-    ]
+    ] + mcp_manager.build_agent_mcp_tools()[0]
 
 
 class ToolExecutor:
@@ -427,6 +427,15 @@ class ToolExecutor:
         before = len(self.created_artifacts)
         self.last_diff = ""
         try:
+            pre_h = await infra.run_lifecycle_hooks(
+                "pre_tool",
+                payload={"event": "pre_tool", "tool": name, "arguments": arguments},
+                cwd=self.workspace_root,
+                match_target=name,
+            )
+            if pre_h.get("blocked"):
+                return str(pre_h.get("reason") or f"工具 `{name}` 被生命周期钩子拦截。"), True, []
+
             if name == "search_literature":
                 result = await self.find_papers(arguments)
                 # The UI uses number as a display ordinal. Never label it as an issue in model input.
@@ -471,12 +480,28 @@ class ToolExecutor:
                 out = self._tool_create_presentation(arguments)
             elif name == "vectorize_image":
                 out = self._tool_vectorize_image(arguments)
+            elif name.startswith("mcp__"):
+                _, routes = mcp_manager.build_agent_mcp_tools()
+                target = routes.get(name)
+                if not target:
+                    return f"Unknown MCP tool: {name}", True, []
+                out = await mcp_manager.call_mcp_tool(target[0], target[1], arguments)
             else:
                 return f"Unknown tool: {name}", True, []
+            out = infra.redact_vault_secrets(out)
             failed = name in {"run_python", "run_shell"} and out.splitlines()[0] != "Exit code: 0"
+            try:
+                await infra.run_lifecycle_hooks(
+                    "post_tool",
+                    payload={"event": "post_tool", "tool": name, "failed": failed},
+                    cwd=self.workspace_root,
+                    match_target=name,
+                )
+            except Exception:
+                pass
             return _truncate(out), failed, self.created_artifacts[before:]
         except Exception as exc:
-            return f"Tool `{name}` failed: {exc}", True, self.created_artifacts[before:]
+            return infra.redact_vault_secrets(f"Tool `{name}` failed: {exc}"), True, self.created_artifacts[before:]
 
     def _resolve_readable(self, raw_path: str) -> Path:
         try:
@@ -693,6 +718,10 @@ class ToolExecutor:
         on_output: Callable[[str], Awaitable[None]] | None = None,
     ) -> str:
         env = {**os.environ, "PYTHONIOENCODING": "utf-8", "MPLBACKEND": "Agg"}
+        try:
+            env.update(infra.get_decrypted_secrets(scope="tools"))
+        except Exception:
+            pass
         proc = await asyncio.create_subprocess_exec(
             *cmd, cwd=str(run_cwd or self.workspace_root), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL, env=env, start_new_session=os.name != "nt",
@@ -710,7 +739,7 @@ class ToolExecutor:
                     break
                 bucket.append(chunk)
                 if on_output:
-                    await on_output(chunk.decode("utf-8", errors="replace"))
+                    await on_output(infra.redact_vault_secrets(chunk.decode("utf-8", errors="replace")))
 
         try:
             await asyncio.wait_for(

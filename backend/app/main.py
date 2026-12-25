@@ -19,7 +19,7 @@ from .agents.llm_client import list_models, test_connection
 from .agents.paper_studio import DISCIPLINES, list_venues
 from .agents.pipelines import CASE_GALLERY, NOVIX_FIVE_AGENTS, WORKFLOW_MODES
 from .agents.runtime import execute_conversation_turn, resume_research
-from .agents import background, brainstorm, cli_agents, council, discovery, exploration, harness, literature, missions, orchestrator, paper_audit, paper_studio, plan_weave, privacy, project_hub
+from .agents import background, brainstorm, cli_agents, council, discovery, exploration, harness, infra, literature, mcp_manager, missions, orchestrator, paper_audit, paper_studio, plan_weave, privacy, project_hub
 from .agents.tools import ToolExecutor
 from .config import (
     APP_ROOT,
@@ -142,6 +142,7 @@ def api_meta() -> dict[str, Any]:
 class ConfigPatch(BaseModel):
     chat: dict[str, Any] | None = None
     image: dict[str, Any] | None = None
+    tool_model: dict[str, Any] | None = None
     appearance: dict[str, Any] | None = None
     model_pool: list[dict[str, Any]] | None = None
     cli_agents: list[dict[str, Any]] | None = None
@@ -275,6 +276,10 @@ def api_update_config(patch: ConfigPatch) -> dict[str, Any]:
             }
             next_cli.append(entry)
         merged["cli_agents"] = next_cli
+    if patch.tool_model:
+        for k in ("enabled", "profile_id", "use_for_titles", "use_for_knowledge_distill", "use_for_side_chat", "use_for_plan_revise"):
+            if k in patch.tool_model and patch.tool_model[k] is not None:
+                merged["tool_model"][k] = patch.tool_model[k]
     if patch.privacy:
         for k in (
             "mode",
@@ -1381,6 +1386,173 @@ def api_review_plan_block(plan_id: str, block_id: str, req: ReviewBlockReq) -> d
 def api_export_plan_to_board(plan_id: str) -> dict[str, Any]:
     try:
         return plan_weave.export_plan_to_board(plan_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ---- Round 5D: Production Harness Infrastructure (MCP, Write-Only Secrets, Usage, Hooks) ----
+
+class CreateMcpReq(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    description: str = ""
+    transport: str = "stdio"
+    command: str = ""
+    args: list[str] = Field(default_factory=list)
+    url: str = ""
+    headers: dict[str, str] = Field(default_factory=dict)
+    env: dict[str, str] = Field(default_factory=dict)
+    enabled: bool = True
+
+
+class UpdateMcpReq(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    transport: str | None = None
+    command: str | None = None
+    args: list[str] | None = None
+    url: str | None = None
+    headers: dict[str, str] | None = None
+    env: dict[str, str] | None = None
+    enabled: bool | None = None
+
+
+class CallMcpToolReq(BaseModel):
+    tool_name: str = Field(..., min_length=1, max_length=120)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class SaveSecretReq(BaseModel):
+    name: str = Field(..., min_length=2, max_length=64)
+    value: str = Field(..., min_length=1, max_length=4000)
+    note: str = ""
+    inject_env: bool = True
+    scope: str = "all"
+
+
+class CreateHookReq(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    event: str = "post_turn"
+    command: str = Field(..., min_length=1, max_length=1200)
+    matcher: str = ""
+    timeout_sec: int = 20
+    enabled: bool = True
+    fail_open: bool = True
+
+
+class UpdateHookReq(BaseModel):
+    name: str | None = None
+    event: str | None = None
+    command: str | None = None
+    matcher: str | None = None
+    timeout_sec: int | None = None
+    enabled: bool | None = None
+    fail_open: bool | None = None
+
+
+@app.get("/api/infra/mcp")
+def api_list_mcp_servers() -> dict[str, Any]:
+    return {"servers": storage.list_mcp_servers(), "presets": mcp_manager.MCP_PRESETS}
+
+
+@app.post("/api/infra/mcp")
+def api_create_mcp_server(req: CreateMcpReq) -> dict[str, Any]:
+    srv = storage.create_mcp_server(**req.model_dump())
+    return {"server": srv}
+
+
+@app.patch("/api/infra/mcp/{server_id}")
+def api_update_mcp_server(server_id: str, req: UpdateMcpReq) -> dict[str, Any]:
+    srv = storage.update_mcp_server(server_id, **req.model_dump(exclude_none=True))
+    if not srv:
+        raise HTTPException(status_code=404, detail="找不到该 MCP 服务。")
+    return {"server": srv}
+
+
+@app.delete("/api/infra/mcp/{server_id}")
+def api_delete_mcp_server(server_id: str) -> dict[str, Any]:
+    return {"deleted": storage.delete_mcp_server(server_id)}
+
+
+@app.post("/api/infra/mcp/{server_id}/discover")
+async def api_discover_mcp_tools(server_id: str) -> dict[str, Any]:
+    try:
+        return await mcp_manager.probe_and_discover_tools(server_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except privacy.PrivacyBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@app.post("/api/infra/mcp/{server_id}/call")
+async def api_call_mcp_tool(server_id: str, req: CallMcpToolReq) -> dict[str, Any]:
+    try:
+        out = await mcp_manager.call_mcp_tool(server_id, req.tool_name, req.arguments)
+        return {"ok": True, "output": out}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except privacy.PrivacyBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/infra/secrets")
+def api_list_secrets() -> dict[str, Any]:
+    return {"secrets": storage.list_secrets_meta()}
+
+
+@app.post("/api/infra/secrets")
+def api_save_secret(req: SaveSecretReq) -> dict[str, Any]:
+    try:
+        meta = infra.save_secret(**req.model_dump())
+        return {"secret": meta}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/infra/secrets/{name}")
+def api_delete_secret(name: str) -> dict[str, Any]:
+    return {"deleted": storage.delete_secret_row(name.strip().upper())}
+
+
+@app.get("/api/infra/usage")
+def api_get_usage(days: int = 30) -> dict[str, Any]:
+    return infra.get_usage_dashboard(days=days)
+
+
+@app.delete("/api/infra/usage")
+def api_clear_usage() -> dict[str, Any]:
+    return {"deleted": storage.clear_usage_logs()}
+
+
+@app.get("/api/infra/hooks")
+def api_list_hooks() -> dict[str, Any]:
+    return {"hooks": storage.list_lifecycle_hooks(), "events": infra.HOOK_EVENT_CATALOG}
+
+
+@app.post("/api/infra/hooks")
+def api_create_hook(req: CreateHookReq) -> dict[str, Any]:
+    h = storage.create_lifecycle_hook(**req.model_dump())
+    return {"hook": h}
+
+
+@app.patch("/api/infra/hooks/{hook_id}")
+def api_update_hook(hook_id: str, req: UpdateHookReq) -> dict[str, Any]:
+    h = storage.update_lifecycle_hook(hook_id, **req.model_dump(exclude_none=True))
+    if not h:
+        raise HTTPException(status_code=404, detail="找不到该生命周期钩子。")
+    return {"hook": h}
+
+
+@app.delete("/api/infra/hooks/{hook_id}")
+def api_delete_hook(hook_id: str) -> dict[str, Any]:
+    return {"deleted": storage.delete_lifecycle_hook(hook_id)}
+
+
+@app.post("/api/infra/hooks/{hook_id}/test")
+async def api_test_hook(hook_id: str) -> dict[str, Any]:
+    try:
+        return await infra.test_lifecycle_hook(hook_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

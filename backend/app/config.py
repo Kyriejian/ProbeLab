@@ -278,9 +278,19 @@ class AppearanceConfig(BaseModel):
         return (value or "").strip()
 
 
+class ToolModelConfig(BaseModel):
+    enabled: bool = False
+    profile_id: str = Field(default="primary", max_length=64)
+    use_for_titles: bool = True
+    use_for_knowledge_distill: bool = True
+    use_for_side_chat: bool = False
+    use_for_plan_revise: bool = False
+
+
 class AppConfig(BaseModel):
     chat: ChatModelConfig = Field(default_factory=ChatModelConfig)
     image: ImageModelConfig = Field(default_factory=ImageModelConfig)
+    tool_model: ToolModelConfig = Field(default_factory=ToolModelConfig)
     appearance: AppearanceConfig = Field(default_factory=AppearanceConfig)
     model_pool: list[ModelProfile] = Field(default_factory=list)
     cli_agents: list[CliAgentConfig] = Field(default_factory=default_cli_agents)
@@ -386,6 +396,23 @@ def resolve_model_profile(cfg: AppConfig, profile_id: str) -> tuple[ChatModelCon
     return None
 
 
+def resolve_tool_model(cfg: AppConfig, purpose: str = "general") -> ChatModelConfig:
+    """Return configured lightweight Tool Model if enabled for `purpose`, else fallback to primary chat model."""
+    tm = cfg.tool_model
+    if not tm.enabled or not tm.profile_id or tm.profile_id == "primary":
+        return cfg.chat.model_copy()
+    flag_map = {
+        "title": tm.use_for_titles,
+        "knowledge_distill": tm.use_for_knowledge_distill,
+        "side_chat": tm.use_for_side_chat,
+        "plan_revise": tm.use_for_plan_revise,
+    }
+    if purpose in flag_map and not flag_map[purpose]:
+        return cfg.chat.model_copy()
+    pair = resolve_model_profile(cfg, tm.profile_id)
+    return pair[0] if pair else cfg.chat.model_copy()
+
+
 def public_model_profile(mp: ModelProfile) -> dict[str, Any]:
     return {
         "id": mp.id,
@@ -457,6 +484,7 @@ def public_config_dict(cfg: AppConfig) -> dict[str, Any]:
         },
         "model_pool": [public_model_profile(mp) for mp in cfg.model_pool],
         "cli_agents": [public_cli_agent(a) for a in cfg.cli_agents],
+        "tool_model": cfg.tool_model.model_dump(),
         "vendor_presets": VENDOR_PRESETS,
         "privacy": cfg.privacy.model_dump(),
         "default_workspace": cfg.default_workspace,

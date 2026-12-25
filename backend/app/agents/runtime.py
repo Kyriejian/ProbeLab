@@ -23,7 +23,7 @@ from .privacy import is_local_url
 from ..files.workspace_fs import resolve_safe_path
 from .paper_studio import build_latex_skeleton, get_venue
 from .pipelines import get_workflow_mode
-from . import cli_agents, council, discovery, exploration, harness, parallel, pacing, project_hub, stages
+from . import cli_agents, council, discovery, exploration, harness, infra, parallel, pacing, project_hub, stages
 from .tools import ToolExecutor, is_destructive_command, tool_definitions
 
 
@@ -514,6 +514,19 @@ async def _run_background_turn(
         cfg = load_config()
         if run_state.cancel_event.is_set():
             raise asyncio.CancelledError
+        try:
+            pre_turn = await infra.run_lifecycle_hooks(
+                "pre_turn",
+                payload={"event": "pre_turn", "project_id": conv.get("project_id") or "default", "conversation_id": conversation_id},
+                cwd=conv["cwd"],
+                match_target=conv.get("workflow_mode") or "auto_pilot",
+            )
+            if pre_turn.get("blocked"):
+                raise ValueError(pre_turn.get("reason") or "会话被 pre_turn 生命周期钩子拦截。")
+        except ValueError:
+            raise
+        except Exception:
+            pass
         # Resolve skills (explicit + auto-scored)
         skill_blocks = [] if (mode_params.get("unattended") is True or mode_params.get("table_only") is True
                               or mode_params.get("replication")) else resolve_turn_skills(user_text, explicit_skills=explicit_skills)
@@ -788,6 +801,22 @@ async def _run_background_turn(
                 },
             )
             storage.update_conversation(conversation_id, status="idle", running_since=None)
+            try:
+                infra.log_model_usage(
+                    source="cli",
+                    provider=agent_cfg.kind,
+                    model=f"{agent_cfg.id}:{res.model or 'default'}",
+                    purpose="cli",
+                    conversation_id=conversation_id,
+                    project_id=conv.get("project_id") or "default",
+                    fallback_prompt_text=cli_prompt[:6000],
+                    fallback_output_text=final_text[:8000],
+                    latency_ms=int(res.elapsed_ms or 0),
+                    masked_count=int((res.privacy_report or {}).get("total_masked") or 0),
+                    is_local=bool(agent_cfg.is_local),
+                )
+            except Exception:
+                pass
             if not isolated_mode:
                 try:
                     project_hub.metabolize_conversation_turn(
@@ -932,6 +961,15 @@ async def _run_background_turn(
                 )
             except Exception:
                 pass
+        try:
+            await infra.run_lifecycle_hooks(
+                "post_turn",
+                payload={"event": "post_turn", "project_id": conv.get("project_id") or "default", "conversation_id": conversation_id, "status": status},
+                cwd=conv["cwd"],
+                match_target=status,
+            )
+        except Exception:
+            pass
         if run_state.progress.get("candidate_id"):
             try:
                 exploration.propose_followup(conv["project_id"], run_state.progress)

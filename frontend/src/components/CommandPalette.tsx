@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Blocks,
   BookOpen,
   Clock,
@@ -10,6 +11,7 @@ import {
   FolderKanban,
   Image as ImageIcon,
   KanbanSquare,
+  KeyRound,
   Keyboard,
   Lightbulb,
   MessageSquareDashed,
@@ -17,12 +19,14 @@ import {
   Plus,
   Radio,
   Search,
+  Server,
   Settings,
   ShieldCheck,
   Sparkles,
   Sun,
   Target,
   Terminal,
+  Webhook,
   X,
 } from 'lucide-react';
 import type { AppView, ConversationItem, WorkflowMode } from '../types';
@@ -265,6 +269,38 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         hint: 'Claude Code / Codex / OpenCode / Pi 探测与密钥',
         icon: <Terminal className="h-4 w-4" />,
         run: () => onOpenSettings('cli'),
+      },
+      {
+        key: 'quick:set-mcp',
+        section: '瞬时操作',
+        label: '设置 › MCP 工具服务管理器',
+        hint: 'stdio / HTTP·SSE 工具发现与原生 Agent 注入',
+        icon: <Server className="h-4 w-4" />,
+        run: () => onOpenSettings('mcp'),
+      },
+      {
+        key: 'quick:set-usage',
+        section: '瞬时操作',
+        label: '设置 › 轻量分流与 Token 用量仪表盘',
+        hint: 'Tool Model 低成本分流与费用统计',
+        icon: <Activity className="h-4 w-4" />,
+        run: () => onOpenSettings('usage'),
+      },
+      {
+        key: 'quick:set-secrets',
+        section: '瞬时操作',
+        label: '设置 › Secrets 只写凭据保险箱',
+        hint: '本地加密凭据托管与防输出泄露',
+        icon: <KeyRound className="h-4 w-4" />,
+        run: () => onOpenSettings('secrets'),
+      },
+      {
+        key: 'quick:set-hooks',
+        section: '瞬时操作',
+        label: '设置 › 生命周期 Hooks',
+        hint: '任务与工具执行前后科研脚本及门控拦截',
+        icon: <Webhook className="h-4 w-4" />,
+        run: () => onOpenSettings('hooks'),
       },
       {
         key: 'quick:set-appearance',

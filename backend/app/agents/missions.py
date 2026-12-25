@@ -21,7 +21,7 @@ from typing import Any
 from .. import storage
 from ..config import load_config, resolve_model_profile
 from ..sse.bus import event_bus
-from . import cli_agents, project_hub
+from . import cli_agents, infra, project_hub
 from .llm_client import complete_chat
 from .privacy import PrivacyBlockedError, is_local_url
 from .runtime import execute_conversation_turn
@@ -555,6 +555,21 @@ async def evaluate_sprint_independent(
         evaluator_mode=eval_mode,
     )
     _apply_evaluation_outcome(mission, sprint, ev)
+    if ev["overall_passed"]:
+        try:
+            await infra.run_lifecycle_hooks(
+                "post_sprint_pass",
+                payload={
+                    "event": "post_sprint_pass",
+                    "project_id": mission["project_id"],
+                    "mission_id": mission["id"],
+                    "sprint_id": sprint_id,
+                    "score": ev["overall_score"],
+                },
+                match_target=sprint["title"],
+            )
+        except Exception:
+            pass
     return {"evaluation": ev, "mission": get_mission_synced(mission["id"])}
 
 

@@ -214,7 +214,11 @@ async def complete_chat(
     max_tokens: int = 8192,
     stream: bool = True,
     privacy_override: PrivacyConfig | None = None,
+    usage_purpose: str = "chat",
+    usage_conversation_id: str = "",
+    usage_project_id: str = "default",
 ) -> LLMResponse:
+    t0 = time.monotonic()
     local = is_local_url(cfg.base_url)
     if not cfg.api_key.strip() and not local:
         raise ValueError("尚未配置外部模型 API Key，请点击侧边栏「设置 → 对话大模型 / 多模型池」填写后重试。")
@@ -276,6 +280,26 @@ async def complete_chat(
         for tc in res.tool_calls:
             tc.arguments = p_session.restore_obj(tc.arguments)
     res.privacy_report = p_session.report()
+    try:
+        from . import infra
+
+        prompt_preview = " ".join(str(m.get("content") or "")[:1500] for m in messages[-8:])
+        infra.log_model_usage(
+            source="native",
+            provider=cfg.provider_type,
+            model=cfg.model,
+            purpose=usage_purpose,
+            conversation_id=usage_conversation_id,
+            project_id=usage_project_id,
+            usage=res.usage,
+            fallback_prompt_text=prompt_preview,
+            fallback_output_text=(res.text or "") + "\n" + (res.reasoning or ""),
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            masked_count=p_session.total_masked,
+            is_local=local,
+        )
+    except Exception:
+        pass
     return res
 
 

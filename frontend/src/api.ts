@@ -18,6 +18,7 @@ import type {
   ExplorationSpace,
   HandoffResponse,
   HealthResponse,
+  HookEventMeta,
   ImageJob,
   ImageTemplate,
   KnowledgeCard,
@@ -26,6 +27,9 @@ import type {
   KnowledgeContextPreview,
   KnowledgeMetabolizeStats,
   LeadStatusResponse,
+  LifecycleHookItem,
+  McpPresetItem,
+  McpServerItem,
   MessageItem,
   MetaResponse,
   PaperBibSearchHit,
@@ -47,6 +51,7 @@ import type {
   ResearchBoardItem,
   ResearchMission,
   ResearchPlan,
+  SecretMetaItem,
   SeedSampleItem,
   SideChatReply,
   SkillImportPreview,
@@ -55,6 +60,7 @@ import type {
   SprintCriterion,
   SprintEvaluation,
   SuggestedSkillDir,
+  UsageDashboardData,
   VenueItem,
   VolumeDataResponse,
   WatchScheduleConfig,
@@ -1244,4 +1250,101 @@ export const api = {
     req<{ board: ResearchBoardItem }>(`/api/plans/${encodeURIComponent(planId)}/export-board`, {
       method: 'POST',
     }),
+
+  // ---- Round 5D: Harness Infrastructure (MCP, Write-Only Secrets, Usage, Lifecycle Hooks) ----
+  listMcpServers: () => req<{ servers: McpServerItem[]; presets: McpPresetItem[] }>('/api/infra/mcp'),
+
+  createMcpServer: (payload: {
+    name: string;
+    description?: string;
+    transport: 'stdio' | 'http' | 'sse';
+    command?: string;
+    args?: string[];
+    url?: string;
+    headers?: Record<string, string>;
+    env?: Record<string, string>;
+    enabled?: boolean;
+  }) =>
+    req<{ server: McpServerItem }>('/api/infra/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  updateMcpServer: (
+    serverId: string,
+    payload: Partial<{ name: string; description: string; enabled: boolean; command: string; args: string[]; url: string }>,
+  ) =>
+    req<{ server: McpServerItem }>(`/api/infra/mcp/${encodeURIComponent(serverId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteMcpServer: (serverId: string) =>
+    req<{ deleted: boolean }>(`/api/infra/mcp/${encodeURIComponent(serverId)}`, { method: 'DELETE' }),
+
+  discoverMcpTools: (serverId: string) =>
+    req<{ ok: boolean; server: McpServerItem; tool_count: number; error?: string }>(
+      `/api/infra/mcp/${encodeURIComponent(serverId)}/discover`,
+      { method: 'POST' },
+    ),
+
+  listSecrets: () => req<{ secrets: SecretMetaItem[] }>('/api/infra/secrets'),
+
+  saveSecret: (payload: {
+    name: string;
+    value: string;
+    note?: string;
+    inject_env?: boolean;
+    scope?: 'all' | 'mcp' | 'hooks' | 'tools';
+  }) =>
+    req<{ secret: SecretMetaItem }>('/api/infra/secrets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteSecret: (name: string) =>
+    req<{ deleted: boolean }>(`/api/infra/secrets/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+
+  getUsageDashboard: (days = 30) => req<UsageDashboardData>(`/api/infra/usage?days=${days}`),
+
+  clearUsageLogs: () => req<{ deleted: number }>('/api/infra/usage', { method: 'DELETE' }),
+
+  listHooks: () => req<{ hooks: LifecycleHookItem[]; events: HookEventMeta[] }>('/api/infra/hooks'),
+
+  createHook: (payload: {
+    name: string;
+    event: LifecycleHookItem['event'];
+    command: string;
+    matcher?: string;
+    timeout_sec?: number;
+    enabled?: boolean;
+    fail_open?: boolean;
+  }) =>
+    req<{ hook: LifecycleHookItem }>('/api/infra/hooks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  updateHook: (
+    hookId: string,
+    payload: Partial<{ name: string; command: string; matcher: string; enabled: boolean; fail_open: boolean; timeout_sec: number }>,
+  ) =>
+    req<{ hook: LifecycleHookItem }>(`/api/infra/hooks/${encodeURIComponent(hookId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteHook: (hookId: string) =>
+    req<{ deleted: boolean }>(`/api/infra/hooks/${encodeURIComponent(hookId)}`, { method: 'DELETE' }),
+
+  testHook: (hookId: string) =>
+    req<{
+      result: { hook_id: string; name: string; ok: boolean; exit_code: number; elapsed_ms: number; output: string };
+      hook: LifecycleHookItem;
+    }>(`/api/infra/hooks/${encodeURIComponent(hookId)}/test`, { method: 'POST' }),
 };

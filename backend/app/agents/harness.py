@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import storage
-from ..config import load_config, resolve_model_profile
+from ..config import load_config, resolve_model_profile, resolve_tool_model
 from ..files.workspace_fs import list_workspace_tree, read_workspace_file, resolve_safe_path
 from ..skills.manager import get_skill_detail, list_all_skills
 from ..sse.bus import event_bus
@@ -609,7 +609,7 @@ async def run_side_chat(
 
     cfg = load_config()
     pair = resolve_model_profile(cfg, model_profile_id) if model_profile_id and model_profile_id != "primary" else None
-    chat_cfg = pair[0] if pair else cfg.chat
+    chat_cfg = pair[0] if pair else resolve_tool_model(cfg, "side_chat")
 
     if not chat_cfg.api_key.strip() and not is_local_url(chat_cfg.base_url):
         # Deterministic offline fallback (honoring zero-key mode)

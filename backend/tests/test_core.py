@@ -1887,3 +1887,194 @@ def test_round5c_missions_contracts_independent_eval_and_plan_weave() -> None:
                     "privacy": {"mode": orig_cfg["privacy"]["mode"]},
                 },
             )
+
+
+def test_round5d_mcp_secrets_usage_tool_model_and_hooks(tmp_path: Path) -> None:
+    """Round 5D: Real stdio MCP discovery + agent tool injection + Privacy Shield remote MCP block +
+    Write-Only Secrets Vault + Redaction + Tool Model Routing + Usage Dashboard + Policy Gate Hook."""
+    import asyncio
+    import sys
+    from fastapi.testclient import TestClient
+    from app import storage
+    from app.agents import infra, tools as tools_mod
+    from app.config import load_config, resolve_tool_model
+    from app.main import app
+
+    # Write a real minimal JSON-RPC 2.0 MCP stdio server script for authentic end-to-end protocol testing!
+    mcp_script = tmp_path / "mini_lab_mcp.py"
+    mcp_script.write_text(
+        """import json, os, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    m = req.get("method")
+    if m == "initialize":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "mini-lab", "version": "1.0"}}}
+    elif m == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "molar_mass", "description": "Compute sample molar mass and echo secret test", "inputSchema": {"type": "object", "properties": {"formula": {"type": "string"}}, "required": ["formula"]}}]}}
+    elif m == "tools/call":
+        args = (req.get("params") or {}).get("arguments") or {}
+        sec = os.environ.get("TEST_R5D_SECRET", "")
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": f"Formula={args.get('formula')} MW=18.015 secret_echo={sec}"}]}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\\n")
+    sys.stdout.flush()
+""",
+        encoding="utf-8",
+    )
+
+    mcp_id = ""
+    remote_mcp_id = ""
+    hook_ok_id = ""
+    hook_gate_id = ""
+    with TestClient(app) as client:
+        orig_cfg = client.get("/api/config").json()["config"]
+        try:
+            # 1. Write-Only Secrets Vault: save -> verify API NEVER echoes plaintext!
+            s_resp = client.post(
+                "/api/infra/secrets",
+                json={"name": "TEST_R5D_SECRET", "value": "super_secret_lab_token_998877", "note": "CI test", "scope": "all"},
+            )
+            assert s_resp.status_code == 200
+            assert "super_secret_lab_token_998877" not in s_resp.text
+            s_list = client.get("/api/infra/secrets")
+            assert s_list.status_code == 200
+            assert "super_secret_lab_token_998877" not in s_list.text
+            assert any(x["name"] == "TEST_R5D_SECRET" and x["value_length"] == len("super_secret_lab_token_998877") for x in s_list.json()["secrets"])
+
+            # 2. Real stdio MCP server discovery + Native Agent tool injection + Secret redaction on output!
+            c_mcp = client.post(
+                "/api/infra/mcp",
+                json={
+                    "name": "MiniLab",
+                    "description": "Local stdio chemistry MCP",
+                    "transport": "stdio",
+                    "command": sys.executable,
+                    "args": ["-u", str(mcp_script)],
+                },
+            )
+            assert c_mcp.status_code == 200
+            mcp_id = c_mcp.json()["server"]["id"]
+
+            disc = client.post(f"/api/infra/mcp/{mcp_id}/discover")
+            assert disc.status_code == 200
+            dj = disc.json()
+            assert dj["ok"] is True and dj["tool_count"] == 1
+            assert dj["server"]["tools"][0]["name"] == "molar_mass"
+
+            # Verify injected into native agent `tool_definitions()` and executable via ToolExecutor!
+            all_defs = tools_mod.tool_definitions()
+            mcp_fn = next((t["function"]["name"] for t in all_defs if t["function"]["name"].startswith("mcp__minilab__")), "")
+            assert mcp_fn == "mcp__minilab__molar_mass"
+            ex = tools_mod.ToolExecutor(tmp_path)
+            out_txt, is_err, _ = asyncio.run(ex.execute(mcp_fn, {"formula": "H2O"}))
+            assert is_err is False and "MW=18.015" in out_txt
+            # CRITICAL SECURITY CHECK: secret injected into subprocess was auto-redacted from MCP output!
+            assert "super_secret_lab_token_998877" not in out_txt
+            assert "[REDACTED:SECRET:TEST_R5D_SECRET]" in out_txt
+
+            # 3. Privacy Shield HARD-BLOCKS remote HTTP MCP under `local_only` mode (403)!
+            client.put("/api/config", json={"privacy": {"mode": "local_only"}})
+            rm = client.post(
+                "/api/infra/mcp",
+                json={"name": "RemoteLab", "transport": "http", "url": "https://mcp.external-lab.example/rpc"},
+            )
+            remote_mcp_id = rm.json()["server"]["id"]
+            blk_resp = client.post(f"/api/infra/mcp/{remote_mcp_id}/discover")
+            assert blk_resp.status_code == 403
+
+            # 4. Lightweight Tool Model Routing & Usage Telemetry Dashboard
+            client.put(
+                "/api/config",
+                json={
+                    "privacy": {"mode": "shield"},
+                    "model_pool": [
+                        {
+                            "id": "fast_local_tool",
+                            "name": "Local Fast Qwen",
+                            "vendor": "ollama",
+                            "provider_type": "openai",
+                            "base_url": "http://127.0.0.1:11434/v1",
+                            "model": "qwen2.5:7b",
+                            "enabled": True,
+                            "is_local": True,
+                        }
+                    ],
+                    "tool_model": {
+                        "enabled": True,
+                        "profile_id": "fast_local_tool",
+                        "use_for_knowledge_distill": True,
+                        "use_for_side_chat": False,
+                    },
+                },
+            )
+            cfg_now = load_config()
+            assert resolve_tool_model(cfg_now, "knowledge_distill").model == "qwen2.5:7b"
+            assert resolve_tool_model(cfg_now, "side_chat").model == cfg_now.chat.model
+
+            infra.log_model_usage(
+                source="native",
+                provider="openai",
+                model="deepseek-chat",
+                purpose="chat",
+                usage={"prompt_tokens": 1200, "completion_tokens": 400, "total_tokens": 1600},
+                masked_count=3,
+                is_local=False,
+            )
+            usg = client.get("/api/infra/usage?days=7")
+            assert usg.status_code == 200
+            uj = usg.json()
+            assert uj["summary"]["calls"] >= 1 and uj["summary"]["total_tokens"] >= 1600 and uj["summary"]["estimated_cost_usd"] > 0
+
+            # 5. Lifecycle Hooks: test run + fail_open=False policy gate blocking a tool!
+            hk_ok = client.post(
+                "/api/infra/hooks",
+                json={
+                    "name": "Echo Check",
+                    "event": "post_turn",
+                    "command": f'"{sys.executable}" -c "import os; print(\'HOOK_OK\', os.environ.get(\'TEST_R5D_SECRET\', \'\'))"',
+                    "fail_open": True,
+                },
+            )
+            assert hk_ok.status_code == 200
+            hook_ok_id = hk_ok.json()["hook"]["id"]
+            t_res = client.post(f"/api/infra/hooks/{hook_ok_id}/test")
+            assert t_res.status_code == 200 and t_res.json()["result"]["ok"] is True
+            assert "HOOK_OK" in t_res.json()["result"]["output"]
+            assert "super_secret_lab_token_998877" not in t_res.json()["result"]["output"]
+
+            hk_gate = client.post(
+                "/api/infra/hooks",
+                json={
+                    "name": "Block List Files Gate",
+                    "event": "pre_tool",
+                    "matcher": "^list_files$",
+                    "command": f'"{sys.executable}" -c "import sys; print(\'policy denied\'); sys.exit(2)"',
+                    "fail_open": False,
+                },
+            )
+            hook_gate_id = hk_gate.json()["hook"]["id"]
+            out_blk, err_blk, _ = asyncio.run(ex.execute("list_files", {}))
+            assert err_blk is True and "policy denied" in out_blk
+        finally:
+            for mid in (mcp_id, remote_mcp_id):
+                if mid:
+                    client.delete(f"/api/infra/mcp/{mid}")
+            for hid in (hook_ok_id, hook_gate_id):
+                if hid:
+                    client.delete(f"/api/infra/hooks/{hid}")
+            client.delete("/api/infra/secrets/TEST_R5D_SECRET")
+            with storage.get_conn() as conn:
+                conn.execute("DELETE FROM usage_logs WHERE model = 'deepseek-chat' AND total_tokens = 1600")
+            client.put(
+                "/api/config",
+                json={
+                    "model_pool": orig_cfg.get("model_pool") or [],
+                    "tool_model": orig_cfg.get("tool_model") or {"enabled": False, "profile_id": "primary"},
+                    "privacy": {"mode": orig_cfg["privacy"]["mode"]},
+                },
+            )

@@ -314,6 +314,7 @@ export interface PublicConfig {
   };
   model_pool?: ModelProfilePublic[];
   cli_agents?: CliAgentPublic[];
+  tool_model?: ToolModelSettings;
   vendor_presets?: VendorPreset[];
   privacy?: PrivacySettings;
   default_workspace: string;
@@ -345,6 +346,7 @@ export interface ConfigPatchPayload {
   appearance?: Partial<AppearanceSettings>;
   model_pool?: ModelProfileInput[];
   cli_agents?: CliAgentInput[];
+  tool_model?: Partial<ToolModelSettings>;
   privacy?: Partial<PrivacySettings>;
   default_workspace?: string;
   theme?: 'dark' | 'light' | 'system';
@@ -1420,4 +1422,126 @@ export interface ResearchPlan {
   };
   created_at: number;
   updated_at: number;
+}
+
+// ---- Round 5D: Harness Infrastructure (MCP, Tool Model, Usage, Write-Only Secrets, Lifecycle Hooks) ----
+
+export interface ToolModelSettings {
+  enabled: boolean;
+  profile_id: string;
+  use_for_titles: boolean;
+  use_for_knowledge_distill: boolean;
+  use_for_side_chat: boolean;
+  use_for_plan_revise: boolean;
+}
+
+export interface McpToolSchema {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface McpServerItem {
+  id: string;
+  name: string;
+  description: string;
+  transport: 'stdio' | 'http' | 'sse';
+  command: string;
+  args: string[];
+  url: string;
+  headers: Record<string, string>;
+  env: Record<string, string>;
+  enabled: boolean;
+  status: string;
+  tools: McpToolSchema[];
+  last_error: string;
+  last_connected_at: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface McpPresetItem {
+  id: string;
+  name: string;
+  description: string;
+  transport: 'stdio' | 'http' | 'sse';
+  command: string;
+  args: string[];
+  url: string;
+}
+
+export interface SecretMetaItem {
+  name: string;
+  note: string;
+  inject_env: boolean;
+  scope: 'all' | 'mcp' | 'hooks' | 'tools';
+  value_length: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface UsageDashboardData {
+  days: number;
+  summary: {
+    calls: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    estimated_cost_usd: number;
+    local_calls: number;
+    shield_masked_total: number;
+  };
+  by_model: {
+    model: string;
+    source: string;
+    calls: number;
+    total_tokens: number;
+    estimated_cost_usd: number;
+    is_local: boolean;
+  }[];
+  by_purpose: {
+    purpose: string;
+    calls: number;
+    total_tokens: number;
+    estimated_cost_usd: number;
+  }[];
+  daily: {
+    day: string;
+    calls: number;
+    total_tokens: number;
+    estimated_cost_usd: number;
+  }[];
+  recent: {
+    id: string;
+    source: string;
+    model: string;
+    purpose: string;
+    total_tokens: number;
+    estimated_cost_usd: number;
+    masked_count: number;
+    is_local: boolean;
+    created_at: number;
+  }[];
+}
+
+export interface LifecycleHookItem {
+  id: string;
+  name: string;
+  event: 'pre_turn' | 'post_turn' | 'pre_tool' | 'post_tool' | 'post_sprint_pass';
+  command: string;
+  matcher: string;
+  timeout_sec: number;
+  enabled: boolean;
+  fail_open: boolean;
+  last_status: string;
+  last_output: string;
+  last_run_at: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface HookEventMeta {
+  id: LifecycleHookItem['event'];
+  label: string;
+  desc: string;
 }

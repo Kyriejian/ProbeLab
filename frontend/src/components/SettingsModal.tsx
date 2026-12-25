@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Check,
   CheckCircle2,
   Cpu,
   Eye,
   FolderOpen,
   Image as ImageIcon,
+  KeyRound,
   Keyboard,
   Loader2,
   Lock,
@@ -18,6 +20,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Server,
   Shield,
   ShieldCheck,
   Sparkles,
@@ -25,9 +28,16 @@ import {
   Terminal,
   Trash2,
   Users,
+  Webhook,
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import {
+  LifecycleHooksPanel,
+  McpServersPanel,
+  SecretsVaultPanel,
+  ToolModelUsagePanel,
+} from './HarnessInfraPanels';
 import {
   ACCENT_SWATCHES,
   DEFAULT_APPEARANCE,
@@ -47,6 +57,7 @@ import type {
   PrivacySettings,
   PrivacyTermRule,
   PublicConfig,
+  ToolModelSettings,
   VendorPreset,
 } from '../types';
 
@@ -64,6 +75,10 @@ export type SettingsTab =
   | 'chat'
   | 'pool'
   | 'cli'
+  | 'usage'
+  | 'mcp'
+  | 'secrets'
+  | 'hooks'
   | 'privacy'
   | 'image'
   | 'workspace'
@@ -90,6 +105,15 @@ const DEFAULT_PRIVACY: PrivacySettings = {
   obfuscate_numbers: false,
   restore_in_response: true,
   custom_terms: [],
+};
+
+const DEFAULT_TOOL_MODEL: ToolModelSettings = {
+  enabled: false,
+  profile_id: 'primary',
+  use_for_titles: true,
+  use_for_knowledge_distill: true,
+  use_for_side_chat: false,
+  use_for_plan_revise: false,
 };
 
 interface EditableModelProfile extends ModelProfileInput {
@@ -149,8 +173,9 @@ export const SettingsModal: React.FC<Props> = ({
   const [testingCliId, setTestingCliId] = useState<string | null>(null);
   const [refreshingCli, setRefreshingCli] = useState(false);
 
-  // Research Privacy Shield state
+  // Research Privacy Shield & Tool Model state
   const [privacy, setPrivacy] = useState<PrivacySettings>(DEFAULT_PRIVACY);
+  const [toolModel, setToolModel] = useState<ToolModelSettings>(DEFAULT_TOOL_MODEL);
   const [newTermText, setNewTermText] = useState('');
   const [newTermCategory, setNewTermCategory] = useState<PrivacyTermRule['category']>('compound');
   const [newTermAlias, setNewTermAlias] = useState('');
@@ -276,6 +301,7 @@ export const SettingsModal: React.FC<Props> = ({
       })),
     );
     setPrivacy({ ...DEFAULT_PRIVACY, ...(config.privacy || {}) });
+    setToolModel({ ...DEFAULT_TOOL_MODEL, ...(config.tool_model || {}) });
   }, [config, open]);
 
   useEffect(() => {
@@ -350,11 +376,48 @@ export const SettingsModal: React.FC<Props> = ({
             badge: readyCliCount > 0 ? `${readyCliCount} 就绪` : '',
           },
           {
+            id: 'usage' as SettingsTab,
+            label: '分流与用量',
+            subtitle: '轻量 Tool Model 成本分流与本机 Token / 费用仪表盘',
+            keywords: 'usage token cost tool model budget 费用 用量 分流 统计 成本',
+            icon: <Activity className="h-4 w-4" />,
+            badge: toolModel.enabled ? '分流中' : '',
+          },
+          {
             id: 'image' as SettingsTab,
             label: '科研生图模型',
             subtitle: '学术机制图与出版级配图生成模型参数',
             keywords: 'image figure flux gpt-image 生图 绘图 机制图 svg',
             icon: <ImageIcon className="h-4 w-4" />,
+            badge: '',
+          },
+        ],
+      },
+      {
+        group: 'Harness 底座',
+        items: [
+          {
+            id: 'mcp' as SettingsTab,
+            label: 'MCP 工具服务',
+            subtitle: '标准 stdio / HTTP·SSE MCP 接入、工具发现与原生 Agent 注入',
+            keywords: 'mcp server stdio sse jsonrpc tools 工具 协议 扩展',
+            icon: <Server className="h-4 w-4" />,
+            badge: '',
+          },
+          {
+            id: 'secrets' as SettingsTab,
+            label: 'Secrets 保险箱',
+            subtitle: '只写不回显本机加密凭据库，安全注入并防输出泄露',
+            keywords: 'secret vault key token password 密钥 保险箱 凭据 加密 脱敏',
+            icon: <KeyRound className="h-4 w-4" />,
+            badge: '只写',
+          },
+          {
+            id: 'hooks' as SettingsTab,
+            label: '生命周期 Hooks',
+            subtitle: '任务与工具执行前后自动触发本机科研脚本或合规门控',
+            keywords: 'hook lifecycle pre_tool post_turn script gate 钩子 脚本 校验 拦截',
+            icon: <Webhook className="h-4 w-4" />,
             badge: '',
           },
         ],
@@ -381,7 +444,7 @@ export const SettingsModal: React.FC<Props> = ({
         ],
       },
     ],
-    [config?.chat.has_api_key, enabledPoolCount, readyCliCount, privacy.mode],
+    [config?.chat.has_api_key, enabledPoolCount, readyCliCount, privacy.mode, toolModel.enabled],
   );
 
   const filteredNavGroups = useMemo(() => {
@@ -682,6 +745,7 @@ export const SettingsModal: React.FC<Props> = ({
             }
           : {}),
         privacy,
+        tool_model: toolModel,
         default_workspace: workspaceDir,
         theme: themeMode,
         appearance,
@@ -2165,6 +2229,22 @@ export const SettingsModal: React.FC<Props> = ({
                 )}
               </div>
             )}
+
+            {tab === 'usage' && (
+              <ToolModelUsagePanel
+                toolModel={toolModel}
+                onChangeToolModel={setToolModel}
+                modelPool={modelPool}
+                primaryModel={model}
+                onFeedback={setFeedback}
+              />
+            )}
+
+            {tab === 'mcp' && <McpServersPanel onFeedback={setFeedback} />}
+
+            {tab === 'secrets' && <SecretsVaultPanel onFeedback={setFeedback} />}
+
+            {tab === 'hooks' && <LifecycleHooksPanel onFeedback={setFeedback} />}
 
             {tab === 'shortcuts' && (
               <div className="space-y-5">

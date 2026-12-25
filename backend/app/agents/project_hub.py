@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import storage
-from ..config import load_config, resolve_model_profile
+from ..config import load_config, resolve_model_profile, resolve_tool_model
 from .llm_client import complete_chat
 from .privacy import PrivacyBlockedError, is_local_url
 
@@ -594,7 +594,7 @@ async def distill_project_knowledge(project_id: str, model_profile_id: str = "",
 
     cfg = load_config()
     pair = resolve_model_profile(cfg, model_profile_id) if model_profile_id and model_profile_id != "primary" else None
-    chat_cfg = pair[0] if pair else cfg.chat
+    chat_cfg = pair[0] if pair else resolve_tool_model(cfg, "knowledge_distill")
     if not chat_cfg.api_key.strip() and not is_local_url(chat_cfg.base_url):
         return {
             **base,

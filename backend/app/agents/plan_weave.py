@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import storage
-from ..config import load_config, resolve_model_profile
+from ..config import load_config, resolve_model_profile, resolve_tool_model
 from ..sse.bus import event_bus
 from . import project_hub
 from .llm_client import complete_chat
@@ -339,7 +339,7 @@ async def revise_plan_from_annotations(
     old_md = plan.get("plan_md") or ""
     cfg = load_config()
     pair = resolve_model_profile(cfg, model_profile_id) if model_profile_id and model_profile_id != "primary" else None
-    chat_cfg = pair[0] if pair else cfg.chat
+    chat_cfg = pair[0] if pair else resolve_tool_model(cfg, "plan_revise")
 
     used_model = False
     new_md = old_md
