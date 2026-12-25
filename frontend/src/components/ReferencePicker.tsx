@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Blocks,
   BookOpen,
@@ -45,6 +45,17 @@ export const ReferencePicker: React.FC<Props> = ({
   const [loading, setLoading] = useState(true);
   const [activeIdx, setActiveIdx] = useState(0);
   const [kindFilter, setKindFilter] = useState<string>('all');
+  const boxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
+        onClose();
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [onClose]);
 
   useEffect(() => {
     let cancelled = false;
@@ -107,6 +118,7 @@ export const ReferencePicker: React.FC<Props> = ({
 
   return (
     <div
+      ref={boxRef}
       className={`dl-popover dl-pop-in absolute left-0 right-0 z-50 rounded-2xl p-2 space-y-2 ${
         compact ? 'bottom-full mb-2' : 'top-full mt-2'
       }`}

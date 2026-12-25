@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Minimize2, Sparkles } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { EyeOff, Minimize2, Sparkles } from 'lucide-react';
 import { api } from '../api';
 import type { ContextUsageInfo } from '../types';
 
@@ -18,6 +18,25 @@ export const ContextRingButton: React.FC<Props> = ({
 }) => {
   const [info, setInfo] = useState<ContextUsageInfo | null>(null);
   const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!conversationId) {
@@ -45,7 +64,7 @@ export const ContextRingButton: React.FC<Props> = ({
   const strokeColor = pct >= 82 ? '#e11d48' : pct >= 65 ? '#d97706' : 'var(--dl-accent)';
 
   return (
-    <div className="relative" data-dl-popover-anchor>
+    <div ref={rootRef} className="relative" data-dl-popover-anchor>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -107,10 +126,17 @@ export const ContextRingButton: React.FC<Props> = ({
             className="flex items-center justify-between pt-2 border-t text-[12px]"
             style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
           >
-            <span className="inline-flex items-center gap-1">
-              <Sparkles className="h-3.5 w-3.5" style={{ color: info.auto_inject_knowledge ? '#10b981' : undefined }} />
-              知识代谢：{info.auto_inject_knowledge ? `${info.active_knowledge_cards} 张注入中` : '已暂停'}
-            </span>
+            {info.isolated ? (
+              <span className="inline-flex items-center gap-1 text-violet-600 dark:text-violet-300">
+                <EyeOff className="h-3.5 w-3.5" />
+                盲审隔离模式 · 已屏蔽项目记忆
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1">
+                <Sparkles className="h-3.5 w-3.5" style={{ color: info.auto_inject_knowledge ? '#10b981' : undefined }} />
+                知识代谢：{info.auto_inject_knowledge ? `${info.active_knowledge_cards} 张注入中` : '已暂停'}
+              </span>
+            )}
           </div>
 
           <button

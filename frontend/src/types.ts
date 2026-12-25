@@ -1,4 +1,4 @@
-export type AppView = 'auto_discovery' | 'projects' | 'brainstorm' | 'focused' | 'paper' | 'images' | 'skills';
+export type AppView = 'auto_discovery' | 'projects' | 'boards' | 'brainstorm' | 'focused' | 'paper' | 'images' | 'skills';
 
 export interface WorkflowControl {
   key: string;
@@ -1165,6 +1165,7 @@ export interface ContextUsageInfo {
   tool_tokens: number;
   auto_inject_knowledge: boolean;
   active_knowledge_cards: number;
+  isolated?: boolean;
   suggest_compact: boolean;
 }
 
@@ -1180,4 +1181,84 @@ export interface WorkspaceChangesResponse {
   branch: string;
   files: { path: string; status: string; size: number; mtime: number }[];
   diff: string;
+}
+
+// ---- Round 5B: Lead Orchestrator, Blind-Review Isolation, Research Board & Handoff ----
+
+export interface LeadChildItem {
+  conversation_id: string;
+  title: string;
+  role_label: string;
+  isolated: boolean;
+  runtime_kind: string;
+  engine_id: string;
+  agent_label: string;
+  state: 'needs_you' | 'working' | 'finished';
+  status: string;
+  elapsed_s: number;
+  approvals: PendingApprovalItem[];
+  last_summary: string;
+  updated_at: number;
+}
+
+export interface LeadStatusResponse {
+  lead_id: string;
+  is_lead: boolean;
+  lead_goal: string;
+  counts: {
+    total: number;
+    needs_you: number;
+    working: number;
+    finished: number;
+  };
+  children: LeadChildItem[];
+  report_markdown: string;
+}
+
+export interface HandoffResponse {
+  conversation: ConversationItem;
+  handoff_prompt: string;
+  target_label: string;
+  run_id: string | null;
+}
+
+export type BoardColumnStatus = 'todo' | 'doing' | 'review' | 'done';
+
+export interface BoardCardItem {
+  id: string;
+  board_id: string;
+  title: string;
+  brief: string;
+  column_status: BoardColumnStatus;
+  runtime_kind: 'native' | 'cli';
+  engine_id: string;
+  model: string;
+  effort: 'low' | 'medium' | 'high' | 'max';
+  isolated: boolean;
+  conversation_id: string;
+  last_summary: string;
+  order_index: number;
+  created_at: number;
+  updated_at: number;
+  running?: boolean;
+  needs_input?: boolean;
+  approvals?: PendingApprovalItem[];
+  elapsed_s?: number;
+  conversation_title?: string;
+  agent_label?: string;
+}
+
+export interface ResearchBoardItem {
+  id: string;
+  project_id: string;
+  title: string;
+  description: string;
+  auto_run: boolean;
+  max_parallel: number;
+  default_runtime_kind: 'native' | 'cli';
+  default_engine_id: string;
+  created_at: number;
+  updated_at: number;
+  cards: BoardCardItem[];
+  counts: Record<BoardColumnStatus, number>;
 }

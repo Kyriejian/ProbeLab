@@ -1559,6 +1559,165 @@ def test_round5a_alma_harness_shell(monkeypatch):
             )
 
 
+def test_round5b_lead_blind_review_board_and_handoff() -> None:
+    """Round 5B: Lead Mode + --isolated Blind-Review zero-bias isolation + Research Board + Handoff + spaced-file @ref."""
+    import shutil
+    from fastapi.testclient import TestClient
+    from app import storage
+    from app.agents import harness, runtime
+    from app.agents.pipelines import get_workflow_mode
+    from app.main import app
+
+    pid = ""
+    proj_cwd = None
+    created_cids: list[str] = []
+    board_id = ""
+    with TestClient(app) as client:
+        try:
+            proj = client.post("/api/projects", json={"name": "R5B Orchestrator Test"}).json()["project"]
+            pid = proj["id"]
+            proj_cwd = Path(proj["cwd"])
+
+            # Seed a sensitive project knowledge card to test --isolated memory blocking
+            kc_resp = client.post(
+                f"/api/projects/{pid}/knowledge",
+                json={
+                    "card_type": "verified_finding",
+                    "title": "Secret Prior Hypothesis Marker",
+                    "summary": "Our internal baseline achieved 94.2% F1 with secret_marker_r5b.",
+                    "confidence": 0.95,
+                    "pinned": True,
+                },
+            )
+            assert kc_resp.status_code == 200
+
+            lead_conv = client.post(
+                "/api/conversations",
+                json={"project_id": pid, "title": "Lead 主研究线程"},
+            ).json()["conversation"]
+            lead_id = lead_conv["id"]
+            created_cids.append(lead_id)
+
+            # 1. Verify @-reference handles filenames with spaces (Round 5A.5 fix)
+            spaced_file = Path(lead_conv["cwd"]) / "My Assay Results.csv"
+            spaced_file.write_text("col_a,col_b\n1,2.5\n", encoding="utf-8")
+            ref_rendered = harness.extract_and_render_references(
+                f"Inspect @[My Assay Results.csv](probelab://file/{lead_id}/My Assay Results.csv)"
+            )
+            assert "My Assay Results.csv" in ref_rendered and "2.5" in ref_rendered
+
+            # 2. Lead Mode toggle & spawn normal + --isolated blind-review children (auto_run=False for offline test)
+            t_resp = client.post(f"/api/conversations/{lead_id}/lead", json={"enabled": True, "goal": "复核实验与盲审"})
+            assert t_resp.status_code == 200 and t_resp.json()["lead"]["is_lead"] is True
+
+            ch_norm = client.post(
+                f"/api/conversations/{lead_id}/lead/spawn",
+                json={
+                    "title": "对照实验员",
+                    "brief": "运行消融脚本",
+                    "isolated": False,
+                    "auto_run": False,
+                },
+            )
+            assert ch_norm.status_code == 200
+            norm_id = ch_norm.json()["child"]["id"]
+            created_cids.append(norm_id)
+
+            ch_iso = client.post(
+                f"/api/conversations/{lead_id}/lead/spawn",
+                json={
+                    "title": "红队盲审审稿人",
+                    "brief": "独立批判方案漏洞",
+                    "isolated": True,
+                    "auto_run": False,
+                },
+            )
+            assert ch_iso.status_code == 200
+            iso_id = ch_iso.json()["child"]["id"]
+            created_cids.append(iso_id)
+
+            # Verify --isolated truly blocks project knowledge injection in system prompt & context usage!
+            wf_meta = get_workflow_mode("auto_pilot")
+            norm_prompt = runtime._build_base_system_prompt(storage.get_conversation(norm_id), wf_meta, [], {})
+            iso_prompt = runtime._build_base_system_prompt(storage.get_conversation(iso_id), wf_meta, [], {})
+            assert "secret_marker_r5b" in norm_prompt
+            assert "secret_marker_r5b" not in iso_prompt
+            assert "独立盲审隔离模式" in iso_prompt
+
+            iso_ctx = client.get(f"/api/conversations/{iso_id}/context-usage").json()
+            assert iso_ctx["isolated"] is True and iso_ctx["active_knowledge_cards"] == 0
+
+            # Verify <lead-report> digest includes both children and marks blind-review
+            lead_st = client.get(f"/api/conversations/{lead_id}/lead")
+            assert lead_st.status_code == 200
+            ls = lead_st.json()
+            assert ls["counts"]["total"] == 2
+            assert "<lead-report" in ls["report_markdown"] and "[盲审隔离]" in ls["report_markdown"]
+
+            # 3. Cross-Agent Handoff (normal + isolated)
+            storage.add_message(lead_id, "user", "我们准备验证新型固态电解质稳定性。")
+            ho = client.post(
+                f"/api/conversations/{lead_id}/handoff",
+                json={
+                    "target_runtime_kind": "cli",
+                    "target_engine_id": "claude",
+                    "note": "请在终端跑完整参数扫描",
+                    "isolated": False,
+                    "auto_run": False,
+                },
+            )
+            assert ho.status_code == 200
+            ho_data = ho.json()
+            created_cids.append(ho_data["conversation"]["id"])
+            assert "Handoff" in ho_data["handoff_prompt"] and "参数扫描" in ho_data["handoff_prompt"]
+            assert ho_data["conversation"]["metadata"]["handoff_from_id"] == lead_id
+
+            # 4. Research Board 4-column Kanban + Card CRUD + Gather
+            b_resp = client.post("/api/boards", json={"project_id": pid, "title": "R5B 协作看板"})
+            assert b_resp.status_code == 200
+            board_id = b_resp.json()["board"]["id"]
+
+            c_resp = client.post(
+                f"/api/boards/{board_id}/cards",
+                json={
+                    "title": "核查 Table 2 p 值",
+                    "brief": "检查多重比较校正",
+                    "runtime_kind": "native",
+                    "engine_id": "primary",
+                    "isolated": True,
+                },
+            )
+            assert c_resp.status_code == 200
+            card_id = c_resp.json()["card"]["id"]
+            assert c_resp.json()["board"]["counts"]["todo"] == 1
+
+            mv = client.patch(f"/api/boards/cards/{card_id}", json={"column_status": "done"})
+            assert mv.status_code == 200 and mv.json()["board"]["counts"]["done"] == 1
+
+            g_resp = client.post(f"/api/boards/{board_id}/gather")
+            assert g_resp.status_code == 200 and g_resp.json()["added_count"] >= 3
+
+            del_card = client.delete(f"/api/boards/cards/{card_id}")
+            assert del_card.status_code == 200 and del_card.json()["deleted"] is True
+
+            del_b = client.delete(f"/api/boards/{board_id}")
+            assert del_b.status_code == 200 and del_b.json()["deleted"] is True
+            board_id = ""
+        finally:
+            if board_id:
+                client.delete(f"/api/boards/{board_id}")
+            if created_cids:
+                client.post("/api/conversations/batch-delete", json={"ids": created_cids})
+            if pid:
+                with storage.get_conn() as conn:
+                    conn.execute("DELETE FROM research_boards WHERE project_id=?", (pid,))
+                    conn.execute("DELETE FROM knowledge_cards WHERE project_id=?", (pid,))
+                    conn.execute("DELETE FROM project_pipelines WHERE project_id=?", (pid,))
+                    conn.execute("DELETE FROM projects WHERE id=?", (pid,))
+            if proj_cwd and proj_cwd.exists():
+                shutil.rmtree(proj_cwd, ignore_errors=True)
+
+
 
 
 

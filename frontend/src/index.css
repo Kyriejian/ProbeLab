@@ -66,11 +66,11 @@ html.light .bg-amber-300 {
   color: #18181b;
 }
 
-/* Smooth view & popover transitions */
+/* Smooth Alma-grade spring view, overlay, sheet & tab transitions */
 @keyframes dlFadeUp {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(7px);
   }
   to {
     opacity: 1;
@@ -81,11 +81,73 @@ html.light .bg-amber-300 {
 @keyframes dlPopIn {
   from {
     opacity: 0;
-    transform: scale(0.97) translateY(4px);
+    transform: scale(0.972) translateY(5px);
   }
   to {
     opacity: 1;
     transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes dlOverlayIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dlOverlayOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes dlSheetIn {
+  from {
+    opacity: 0;
+    transform: scale(0.968) translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes dlSheetOut {
+  from {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.976) translateY(8px);
+  }
+}
+
+@keyframes dlTabSwap {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes dlSlideInRight {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
   }
 }
 
@@ -113,11 +175,53 @@ html.light .bg-amber-300 {
 }
 
 .dl-fade-up {
-  animation: dlFadeUp 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: dlFadeUp 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .dl-pop-in {
-  animation: dlPopIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: dlPopIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.dl-overlay-in {
+  animation: dlOverlayIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.dl-overlay-out {
+  animation: dlOverlayOut 0.17s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.dl-sheet-in {
+  animation: dlSheetIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.dl-sheet-out {
+  animation: dlSheetOut 0.17s cubic-bezier(0.4, 0, 1, 1) both;
+  will-change: transform, opacity;
+}
+
+.dl-tab-swap {
+  animation: dlTabSwap 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.dl-slide-right {
+  animation: dlSlideInRight 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.dl-interactive {
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease;
+}
+
+.dl-interactive:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 /* Reusable semantic surfaces */

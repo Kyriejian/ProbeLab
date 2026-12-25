@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  ArrowRightLeft,
   ArrowUp,
   BarChart3,
   Blocks,
@@ -13,6 +14,8 @@ import {
   Clock,
   Compass,
   Cpu,
+  Crown,
+  EyeOff,
   FileSpreadsheet,
   FileText,
   FlaskConical,
@@ -23,6 +26,7 @@ import {
   GitCompare,
   GraduationCap,
   Image as ImageIcon,
+  KanbanSquare,
   Layers,
   Lightbulb,
   Loader2,
@@ -60,6 +64,8 @@ import BackgroundWatch from './components/BackgroundWatch';
 import { CommandPalette } from './components/CommandPalette';
 import { ContextRingButton } from './components/ContextRingButton';
 import { Exploration } from './components/Exploration';
+import { HandoffModal } from './components/HandoffModal';
+import { LeadDrawer } from './components/LeadDrawer';
 import { MessageStream } from './components/MessageStream';
 import { ReferencePicker } from './components/ReferencePicker';
 import { ReplicationLab, type LabPlan } from './components/ReplicationLab';
@@ -72,6 +78,7 @@ import { BrainstormStudio } from './pages/BrainstormStudio';
 import { ImageStudio } from './pages/ImageStudio';
 import { PaperStudio } from './pages/PaperStudio';
 import { ProjectHub } from './pages/ProjectHub';
+import { ResearchBoard } from './pages/ResearchBoard';
 import { SkillsLab } from './pages/SkillsLab';
 import {
   DEFAULT_APPEARANCE,
@@ -155,6 +162,8 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 1120);
   const [sidebarMode, setSidebarMode] = useState<'research' | 'dispatch'>('research');
   const [sideChatOpen, setSideChatOpen] = useState(false);
+  const [leadDrawerOpen, setLeadDrawerOpen] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const [view, setView] = useState<AppView>('focused');
   const [commandOpen, setCommandOpen] = useState(false);
   const [watchModalOpen, setWatchModalOpen] = useState(false);
@@ -238,7 +247,7 @@ export default function App() {
   const [selectedRefs, setSelectedRefs] = useState<ReferenceItem[]>([]);
   const [refPickerOpen, setRefPickerOpen] = useState(false);
   const [refQuery, setRefQuery] = useState('');
-  const [queuedPrompt, setQueuedPrompt] = useState<string>('');
+  const [queuedPrompt, setQueuedPrompt] = useState<{ cid: string; text: string } | null>(null);
   const [stashedDraft, setStashedDraft] = useState<string>('');
   const [steering, setSteering] = useState(false);
   const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
@@ -276,6 +285,7 @@ export default function App() {
     if (typeof window !== 'undefined' && window.innerWidth < 1680) {
       setSidebarOpen(false);
       setSideChatOpen(false);
+      setLeadDrawerOpen(false);
     }
     setSplitTab(tab);
     if (filePath !== undefined) setSelectedFile(filePath);
@@ -311,7 +321,7 @@ export default function App() {
     return () => mq.removeEventListener?.('change', onChange);
   }, [themeMode, appearance]);
 
-  // Global Alma-inspired keyboard shortcuts (Ctrl+K, Ctrl+B, Ctrl+Shift+A, Ctrl+Alt+B/S, Ctrl+J, Ctrl+D, Ctrl+Shift+S, Escape)
+  // Global Alma-inspired keyboard shortcuts (Ctrl+K, Ctrl+,, Ctrl+B, Ctrl+Shift+A, Ctrl+Alt+B/S, Ctrl+J, Ctrl+D, Ctrl+Shift+S, Escape)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -319,6 +329,9 @@ export default function App() {
       if (mod && !e.shiftKey && !e.altKey && k === 'k') {
         e.preventDefault();
         setCommandOpen((v) => !v);
+      } else if (mod && !e.shiftKey && !e.altKey && e.key === ',') {
+        e.preventDefault();
+        setSettingsOpen((v) => !v);
       } else if (mod && !e.shiftKey && !e.altKey && k === 'b') {
         e.preventDefault();
         setSidebarOpen((v) => !v);
@@ -331,6 +344,7 @@ export default function App() {
         if (activeConv) setSplitOpen((v) => !v);
       } else if (mod && e.altKey && !e.shiftKey && k === 's') {
         e.preventDefault();
+        setLeadDrawerOpen(false);
         setSideChatOpen((v) => !v);
       } else if (mod && !e.shiftKey && !e.altKey && k === 'j') {
         if (view === 'focused' || view === 'auto_discovery') {
@@ -498,6 +512,9 @@ export default function App() {
       setSelectedFile(null);
       setSplitOpen(false);
       setInputText('');
+      setSelectedRefs([]);
+      setRefPickerOpen(false);
+      setRefQuery('');
       setSelectedSkills([]);
       setPaperUrlInput('');
       setActiveConv(res.conversation);
@@ -634,6 +651,9 @@ export default function App() {
     session.current++;
     setModelOverride('');
     setInputText('');
+    setSelectedRefs([]);
+    setRefPickerOpen(false);
+    setRefQuery('');
     setPaperUrlInput('');
     setSelectedSkills([]);
     setStreamDown(false);
@@ -658,6 +678,10 @@ export default function App() {
   const switchWorkspace = useCallback(
     (next: AppView) => {
       setOpenPopover(null);
+      if (next !== 'focused' && next !== 'auto_discovery') {
+        setSideChatOpen(false);
+        setLeadDrawerOpen(false);
+      }
       if (next === 'focused' || next === 'auto_discovery') {
         if (activeConv && (activeConv.workspace_mode === 'auto_discovery') !== (next === 'auto_discovery')) {
           startNewTask(next);
@@ -885,15 +909,22 @@ export default function App() {
     }
   };
 
-  // Auto-dispatch queued follow-up prompt as soon as an active run completes (Alma Queue pattern)
+  // Auto-dispatch queued follow-up prompt strictly for the conversation it was queued on
   useEffect(() => {
-    if (!isRunning && !sending && !busy.current && queuedPrompt.trim()) {
-      const nextMsg = queuedPrompt;
-      setQueuedPrompt('');
+    if (
+      !isRunning &&
+      !sending &&
+      !busy.current &&
+      queuedPrompt &&
+      activeConv?.id === queuedPrompt.cid &&
+      queuedPrompt.text.trim()
+    ) {
+      const nextMsg = queuedPrompt.text;
+      setQueuedPrompt(null);
       void handleSend(nextMsg);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isRunning, sending, queuedPrompt]);
+  }, [isRunning, sending, queuedPrompt, activeConv?.id]);
 
   const handleSteerNow = async () => {
     const txt = inputText.trim();
@@ -1147,15 +1178,17 @@ export default function App() {
   const headerTitle =
     view === 'projects'
       ? '项目总控'
-      : view === 'brainstorm'
-        ? '头脑风暴'
-        : view === 'paper'
-          ? '论文工坊'
-          : view === 'images'
-            ? '科研绘图'
-            : view === 'skills'
-              ? '技能中心'
-              : activeConv?.title || (view === 'auto_discovery' ? '自主探索' : '新会话');
+      : view === 'boards'
+        ? '科研看板'
+        : view === 'brainstorm'
+          ? '头脑风暴'
+          : view === 'paper'
+            ? '论文工坊'
+            : view === 'images'
+              ? '科研绘图'
+              : view === 'skills'
+                ? '技能中心'
+                : activeConv?.title || (view === 'auto_discovery' ? '自主探索' : '新会话');
 
   const canSubmit = !disabled && (Boolean(inputText.trim()) || (workflowMode === 'reproduce_paper' && Boolean(paperUrlInput.trim())));
 
@@ -1231,13 +1264,13 @@ export default function App() {
       {/* Main Rounded Floating Card */}
       <div className={`dl-composer rounded-[24px] ${compact ? 'px-4 pt-3 pb-2.5' : 'px-4 pt-3.5 pb-3'}`}>
         {/* Queued / Stashed Banner */}
-        {(queuedPrompt || stashedDraft) && (
+        {((queuedPrompt && queuedPrompt.cid === activeConv?.id) || stashedDraft) && (
           <div className="flex flex-wrap items-center gap-2 pb-2 text-[12px]">
-            {queuedPrompt && (
+            {queuedPrompt && queuedPrompt.cid === activeConv?.id && (
               <div className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/25 max-w-full">
                 <Clock className="h-3 w-3 shrink-0" />
-                <span className="truncate max-w-[260px]">已排队：{queuedPrompt}</span>
-                <button type="button" onClick={() => setQueuedPrompt('')} className="hover:opacity-100 opacity-75">
+                <span className="truncate max-w-[260px]">已排队：{queuedPrompt.text}</span>
+                <button type="button" onClick={() => setQueuedPrompt(null)} className="hover:opacity-100 opacity-75">
                   <X className="h-3 w-3" />
                 </button>
               </div>
@@ -1442,10 +1475,10 @@ export default function App() {
             }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              if (isRunning && inputText.trim()) {
-                setQueuedPrompt(inputText.trim());
+              if (isRunning && inputText.trim() && activeConv) {
+                setQueuedPrompt({ cid: activeConv.id, text: inputText.trim() });
                 setInputText('');
-                showToast('已加入下一轮发送队列');
+                showToast('已加入当前会话下一轮发送队列');
               } else {
                 void handleSend();
               }
@@ -1994,9 +2027,10 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
-                        setQueuedPrompt(inputText.trim());
+                        if (!activeConv) return;
+                        setQueuedPrompt({ cid: activeConv.id, text: inputText.trim() });
                         setInputText('');
-                        showToast('已加入下一轮发送队列');
+                        showToast('已加入当前会话下一轮发送队列');
                       }}
                       className="h-8 px-2.5 rounded-full border text-[12.5px] inline-flex items-center gap-1 hover:bg-[var(--dl-hover)]"
                       style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
@@ -2191,6 +2225,20 @@ export default function App() {
             >
               <FolderKanban className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
               <span>项目总控</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => switchWorkspace('boards')}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
+              style={{
+                color: view === 'boards' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                backgroundColor: view === 'boards' ? 'var(--dl-hover)' : undefined,
+                fontWeight: view === 'boards' ? 500 : 400,
+              }}
+            >
+              <KanbanSquare className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+              <span>科研看板</span>
             </button>
 
             <button
@@ -2436,149 +2484,190 @@ export default function App() {
                             暂无会话
                           </div>
                         ) : (
-                          projConvs.map((c) => {
-                            const selected = activeConv?.id === c.id;
-                            return (
-                              <div
-                                key={c.id}
-                                onClick={() => {
-                                  if (batchMode) {
-                                    if (c.running) return;
-                                    setBatchSelected((prev) => {
-                                      const next = new Set(prev);
-                                      if (next.has(c.id)) next.delete(c.id);
-                                      else next.add(c.id);
-                                      return next;
-                                    });
-                                  } else {
-                                    void openConversation(c.id);
-                                  }
-                                }}
-                                className="group flex items-center gap-2 pl-8 pr-2 py-1.5 rounded-xl text-[14px] cursor-pointer transition hover:bg-[var(--dl-hover)]"
-                                style={{
-                                  background: selected ? 'var(--dl-hover)' : undefined,
-                                  color: selected ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                                  fontWeight: selected ? 500 : 400,
-                                }}
-                              >
-                                {batchMode && (
-                                  <input
-                                    type="checkbox"
-                                    checked={batchSelected.has(c.id)}
-                                    disabled={!!c.running}
-                                    onChange={() => {}}
-                                    className="accent-rose-500 shrink-0"
-                                  />
-                                )}
-                                {c.running && (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" style={{ color: 'var(--dl-accent)' }} />
-                                )}
-                                {!c.running && (c.metadata?.thread_status as string | undefined) === 'done' && (
-                                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                                )}
-                                {renamingConvId === c.id ? (
-                                  <input
-                                    autoFocus
-                                    value={renameDraft}
-                                    onClick={(e) => e.stopPropagation()}
-                                    onChange={(e) => setRenameDraft(e.target.value)}
-                                    onBlur={() => void commitRenameConversation(c.id)}
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter') {
-                                        e.preventDefault();
-                                        void commitRenameConversation(c.id);
-                                      } else if (e.key === 'Escape') {
-                                        setRenamingConvId(null);
-                                      }
-                                    }}
-                                    className="flex-1 min-w-0 rounded-md px-1.5 py-0.5 text-[13.5px] outline-none border"
-                                    style={{
-                                      background: 'var(--dl-card)',
-                                      borderColor: 'var(--dl-accent)',
-                                      color: 'var(--dl-text)',
-                                    }}
-                                  />
-                                ) : (
-                                  <>
-                                    <span
-                                      onDoubleClick={(e) => {
-                                        if (batchMode) return;
-                                        e.stopPropagation();
-                                        setRenamingConvId(c.id);
-                                        setRenameDraft(c.title);
-                                      }}
-                                      className="truncate flex-1"
-                                      title={c.title}
-                                    >
-                                      {c.title}
+                          (() => {
+                            // Organize Lead parent conversations with their child threads indented underneath (Alma Lead Tree)
+                            const convIdSet = new Set(projConvs.map((x) => x.id));
+                            const childrenByParent = new Map<string, ConversationItem[]>();
+                            const topLevel: ConversationItem[] = [];
+                            for (const item of projConvs) {
+                              const parentId = String(item.metadata?.parent_lead_id || '');
+                              if (parentId && convIdSet.has(parentId)) {
+                                const arr = childrenByParent.get(parentId) || [];
+                                arr.push(item);
+                                childrenByParent.set(parentId, arr);
+                              } else {
+                                topLevel.push(item);
+                              }
+                            }
+                            const orderedRows: { c: ConversationItem; isChild: boolean }[] = [];
+                            for (const root of topLevel) {
+                              orderedRows.push({ c: root, isChild: false });
+                              const kids = childrenByParent.get(root.id) || [];
+                              for (const k of kids) {
+                                orderedRows.push({ c: k, isChild: true });
+                              }
+                            }
+                            return orderedRows.map(({ c, isChild }) => {
+                              const selected = activeConv?.id === c.id;
+                              const isLead = Boolean(c.metadata?.is_lead) || (childrenByParent.get(c.id)?.length || 0) > 0;
+                              const isIsolated = Boolean(c.metadata?.isolated);
+                              return (
+                                <div
+                                  key={c.id}
+                                  onClick={() => {
+                                    if (batchMode) {
+                                      if (c.running) return;
+                                      setBatchSelected((prev) => {
+                                        const next = new Set(prev);
+                                        if (next.has(c.id)) next.delete(c.id);
+                                        else next.add(c.id);
+                                        return next;
+                                      });
+                                    } else {
+                                      void openConversation(c.id);
+                                    }
+                                  }}
+                                  className={`group flex items-center gap-1.5 pr-2 py-1.5 rounded-xl text-[13.5px] cursor-pointer transition hover:bg-[var(--dl-hover)] ${
+                                    isChild ? 'pl-11' : 'pl-8'
+                                  }`}
+                                  style={{
+                                    background: selected ? 'var(--dl-hover)' : undefined,
+                                    color: selected ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                                    fontWeight: selected ? 500 : 400,
+                                  }}
+                                >
+                                  {isChild && (
+                                    <span className="text-[11px] opacity-45 -ml-2 select-none">└</span>
+                                  )}
+                                  {batchMode && (
+                                    <input
+                                      type="checkbox"
+                                      checked={batchSelected.has(c.id)}
+                                      disabled={!!c.running}
+                                      onChange={() => {}}
+                                      className="accent-rose-500 shrink-0"
+                                    />
+                                  )}
+                                  {c.running && (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" style={{ color: 'var(--dl-accent)' }} />
+                                  )}
+                                  {!c.running && isLead && (
+                                    <span title="统帅主线程" className="shrink-0 inline-flex">
+                                      <Crown className="h-3.5 w-3.5 text-amber-500" />
                                     </span>
-                                    {!batchMode && !c.running && (
-                                      <div className="opacity-0 group-hover:opacity-100 flex items-center gap-0.5 transition">
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            void handleToggleConvMeta(c, { pinned: !c.metadata?.pinned });
-                                          }}
-                                          className="p-1 rounded-md hover:bg-[var(--dl-hover)]"
-                                          style={{ color: c.metadata?.pinned ? 'var(--dl-accent)' : 'var(--dl-text-muted)' }}
-                                          title={c.metadata?.pinned ? '取消置顶' : '置顶到侧边栏'}
-                                        >
-                                          <Pin className="h-3 w-3" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            void handleToggleConvMeta(c, { favorite: !c.metadata?.favorite });
-                                          }}
-                                          className="p-1 rounded-md hover:bg-[var(--dl-hover)]"
-                                          style={{ color: c.metadata?.favorite ? '#f59e0b' : 'var(--dl-text-muted)' }}
-                                          title={c.metadata?.favorite ? '取消收藏' : '收藏会话'}
-                                        >
-                                          <Star className="h-3 w-3" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            const nextSt = c.metadata?.thread_status === 'done' ? 'active' : 'done';
-                                            void handleToggleConvMeta(c, { thread_status: nextSt });
-                                          }}
-                                          className="p-1 rounded-md hover:bg-[var(--dl-hover)]"
-                                          style={{ color: c.metadata?.thread_status === 'done' ? '#10b981' : 'var(--dl-text-muted)' }}
-                                          title={c.metadata?.thread_status === 'done' ? '恢复进行中' : '标记完成 (Ctrl+Shift+S)'}
-                                        >
-                                          <CheckCircle2 className="h-3 w-3" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setRenamingConvId(c.id);
-                                            setRenameDraft(c.title);
-                                          }}
-                                          className="p-1 rounded-md hover:bg-[var(--dl-hover)]"
-                                          style={{ color: 'var(--dl-text-muted)' }}
-                                          title="重命名会话"
-                                        >
-                                          <Pencil className="h-3 w-3" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={(e) => void handleQuickDeleteConv(c.id, e)}
-                                          className="p-1 rounded-md hover:text-rose-500"
-                                          title="删除会话"
-                                        >
-                                          <Trash2 className="h-3 w-3" />
-                                        </button>
-                                      </div>
-                                    )}
-                                  </>
-                                )}
-                              </div>
-                            );
-                          })
+                                  )}
+                                  {!c.running && !isLead && isIsolated && (
+                                    <span title="独立盲审隔离线程" className="shrink-0 inline-flex">
+                                      <EyeOff className="h-3 w-3 text-violet-500" />
+                                    </span>
+                                  )}
+                                  {!c.running && !isLead && !isIsolated && (c.metadata?.thread_status as string | undefined) === 'done' && (
+                                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                                  )}
+                                  {renamingConvId === c.id ? (
+                                    <input
+                                      autoFocus
+                                      value={renameDraft}
+                                      onClick={(e) => e.stopPropagation()}
+                                      onChange={(e) => setRenameDraft(e.target.value)}
+                                      onBlur={() => void commitRenameConversation(c.id)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          void commitRenameConversation(c.id);
+                                        } else if (e.key === 'Escape') {
+                                          setRenamingConvId(null);
+                                        }
+                                      }}
+                                      className="flex-1 min-w-0 rounded-md px-1.5 py-0.5 text-[13.5px] outline-none border"
+                                      style={{
+                                        background: 'var(--dl-card)',
+                                        borderColor: 'var(--dl-accent)',
+                                        color: 'var(--dl-text)',
+                                      }}
+                                    />
+                                  ) : (
+                                    <>
+                                      <span
+                                        onDoubleClick={(e) => {
+                                          if (batchMode) return;
+                                          e.stopPropagation();
+                                          setRenamingConvId(c.id);
+                                          setRenameDraft(c.title);
+                                        }}
+                                        className="truncate flex-1"
+                                        title={c.title}
+                                      >
+                                        {c.title}
+                                      </span>
+                                      {!batchMode && !c.running && (
+                                        <div className="opacity-0 group-hover:opacity-100 flex items-center gap-0.5 transition">
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              void handleToggleConvMeta(c, { pinned: !c.metadata?.pinned });
+                                            }}
+                                            className="p-1 rounded-md hover:bg-[var(--dl-hover)]"
+                                            style={{ color: c.metadata?.pinned ? 'var(--dl-accent)' : 'var(--dl-text-muted)' }}
+                                            title={c.metadata?.pinned ? '取消置顶' : '置顶到侧边栏'}
+                                          >
+                                            <Pin className="h-3 w-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              void handleToggleConvMeta(c, { favorite: !c.metadata?.favorite });
+                                            }}
+                                            className="p-1 rounded-md hover:bg-[var(--dl-hover)]"
+                                            style={{ color: c.metadata?.favorite ? '#f59e0b' : 'var(--dl-text-muted)' }}
+                                            title={c.metadata?.favorite ? '取消收藏' : '收藏会话'}
+                                          >
+                                            <Star className="h-3 w-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              const nextSt = c.metadata?.thread_status === 'done' ? 'active' : 'done';
+                                              void handleToggleConvMeta(c, { thread_status: nextSt });
+                                            }}
+                                            className="p-1 rounded-md hover:bg-[var(--dl-hover)]"
+                                            style={{ color: c.metadata?.thread_status === 'done' ? '#10b981' : 'var(--dl-text-muted)' }}
+                                            title={c.metadata?.thread_status === 'done' ? '恢复进行中' : '标记完成 (Ctrl+Shift+S)'}
+                                          >
+                                            <CheckCircle2 className="h-3 w-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setRenamingConvId(c.id);
+                                              setRenameDraft(c.title);
+                                            }}
+                                            className="p-1 rounded-md hover:bg-[var(--dl-hover)]"
+                                            style={{ color: 'var(--dl-text-muted)' }}
+                                            title="重命名会话"
+                                          >
+                                            <Pencil className="h-3 w-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={(e) => void handleQuickDeleteConv(c.id, e)}
+                                            className="p-1 rounded-md hover:text-rose-500"
+                                            title="删除会话"
+                                          >
+                                            <Trash2 className="h-3 w-3" />
+                                          </button>
+                                        </div>
+                                      )}
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            });
+                          })()
                         )}
                       </div>
                     )}
@@ -2655,6 +2744,14 @@ export default function App() {
               <span className="text-[14px] truncate" style={{ color: 'var(--dl-text-secondary)' }}>
                 {headerTitle}
               </span>
+              {(view === 'focused' || view === 'auto_discovery') && Boolean(activeConv?.metadata?.isolated) && (
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-violet-500/14 text-violet-700 dark:text-violet-300 shrink-0"
+                  title="独立盲审隔离模式：本线程已屏蔽项目历史记忆与父线程先验结论"
+                >
+                  <EyeOff className="h-3 w-3" /> 盲审隔离
+                </span>
+              )}
               {isRunning && (
                 <span
                   className="h-2 w-2 rounded-full animate-pulse shrink-0"
@@ -2727,10 +2824,50 @@ export default function App() {
               <>
                 <button
                   type="button"
+                  aria-label="打开统帅编排抽屉"
+                  onClick={async () => {
+                    if (!leadDrawerOpen) {
+                      if (!activeConv) await ensureConversation();
+                      setSideChatOpen(false);
+                      if (typeof window !== 'undefined' && window.innerWidth < 1680) {
+                        setSplitOpen(false);
+                      }
+                    }
+                    setLeadDrawerOpen((v) => !v);
+                  }}
+                  className="dl-interactive h-8 px-2 rounded-lg inline-flex items-center gap-1 text-[12.5px] hover:bg-[var(--dl-hover)]"
+                  style={{
+                    color: leadDrawerOpen ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
+                    background: leadDrawerOpen ? 'var(--dl-accent-soft)' : undefined,
+                  }}
+                  title="统帅模式 Lead：派发并行子智能体与独立盲审线程"
+                >
+                  <Crown className="h-[15px] w-[15px]" strokeWidth={1.8} />
+                  <span className="hidden lg:inline">统帅</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="跨智能体交接"
+                  onClick={async () => {
+                    if (!activeConv) {
+                      showToast('请先在当前会话发送至少一条消息后再交接');
+                      return;
+                    }
+                    setHandoffOpen(true);
+                  }}
+                  className="dl-interactive h-8 w-8 rounded-lg flex items-center justify-center hover:bg-[var(--dl-hover)]"
+                  style={{ color: 'var(--dl-text-secondary)' }}
+                  title="跨智能体接力交接 (Handoff → Claude Code / Codex / OpenCode / 其他模型)"
+                >
+                  <ArrowRightLeft className="h-[16px] w-[16px]" strokeWidth={1.75} />
+                </button>
+                <button
+                  type="button"
                   aria-label="切换旁白研究抽屉"
                   onClick={async () => {
                     if (!sideChatOpen) {
                       if (!activeConv) await ensureConversation();
+                      setLeadDrawerOpen(false);
                       if (typeof window !== 'undefined' && window.innerWidth < 1680) {
                         setSplitOpen(false);
                       }
@@ -2845,6 +2982,16 @@ export default function App() {
                   showToast('已就绪公开文献检索指令，按回车立即搜索');
                   window.setTimeout(() => textareaRef.current?.focus(), 60);
                 }}
+                onShowToast={showToast}
+              />
+            </div>
+          ) : view === 'boards' ? (
+            <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
+              <ResearchBoard
+                projectId={activeProjectId}
+                config={config}
+                cliAgents={cliAgents}
+                onOpenConversation={(cid) => void openConversation(cid)}
                 onShowToast={showToast}
               />
             </div>
@@ -3216,8 +3363,29 @@ export default function App() {
                 open={sideChatOpen}
                 conversationId={activeConv?.id || null}
                 conversationTitle={activeConv?.title || '新会话'}
+                config={config}
                 onClose={() => setSideChatOpen(false)}
                 onInsertToComposer={(txt) => setInputText((old) => (old ? `${old}\n${txt}` : txt))}
+                onShowToast={showToast}
+              />
+
+              {/* Lead Multi-Agent & Blind-Review Coordinator Drawer (Alma Lead) */}
+              <LeadDrawer
+                open={leadDrawerOpen}
+                conversationId={activeConv?.id || null}
+                conversationTitle={activeConv?.title || '新会话'}
+                config={config}
+                cliAgents={cliAgents}
+                onClose={() => setLeadDrawerOpen(false)}
+                onOpenChildConversation={(cid) => {
+                  setLeadDrawerOpen(false);
+                  void openConversation(cid);
+                }}
+                onInjectReportToComposer={(reportMd) => {
+                  setInputText((old) => (old ? `${old}\n\n${reportMd}` : `请综合以下各子线程与盲审汇报，给出最终收敛结论：\n\n${reportMd}`));
+                  textareaRef.current?.focus();
+                }}
+                onRefreshConversations={() => void refreshConversations()}
                 onShowToast={showToast}
               />
 
@@ -3276,17 +3444,70 @@ export default function App() {
         onClose={() => setCommandOpen(false)}
         conversations={conversations}
         workflowModes={workflowModes}
+        isDark={isDark}
+        sidebarMode={sidebarMode}
         onSelectConversation={(id) => void openConversation(id)}
         onNewSession={startNewTask}
         onNavigate={switchWorkspace}
         onOpenWatch={() => setWatchModalOpen(true)}
         onOpenReplication={() => setLabSource('')}
-        onOpenSettings={() => {
-          setSettingsInitialTab('appearance');
+        onOpenSettings={(tab) => {
+          setSettingsInitialTab(tab || 'appearance');
           setSettingsOpen(true);
+        }}
+        onToggleTheme={() => handleAppearanceChange(isDark ? 'light' : 'dark', appearance)}
+        onToggleSidebarMode={() => {
+          setSidebarOpen(true);
+          setSidebarMode((m) => (m === 'research' ? 'dispatch' : 'research'));
+        }}
+        onToggleSideChat={() => {
+          setLeadDrawerOpen(false);
+          setSideChatOpen((v) => !v);
         }}
         supportsSchedule={scheduling}
         supportsReplication={supportsReplication}
+      />
+
+      {/* Cross-Agent Handoff Modal (Alma /handoff) */}
+      <HandoffModal
+        open={handoffOpen}
+        conversationId={activeConv?.id || null}
+        conversationTitle={activeConv?.title || ''}
+        config={config}
+        cliAgents={cliAgents}
+        onClose={() => setHandoffOpen(false)}
+        onHandoffComplete={async (res, opts) => {
+          await refreshConversations();
+          await openConversation(res.conversation.id);
+          if (opts.runtimeKind === 'cli') {
+            const target = cliAgents.find((a) => a.id === opts.engineId);
+            setRuntimeSelection({
+              kind: 'cli',
+              engineId: opts.engineId,
+              model: target?.default_model || '',
+              effort: target?.effort || 'high',
+              permissionMode: target?.permission_mode || 'workspace',
+              useWorktree: false,
+            });
+          } else {
+            setRuntimeSelection({
+              kind: 'api',
+              engineId: opts.engineId || 'primary',
+              model: config?.chat.model || '',
+              effort: 'high',
+              permissionMode: 'workspace',
+              useWorktree: false,
+            });
+          }
+          if (!opts.autoRun) {
+            setInputText(res.handoff_prompt);
+            showToast(`已交接至 ${res.target_label}，核对交接简报后直接发送`);
+            window.setTimeout(() => textareaRef.current?.focus(), 60);
+          } else {
+            showToast(`已交接至 ${res.target_label} 并启动执行`);
+          }
+        }}
+        onShowToast={showToast}
       />
 
       {/* Scheduled Background Watch Modal (Sidebar "定时任务") */}
@@ -3360,9 +3581,9 @@ export default function App() {
         }}
       />
 
-      {/* Minimalist Floating Toast */}
+      {/* Minimalist Floating Toast (bottom-right non-blocking so it never covers top-right page action buttons) */}
       {toast && (
-        <div className="dl-popover dl-pop-in fixed top-14 right-5 z-50 rounded-full px-4 py-2 text-[13.5px] flex items-center gap-2">
+        <div className="dl-popover dl-pop-in pointer-events-none fixed bottom-5 right-5 z-50 rounded-full px-4 py-2 text-[13.5px] flex items-center gap-2">
           <span className="h-2 w-2 rounded-full" style={{ background: 'var(--dl-accent)' }} />
           <span style={{ color: 'var(--dl-text)' }}>{toast}</span>
         </div>

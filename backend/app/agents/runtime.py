@@ -87,12 +87,24 @@ def _build_base_system_prompt(
             ref_hint = f"\n参考目录（可用 read_file 读取参考文档）：`{sk['directory']}`" if sk.get("directory") else ""
             skill_texts.append(f"### 已装载技能 `/{sk['slug']}` ({sk['name']}){ref_hint}\n{sk['body']}")
         sections.append("## 本轮已装载科研技能指令\n\n" + "\n\n---\n\n".join(skill_texts))
-    try:
-        kb_ctx = project_hub.build_knowledge_context(conv.get("project_id") or "default", target="chat", max_chars=2200)
-        if kb_ctx:
-            sections.append(kb_ctx)
-    except Exception:
-        pass
+    isolated = bool((conv.get("metadata") or {}).get("isolated")) or bool(mode_params.get("isolated"))
+    if isolated:
+        sections.insert(
+            1,
+            (
+                "【独立盲审隔离模式 (--isolated)】\n"
+                "本线程已彻底隔离项目历史记忆卡片、前置偏见与父线程先验结论。"
+                "请你仅依据本轮明确提供的材料、数据与客观科学标准进行独立审阅、复核或红队批判，"
+                "敢于指出统计漏洞、实验控制缺陷与未证实主张，绝不迎合原方案。"
+            ),
+        )
+    else:
+        try:
+            kb_ctx = project_hub.build_knowledge_context(conv.get("project_id") or "default", target="chat", max_chars=2200)
+            if kb_ctx:
+                sections.append(kb_ctx)
+        except Exception:
+            pass
     return "\n\n".join(sections)
 
 
@@ -579,16 +591,20 @@ async def _run_background_turn(
         chat_messages.append({"role": "user", "content": prompt_with_attachments})
 
         # Multi-Model Roundtable Mode in Regular Chat (works with model_pool, primary, or offline roles)
+        isolated_mode = bool((conv.get("metadata") or {}).get("isolated")) or bool(mode_params.get("isolated"))
         roundtable_models = mode_params.get("roundtable_models")
         if isinstance(roundtable_models, list) and (len(roundtable_models) >= 2 or mode_params.get("roundtable_enabled")):
             part_id = f"council_{uuid.uuid4().hex[:8]}"
             ctx_blocks: list[str] = []
-            try:
-                kb_rt = project_hub.build_knowledge_context(conv.get("project_id") or "default", target="chat", max_chars=1400)
-                if kb_rt:
-                    ctx_blocks.append(kb_rt)
-            except Exception:
-                pass
+            if not isolated_mode:
+                try:
+                    kb_rt = project_hub.build_knowledge_context(conv.get("project_id") or "default", target="chat", max_chars=1400)
+                    if kb_rt:
+                        ctx_blocks.append(kb_rt)
+                except Exception:
+                    pass
+            else:
+                ctx_blocks.append("【独立盲审隔离模式 (--isolated)】已屏蔽项目先验记忆，请各位评审仅依据本轮材料独立评议。")
             ctx_lines = [
                 f"{'用户' if m.get('role') == 'user' else '助手'}：{str(m.get('content') or '')[:320]}"
                 for m in chat_messages[:-1][-6:]
@@ -686,14 +702,20 @@ async def _run_background_turn(
                     cli_part["output"] = "".join(streamed_buf)[-12000:]
                     event_bus.upsert_part(conversation_id, dict(cli_part))
 
-            # Include compact prior conversation context + project Knowledge Metabolism if follow-up turn
+            # Include compact prior conversation context + project Knowledge Metabolism (skipped under --isolated blind review!)
             recent_ctx = ""
-            try:
-                kb_cli = project_hub.build_knowledge_context(conv.get("project_id") or "default", target="chat", max_chars=1600)
-                if kb_cli:
-                    recent_ctx += kb_cli + "\n\n"
-            except Exception:
-                pass
+            if isolated_mode:
+                recent_ctx += (
+                    "【独立盲审隔离模式 (--isolated)】本线程已屏蔽项目历史记忆与父会话先验偏好，"
+                    "请你仅依据本轮明确给出的材料与科学严谨标准进行独立核查或批判性审阅。\n\n"
+                )
+            else:
+                try:
+                    kb_cli = project_hub.build_knowledge_context(conv.get("project_id") or "default", target="chat", max_chars=1600)
+                    if kb_cli:
+                        recent_ctx += kb_cli + "\n\n"
+                except Exception:
+                    pass
             if len(chat_messages) > 1:
                 recent_lines = [
                     f"{'用户' if m.get('role') == 'user' else '助手'}：{str(m.get('content') or '')[:420]}"
@@ -766,16 +788,17 @@ async def _run_background_turn(
                 },
             )
             storage.update_conversation(conversation_id, status="idle", running_since=None)
-            try:
-                project_hub.metabolize_conversation_turn(
-                    project_id=conv.get("project_id") or "default",
-                    conversation_id=conversation_id,
-                    conversation_title=conv.get("title") or "CLI 任务",
-                    parts=list(run_state.parts),
-                    assistant_text=final_text,
-                )
-            except Exception:
-                pass
+            if not isolated_mode:
+                try:
+                    project_hub.metabolize_conversation_turn(
+                        project_id=conv.get("project_id") or "default",
+                        conversation_id=conversation_id,
+                        conversation_title=conv.get("title") or "CLI 任务",
+                        parts=list(run_state.parts),
+                        assistant_text=final_text,
+                    )
+                except Exception:
+                    pass
             event_bus.finish_run(conversation_id, status=status, message=saved)
             return
 
@@ -898,7 +921,7 @@ async def _run_background_turn(
             metadata={"status": status, "model": run_state.model, "artifacts": executor.created_artifacts, "skills": [s["slug"] for s in skill_blocks]},
         )
         storage.update_conversation(conversation_id, status=status if status in {"paused", "partial"} else "idle", running_since=None)
-        if not mode_params.get("unattended"):
+        if not mode_params.get("unattended") and not isolated_mode:
             try:
                 project_hub.metabolize_conversation_turn(
                     project_id=conv.get("project_id") or "default",

@@ -4,10 +4,10 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)
-![Tests](https://img.shields.io/badge/Pytest-176%20Passed-16a34a)
+![Tests](https://img.shields.io/badge/Pytest-177%20Passed-16a34a)
 ![Privacy](https://img.shields.io/badge/Privacy-Local--First%20%26%20Shield-059669)
 
-**ProbeLab** 是一款面向科研工作者的**本地优先（Local-First）全生命周期科研智能工作台**。它将科研全流程打通为一个可追溯、可复现、可防数据泄露的闭环系统：**项目级 6 阶段管道总控 + 持续知识代谢**、**多模型 / 本机 CLI 智能体混合圆桌**、**科研头脑风暴孵化器**、**自主探索与实验复现**、**发表级论文工坊 2.0（科研图件管理 + 视觉读图 + 图文联合 LaTeX 起草 + 数值/BibTeX 独立审稿核验）**，以及**内置 Mol\* 3D 分子、医学体数据 MPR、3D 网格与 `xterm.js` 终端的科学分屏工作台**。
+**ProbeLab** 是一款面向科研工作者的**本地优先（Local-First）全生命周期科研智能工作台 & 多智能体 Harness**。它将科研全流程打通为一个可追溯、可复现、可防数据泄露的闭环系统：**Alma 风格多智能体科研 Harness（统帅 Lead 编排 + `--isolated` 独立盲审隔离 + 科研看板 Research Board + 跨智能体 Handoff + `@` 科研对象引用图 + 实时纠偏 Steer/Queue + 旁白研究 Side Chat + 调度监控台）**、**项目级 6 阶段管道总控 + 持续知识代谢**、**多模型 / 本机 CLI 智能体混合圆桌**、**科研头脑风暴孵化器**、**自主探索与实验复现**、**发表级论文工坊 2.0（科研图件管理 + 视觉读图 + 图文联合 LaTeX 起草 + 数值/BibTeX 独立审稿核验）**，以及**内置 Mol\* 3D 分子、医学体数据 MPR、3D 网格、变更 Diff 与 `xterm.js` 终端的科学分屏工作台**。
 
 ---
 
@@ -85,6 +85,18 @@ flowchart LR
 - **可拖拽科学分屏工作台**：内置 **Mol\* 3D 分子结构**（`.pdb/.cif/.mmcif/.sdf/.mol2`）、**医学体数据 3 平面 MPR**（DICOM / NIfTI）、**Three.js 3D 网格**（`.stl/.obj/.ply`）、**内置 `xterm.js` WebSocket 终端**，以及 Markdown（KaTeX + Mermaid + `.docx` 导出）、PPTX 矢量预览、SVG 编辑器、表格可视化、FASTA 序列与 PDF 预览。
 - **高度可定制极简界面**：内置 6 套配色主题、任意自选强调色与底色、全局字号缩放、自定义品牌与欢迎语、粒子点阵开屏过渡与 `Ctrl+K` 全局命令面板。
 
+### 7. Alma 风格科研智能体 Harness（统帅编排 · 独立盲审 · 科研看板 · 跨智能体交接 · 丝滑设置中心）
+- **双模侧边栏（`科研` ↔ `调度` · `Ctrl+Shift+A`）**：一键切换科研目录与多 Agent / CLI 实时调度台（按 `待你审批` → `运行中` → `最近完成` 优先级展示，支持在侧栏直接放行/拒绝命令审批与一键唤起本机 CLI）。
+- **统帅编排（`Lead Mode`）与 `--isolated` 独立盲审隔离**：
+  - 任意主线程可一键打开右侧「统帅编排」抽屉，并行派发子线程至 ProbeLab 主模型、模型池或任意本机 CLI（内置「红队盲审审稿人」「对照实验执行员」「文献反例检索员」快捷角色）。
+  - 启用 `--isolated` 独立盲审隔离时，后端全链路屏蔽项目知识代谢记忆、父线程先验结论与自动记忆回写，确保审稿与红队复核零先验偏见；侧边栏自动以父子缩进树与紫色 `盲审` 徽章展示，并实时生成 `<lead-report>` 汇报一键带回主线程综合。
+- **科研看板（`科研看板` · Research Board）**：四列多智能体并发看板（`待办 To do` → `进行中 In progress` → `审阅 Review` → `完成 Done`），每张卡片绑定独立线程与执行引擎；启动即入「进行中」，结束自动捕获摘要转入「审阅」，支持原位打回返工、接受完成与一键「收拢活跃线程 (Gather)」。
+- **跨智能体接力交接（`Handoff`）**：一键提炼当前线程上下文与工作区路径，无缝移交至 Claude Code / Codex / OpenCode / Pi / 其他模型继续接力（同样支持 `--isolated` 盲审交接）。
+- **科研 `@` 引用图、上下文占用环、实时纠偏与旁白研究**：
+  - 输入 `@` 即时检索并引用知识卡、工作区文件、论文、图件、头脑风暴、历史会话、本机 CLI 与技能，发送时自动注入结构化 `<referenced_objects>` 上下文。
+  - 任务运行中支持 **实时纠偏 (`Steer`)** 注入下一轮指令、**按会话隔离排队 (`Queue`)**、`Ctrl+S` 暂存草稿、`Ctrl+Alt+S` 旁白研究抽屉（支持切换模型池，不污染主实验流）、上下文占用环与工作区变更 `Changes` Diff 标签。
+- **Alma 级丝滑设置中心（`Ctrl+,`）与增强命令面板（`Ctrl+K`）**：宽敞双栏设置中心配备顶部实时关键词搜索、分组导航与平滑过渡动效，新增「快捷键总览」页；`Ctrl+K` 支持方向键导航与主题/调度台/旁白/设置项瞬时直达。
+
 ---
 
 ## 快速开始
@@ -151,6 +163,8 @@ ProbeLab/
 │   │   ├── storage.py               # SQLite 持久化（项目、会话、论文、图件、项目管道与知识卡）
 │   │   ├── config.py                # 双轨模型、多模型池、CLI 智能体、外观与隐私护盾配置
 │   │   ├── agents/
+│   │   │   ├── orchestrator.py      # Round 5B: 统帅 Lead 编排、--isolated 盲审隔离、科研看板与跨智能体 Handoff
+│   │   │   ├── harness.py           # Round 5A: 统一 @ 引用图、Herdr 调度台、上下文环、Side Chat 与工作区 Changes Diff
 │   │   │   ├── project_hub.py       # Round 4/4.5: 6 阶段项目管道与持续知识代谢引擎
 │   │   │   ├── paper_studio.py      # Round 3/3.5: 论文工坊 2.0 图件管理、视觉 FDV、图文起草与 ZIP 打包
 │   │   │   ├── paper_audit.py       # Round 3/3.5: 独立审稿数值核验、StatCheck 与双源 BibTeX 反虚构校验

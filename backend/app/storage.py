@@ -220,6 +220,40 @@ def init_db() -> None:
             );
 
             CREATE INDEX IF NOT EXISTS idx_knowledge_project ON knowledge_cards(project_id, status, pinned, updated_at);
+
+            CREATE TABLE IF NOT EXISTS research_boards (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL DEFAULT 'default',
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                auto_run INTEGER NOT NULL DEFAULT 0,
+                max_parallel INTEGER NOT NULL DEFAULT 3,
+                default_runtime_kind TEXT NOT NULL DEFAULT 'native',
+                default_engine_id TEXT NOT NULL DEFAULT 'primary',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS board_cards (
+                id TEXT PRIMARY KEY,
+                board_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                brief TEXT NOT NULL DEFAULT '',
+                column_status TEXT NOT NULL DEFAULT 'todo',
+                runtime_kind TEXT NOT NULL DEFAULT 'native',
+                engine_id TEXT NOT NULL DEFAULT 'primary',
+                model TEXT NOT NULL DEFAULT '',
+                effort TEXT NOT NULL DEFAULT 'high',
+                isolated INTEGER NOT NULL DEFAULT 0,
+                conversation_id TEXT NOT NULL DEFAULT '',
+                last_summary TEXT NOT NULL DEFAULT '',
+                order_index INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                FOREIGN KEY (board_id) REFERENCES research_boards(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_board_cards_board ON board_cards(board_id, column_status, order_index);
             """
         )
         # Ensure default project exists
@@ -1240,4 +1274,283 @@ def update_knowledge_card(card_id: str, **fields: Any) -> dict[str, Any] | None:
 def delete_knowledge_card(card_id: str) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM knowledge_cards WHERE id = ?", (card_id,))
+        return cur.rowcount > 0
+
+
+# ---- Round 5B: Research Boards (Alma-style Multi-Agent Kanban) ----
+
+def _board_card_dict(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "board_id": row["board_id"],
+        "title": row["title"],
+        "brief": row["brief"],
+        "column_status": row["column_status"],
+        "runtime_kind": row["runtime_kind"],
+        "engine_id": row["engine_id"],
+        "model": row["model"],
+        "effort": row["effort"],
+        "isolated": bool(row["isolated"]),
+        "conversation_id": row["conversation_id"],
+        "last_summary": row["last_summary"],
+        "order_index": int(row["order_index"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _board_dict(row: sqlite3.Row, cards: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": row["id"],
+        "project_id": row["project_id"],
+        "title": row["title"],
+        "description": row["description"],
+        "auto_run": bool(row["auto_run"]),
+        "max_parallel": int(row["max_parallel"]),
+        "default_runtime_kind": row["default_runtime_kind"],
+        "default_engine_id": row["default_engine_id"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+    if cards is not None:
+        data["cards"] = cards
+    return data
+
+
+def list_boards(project_id: str | None = None) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        if project_id and project_id != "all":
+            rows = conn.execute(
+                "SELECT * FROM research_boards WHERE project_id = ? ORDER BY updated_at DESC",
+                (project_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM research_boards ORDER BY updated_at DESC").fetchall()
+        boards: list[dict[str, Any]] = []
+        for r in rows:
+            c_rows = conn.execute(
+                "SELECT * FROM board_cards WHERE board_id = ? ORDER BY order_index ASC, created_at ASC",
+                (r["id"],),
+            ).fetchall()
+            cards = [_board_card_dict(cr) for cr in c_rows]
+            boards.append(_board_dict(r, cards))
+        return boards
+
+
+def create_board(
+    *,
+    project_id: str = "default",
+    title: str = "科研任务看板",
+    description: str = "",
+    auto_run: bool = False,
+    max_parallel: int = 3,
+    default_runtime_kind: str = "native",
+    default_engine_id: str = "primary",
+) -> dict[str, Any]:
+    bid = "brd_" + uuid.uuid4().hex[:10]
+    pid = project_id if project_id and project_id != "all" else "default"
+    now = _now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO research_boards
+            (id, project_id, title, description, auto_run, max_parallel,
+             default_runtime_kind, default_engine_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                bid,
+                pid,
+                (title or "科研任务看板").strip()[:120],
+                (description or "").strip()[:600],
+                1 if auto_run else 0,
+                max(1, min(8, int(max_parallel))),
+                "cli" if default_runtime_kind == "cli" else "native",
+                (default_engine_id or "primary").strip()[:80],
+                now,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM research_boards WHERE id = ?", (bid,)).fetchone()
+        return _board_dict(row, [])
+
+
+def get_board(board_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM research_boards WHERE id = ?", (board_id,)).fetchone()
+        if not row:
+            return None
+        c_rows = conn.execute(
+            "SELECT * FROM board_cards WHERE board_id = ? ORDER BY order_index ASC, created_at ASC",
+            (board_id,),
+        ).fetchall()
+        return _board_dict(row, [_board_card_dict(cr) for cr in c_rows])
+
+
+def update_board(board_id: str, **fields: Any) -> dict[str, Any] | None:
+    allowed = {"title", "description", "auto_run", "max_parallel", "default_runtime_kind", "default_engine_id"}
+    updates: list[str] = []
+    params: list[Any] = []
+    for k, v in fields.items():
+        if k not in allowed or v is None:
+            continue
+        if k == "auto_run":
+            updates.append("auto_run = ?")
+            params.append(1 if v else 0)
+        elif k == "max_parallel":
+            updates.append("max_parallel = ?")
+            params.append(max(1, min(8, int(v))))
+        elif k == "default_runtime_kind":
+            updates.append("default_runtime_kind = ?")
+            params.append("cli" if v == "cli" else "native")
+        elif k == "title":
+            updates.append("title = ?")
+            params.append(str(v).strip()[:120] or "科研任务看板")
+        elif k == "description":
+            updates.append("description = ?")
+            params.append(str(v).strip()[:600])
+        else:
+            updates.append(f"{k} = ?")
+            params.append(str(v).strip()[:80])
+    if not updates:
+        return get_board(board_id)
+    updates.append("updated_at = ?")
+    params.append(_now())
+    params.append(board_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE research_boards SET {', '.join(updates)} WHERE id = ?", params)
+    return get_board(board_id)
+
+
+def delete_board(board_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM research_boards WHERE id = ?", (board_id,))
+        return cur.rowcount > 0
+
+
+def create_board_card(
+    *,
+    board_id: str,
+    title: str,
+    brief: str = "",
+    column_status: str = "todo",
+    runtime_kind: str = "native",
+    engine_id: str = "primary",
+    model: str = "",
+    effort: str = "high",
+    isolated: bool = False,
+    conversation_id: str = "",
+    last_summary: str = "",
+) -> dict[str, Any]:
+    cid = "crd_" + uuid.uuid4().hex[:10]
+    col = column_status if column_status in {"todo", "doing", "review", "done"} else "todo"
+    now = _now()
+    with get_conn() as conn:
+        mx = conn.execute(
+            "SELECT COALESCE(MAX(order_index), -1) AS m FROM board_cards WHERE board_id = ? AND column_status = ?",
+            (board_id, col),
+        ).fetchone()
+        next_order = int(mx["m"]) + 1 if mx else 0
+        conn.execute(
+            """
+            INSERT INTO board_cards
+            (id, board_id, title, brief, column_status, runtime_kind, engine_id, model, effort,
+             isolated, conversation_id, last_summary, order_index, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                cid,
+                board_id,
+                (title or "未命名科研卡片").strip()[:160],
+                (brief or "").strip()[:3000],
+                col,
+                "cli" if runtime_kind == "cli" else "native",
+                (engine_id or "primary").strip()[:80],
+                (model or "").strip()[:120],
+                effort if effort in {"low", "medium", "high", "max"} else "high",
+                1 if isolated else 0,
+                (conversation_id or "").strip(),
+                (last_summary or "").strip()[:600],
+                next_order,
+                now,
+                now,
+            ),
+        )
+        conn.execute("UPDATE research_boards SET updated_at = ? WHERE id = ?", (now, board_id))
+        row = conn.execute("SELECT * FROM board_cards WHERE id = ?", (cid,)).fetchone()
+        return _board_card_dict(row)
+
+
+def get_board_card(card_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM board_cards WHERE id = ?", (card_id,)).fetchone()
+        return _board_card_dict(row) if row else None
+
+
+def update_board_card(card_id: str, **fields: Any) -> dict[str, Any] | None:
+    allowed = {
+        "title",
+        "brief",
+        "column_status",
+        "runtime_kind",
+        "engine_id",
+        "model",
+        "effort",
+        "isolated",
+        "conversation_id",
+        "last_summary",
+        "order_index",
+    }
+    updates: list[str] = []
+    params: list[Any] = []
+    for k, v in fields.items():
+        if k not in allowed or v is None:
+            continue
+        if k == "column_status":
+            if str(v) not in {"todo", "doing", "review", "done"}:
+                continue
+            updates.append("column_status = ?")
+            params.append(str(v))
+        elif k == "runtime_kind":
+            updates.append("runtime_kind = ?")
+            params.append("cli" if v == "cli" else "native")
+        elif k == "isolated":
+            updates.append("isolated = ?")
+            params.append(1 if v else 0)
+        elif k == "order_index":
+            updates.append("order_index = ?")
+            params.append(int(v))
+        elif k == "title":
+            updates.append("title = ?")
+            params.append(str(v).strip()[:160])
+        elif k == "brief":
+            updates.append("brief = ?")
+            params.append(str(v).strip()[:3000])
+        elif k == "last_summary":
+            updates.append("last_summary = ?")
+            params.append(str(v).strip()[:600])
+        else:
+            updates.append(f"{k} = ?")
+            params.append(str(v).strip()[:120])
+    if not updates:
+        return get_board_card(card_id)
+    now = _now()
+    updates.append("updated_at = ?")
+    params.append(now)
+    params.append(card_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE board_cards SET {', '.join(updates)} WHERE id = ?", params)
+        row = conn.execute("SELECT * FROM board_cards WHERE id = ?", (card_id,)).fetchone()
+        if row:
+            conn.execute("UPDATE research_boards SET updated_at = ? WHERE id = ?", (now, row["board_id"]))
+            return _board_card_dict(row)
+        return None
+
+
+def delete_board_card(card_id: str) -> bool:
+    with get_conn() as conn:
+        row = conn.execute("SELECT board_id FROM board_cards WHERE id = ?", (card_id,)).fetchone()
+        cur = conn.execute("DELETE FROM board_cards WHERE id = ?", (card_id,))
+        if row:
+            conn.execute("UPDATE research_boards SET updated_at = ? WHERE id = ?", (_now(), row["board_id"]))
         return cur.rowcount > 0

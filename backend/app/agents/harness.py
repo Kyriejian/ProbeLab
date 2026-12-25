@@ -26,7 +26,7 @@ from . import cli_agents, project_hub
 from .llm_client import complete_chat
 from .privacy import PrivacyBlockedError, is_local_url
 
-REF_TOKEN_RE = re.compile(r"@\[([^\]]{1,120})\]\(probelab://([a-z_]+)/([^)\s]+)\)")
+REF_TOKEN_RE = re.compile(r"@\[([^\]]{1,120})\]\(probelab://([a-z_]+)/([^)\r\n]+)\)")
 
 
 def _estimate_tokens(text: str) -> int:
@@ -486,8 +486,9 @@ def compute_context_usage(conversation_id: str) -> dict[str, Any]:
     window = max(4096, int(cfg.chat.context_window or 128000))
     msgs = storage.list_messages(conversation_id)
     pid = project_hub.resolve_project_id(conv.get("project_id") or "default")
+    isolated = bool((conv.get("metadata") or {}).get("isolated"))
     pipe_rec = storage.get_project_pipeline_record(pid)
-    kb_ctx = project_hub.build_knowledge_context(pid, target="chat", max_chars=2200)
+    kb_ctx = "" if isolated else project_hub.build_knowledge_context(pid, target="chat", max_chars=2200)
     kb_tokens = _estimate_tokens(kb_ctx)
     sys_tokens = 850 + kb_tokens
 
@@ -501,7 +502,7 @@ def compute_context_usage(conversation_id: str) -> dict[str, Any]:
 
     total_tokens = sys_tokens + msg_tokens + tool_tokens
     ratio = min(1.0, round(total_tokens / float(window), 4))
-    active_cards = len(storage.list_knowledge_cards(pid, status="active"))
+    active_cards = 0 if isolated else len(storage.list_knowledge_cards(pid, status="active"))
     return {
         "conversation_id": conversation_id,
         "used_tokens": total_tokens,
@@ -512,8 +513,9 @@ def compute_context_usage(conversation_id: str) -> dict[str, Any]:
         "system_and_memory_tokens": sys_tokens,
         "conversation_tokens": msg_tokens,
         "tool_tokens": tool_tokens,
-        "auto_inject_knowledge": bool(pipe_rec.get("auto_inject_knowledge", True)),
+        "auto_inject_knowledge": False if isolated else bool(pipe_rec.get("auto_inject_knowledge", True)),
         "active_knowledge_cards": active_cards,
+        "isolated": isolated,
         "suggest_compact": ratio >= 0.72,
     }
 
@@ -539,7 +541,8 @@ async def run_side_chat(
         for m in msgs
     )
     pid = project_hub.resolve_project_id(conv.get("project_id") or "default")
-    kb_ctx = project_hub.build_knowledge_context(pid, target="chat", max_chars=1200)
+    isolated = bool((conv.get("metadata") or {}).get("isolated"))
+    kb_ctx = "" if isolated else project_hub.build_knowledge_context(pid, target="chat", max_chars=1200)
     ref_ctx = extract_and_render_references(q, max_chars=1800)
 
     cfg = load_config()

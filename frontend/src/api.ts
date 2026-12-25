@@ -1,6 +1,8 @@
 import type {
   ArrayInfoResponse,
   BibVerificationReport,
+  BoardCardItem,
+  BoardColumnStatus,
   BrainstormDirection,
   BrainstormLens,
   BrainstormSession,
@@ -14,6 +16,7 @@ import type {
   ExplorationBranch,
   ExplorationChangePayload,
   ExplorationSpace,
+  HandoffResponse,
   HealthResponse,
   ImageJob,
   ImageTemplate,
@@ -22,6 +25,7 @@ import type {
   KnowledgeCardType,
   KnowledgeContextPreview,
   KnowledgeMetabolizeStats,
+  LeadStatusResponse,
   MessageItem,
   MetaResponse,
   PaperBibSearchHit,
@@ -40,6 +44,7 @@ import type {
   ProjectPipelineState,
   PublicConfig,
   ReferenceItem,
+  ResearchBoardItem,
   SeedSampleItem,
   SideChatReply,
   SkillImportPreview,
@@ -877,4 +882,151 @@ export const api = {
 
   getWorkspaceChanges: (cid: string) =>
     req<WorkspaceChangesResponse>(`/api/conversations/${encodeURIComponent(cid)}/changes`),
+
+  // ---- Round 5B: Lead Orchestrator, Blind-Review, Research Boards & Handoff ----
+  toggleLeadMode: (cid: string, payload: { enabled?: boolean; goal?: string }) =>
+    req<{ conversation: ConversationItem; lead: LeadStatusResponse }>(
+      `/api/conversations/${encodeURIComponent(cid)}/lead`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  getLeadStatus: (cid: string) =>
+    req<LeadStatusResponse>(`/api/conversations/${encodeURIComponent(cid)}/lead`),
+
+  spawnLeadChild: (
+    cid: string,
+    payload: {
+      title: string;
+      brief: string;
+      runtime_kind?: 'native' | 'cli';
+      engine_id?: string;
+      model?: string;
+      effort?: 'low' | 'medium' | 'high' | 'max';
+      permission_mode?: string;
+      isolated?: boolean;
+      auto_run?: boolean;
+    },
+  ) =>
+    req<{ child: ConversationItem; run_id: string | null; lead: LeadStatusResponse }>(
+      `/api/conversations/${encodeURIComponent(cid)}/lead/spawn`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  handoffConversation: (
+    cid: string,
+    payload: {
+      target_runtime_kind: 'native' | 'cli';
+      target_engine_id: string;
+      target_model?: string;
+      target_effort?: 'low' | 'medium' | 'high' | 'max';
+      permission_mode?: string;
+      note?: string;
+      isolated?: boolean;
+      auto_run?: boolean;
+    },
+  ) =>
+    req<HandoffResponse>(`/api/conversations/${encodeURIComponent(cid)}/handoff`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  listBoards: (projectId?: string) =>
+    req<{ boards: ResearchBoardItem[] }>(
+      projectId && projectId !== 'all' ? `/api/boards?project_id=${encodeURIComponent(projectId)}` : '/api/boards',
+    ),
+
+  createBoard: (payload: {
+    project_id?: string;
+    title: string;
+    description?: string;
+    default_runtime_kind?: 'native' | 'cli';
+    default_engine_id?: string;
+  }) =>
+    req<{ board: ResearchBoardItem }>('/api/boards', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  getBoard: (boardId: string) => req<{ board: ResearchBoardItem }>(`/api/boards/${encodeURIComponent(boardId)}`),
+
+  deleteBoard: (boardId: string) =>
+    req<{ deleted: boolean }>(`/api/boards/${encodeURIComponent(boardId)}`, { method: 'DELETE' }),
+
+  createBoardCard: (
+    boardId: string,
+    payload: {
+      title: string;
+      brief?: string;
+      column_status?: BoardColumnStatus;
+      runtime_kind?: 'native' | 'cli';
+      engine_id?: string;
+      model?: string;
+      effort?: 'low' | 'medium' | 'high' | 'max';
+      isolated?: boolean;
+    },
+  ) =>
+    req<{ card: BoardCardItem; board: ResearchBoardItem }>(`/api/boards/${encodeURIComponent(boardId)}/cards`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  updateBoardCard: (
+    cardId: string,
+    payload: Partial<{
+      title: string;
+      brief: string;
+      column_status: BoardColumnStatus;
+      runtime_kind: 'native' | 'cli';
+      engine_id: string;
+      isolated: boolean;
+      last_summary: string;
+    }>,
+  ) =>
+    req<{ card: BoardCardItem; board: ResearchBoardItem }>(`/api/boards/cards/${encodeURIComponent(cardId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteBoardCard: (cardId: string) =>
+    req<{ deleted: boolean; board: ResearchBoardItem }>(`/api/boards/cards/${encodeURIComponent(cardId)}`, {
+      method: 'DELETE',
+    }),
+
+  runBoardCard: (cardId: string, payload: { extra_note?: string; permission_mode?: string } = {}) =>
+    req<{ card: BoardCardItem; board: ResearchBoardItem; run_id: string | null; conversation_id: string }>(
+      `/api/boards/cards/${encodeURIComponent(cardId)}/run`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  sendBoardCardFeedback: (cardId: string, feedback: string) =>
+    req<{ card: BoardCardItem; board: ResearchBoardItem; run_id: string | null }>(
+      `/api/boards/cards/${encodeURIComponent(cardId)}/send`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ feedback }),
+      },
+    ),
+
+  gatherBoardThreads: (boardId: string) =>
+    req<{ added_count: number; board: ResearchBoardItem }>(
+      `/api/boards/${encodeURIComponent(boardId)}/gather`,
+      { method: 'POST' },
+    ),
 };

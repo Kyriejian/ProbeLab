@@ -19,7 +19,7 @@ from .agents.llm_client import list_models, test_connection
 from .agents.paper_studio import DISCIPLINES, list_venues
 from .agents.pipelines import CASE_GALLERY, NOVIX_FIVE_AGENTS, WORKFLOW_MODES
 from .agents.runtime import execute_conversation_turn, resume_research
-from .agents import background, brainstorm, cli_agents, council, discovery, exploration, harness, literature, paper_audit, paper_studio, privacy, project_hub
+from .agents import background, brainstorm, cli_agents, council, discovery, exploration, harness, literature, orchestrator, paper_audit, paper_studio, privacy, project_hub
 from .agents.tools import ToolExecutor
 from .config import (
     APP_ROOT,
@@ -841,6 +841,235 @@ async def api_conversation_side_chat(conversation_id: str, req: SideChatReq) -> 
 def api_conversation_changes(conversation_id: str) -> dict[str, Any]:
     try:
         return harness.get_workspace_changes(conversation_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ---- Round 5B: Lead Multi-Agent Orchestrator, Blind-Review Isolation, Boards & Handoff ----
+
+class ToggleLeadReq(BaseModel):
+    enabled: bool = True
+    goal: str = ""
+
+
+class SpawnLeadChildReq(BaseModel):
+    title: str = Field(..., min_length=1, max_length=120)
+    brief: str = Field(default="", max_length=4000)
+    runtime_kind: str = "native"
+    engine_id: str = "primary"
+    model: str = ""
+    effort: str = "high"
+    permission_mode: str = "workspace"
+    isolated: bool = False
+    auto_run: bool = True
+
+
+class HandoffReq(BaseModel):
+    target_runtime_kind: str = "native"
+    target_engine_id: str = "primary"
+    target_model: str = ""
+    target_effort: str = "high"
+    permission_mode: str = "workspace"
+    note: str = ""
+    isolated: bool = False
+    auto_run: bool = False
+
+
+class CreateBoardReq(BaseModel):
+    project_id: str = "default"
+    title: str = Field(default="科研任务看板", min_length=1, max_length=120)
+    description: str = ""
+    auto_run: bool = False
+    max_parallel: int = 3
+    default_runtime_kind: str = "native"
+    default_engine_id: str = "primary"
+
+
+class UpdateBoardReq(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    auto_run: bool | None = None
+    max_parallel: int | None = None
+    default_runtime_kind: str | None = None
+    default_engine_id: str | None = None
+
+
+class CreateBoardCardReq(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    brief: str = ""
+    column_status: str = "todo"
+    runtime_kind: str = "native"
+    engine_id: str = "primary"
+    model: str = ""
+    effort: str = "high"
+    isolated: bool = False
+    conversation_id: str = ""
+
+
+class UpdateBoardCardReq(BaseModel):
+    title: str | None = None
+    brief: str | None = None
+    column_status: str | None = None
+    runtime_kind: str | None = None
+    engine_id: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    isolated: bool | None = None
+    last_summary: str | None = None
+    order_index: int | None = None
+
+
+class RunBoardCardReq(BaseModel):
+    extra_note: str = ""
+    permission_mode: str = "workspace"
+
+
+class CardFeedbackReq(BaseModel):
+    feedback: str = Field(..., min_length=1, max_length=3000)
+
+
+@app.post("/api/conversations/{conversation_id}/lead")
+def api_toggle_lead_mode(conversation_id: str, req: ToggleLeadReq) -> dict[str, Any]:
+    try:
+        return orchestrator.toggle_lead_mode(conversation_id, enabled=req.enabled, goal=req.goal)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/conversations/{conversation_id}/lead")
+def api_get_lead_status(conversation_id: str) -> dict[str, Any]:
+    try:
+        return orchestrator.get_lead_status(conversation_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/conversations/{conversation_id}/lead/spawn")
+async def api_spawn_lead_child(conversation_id: str, req: SpawnLeadChildReq) -> dict[str, Any]:
+    try:
+        return await orchestrator.spawn_lead_child(
+            conversation_id,
+            title=req.title,
+            brief=req.brief,
+            runtime_kind=req.runtime_kind,
+            engine_id=req.engine_id,
+            model=req.model,
+            effort=req.effort,
+            permission_mode=req.permission_mode,
+            isolated=req.isolated,
+            auto_run=req.auto_run,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/conversations/{conversation_id}/handoff")
+async def api_handoff_conversation(conversation_id: str, req: HandoffReq) -> dict[str, Any]:
+    try:
+        return await orchestrator.handoff_conversation(
+            conversation_id,
+            target_runtime_kind=req.target_runtime_kind,
+            target_engine_id=req.target_engine_id,
+            target_model=req.target_model,
+            target_effort=req.target_effort,
+            permission_mode=req.permission_mode,
+            note=req.note,
+            isolated=req.isolated,
+            auto_run=req.auto_run,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/boards")
+def api_list_boards(project_id: str | None = None) -> dict[str, Any]:
+    return {"boards": orchestrator.list_boards_synced(project_id=project_id)}
+
+
+@app.post("/api/boards")
+def api_create_board(req: CreateBoardReq) -> dict[str, Any]:
+    b = storage.create_board(**req.model_dump())
+    return {"board": orchestrator.get_board_synced(b["id"])}
+
+
+@app.get("/api/boards/{board_id}")
+def api_get_board(board_id: str) -> dict[str, Any]:
+    try:
+        return {"board": orchestrator.get_board_synced(board_id)}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.patch("/api/boards/{board_id}")
+def api_update_board(board_id: str, req: UpdateBoardReq) -> dict[str, Any]:
+    updated = storage.update_board(board_id, **req.model_dump(exclude_none=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="找不到该科研看板。")
+    return {"board": orchestrator.get_board_synced(board_id)}
+
+
+@app.delete("/api/boards/{board_id}")
+def api_delete_board(board_id: str) -> dict[str, Any]:
+    return {"deleted": storage.delete_board(board_id)}
+
+
+@app.post("/api/boards/{board_id}/cards")
+def api_create_board_card(board_id: str, req: CreateBoardCardReq) -> dict[str, Any]:
+    if not storage.get_board(board_id):
+        raise HTTPException(status_code=404, detail="找不到该科研看板。")
+    card = storage.create_board_card(board_id=board_id, **req.model_dump())
+    return {"card": card, "board": orchestrator.get_board_synced(board_id)}
+
+
+@app.patch("/api/boards/cards/{card_id}")
+def api_update_board_card(card_id: str, req: UpdateBoardCardReq) -> dict[str, Any]:
+    updated = storage.update_board_card(card_id, **req.model_dump(exclude_none=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="找不到该任务卡片。")
+    return {"card": updated, "board": orchestrator.get_board_synced(updated["board_id"])}
+
+
+@app.delete("/api/boards/cards/{card_id}")
+def api_delete_board_card(card_id: str) -> dict[str, Any]:
+    existing = storage.get_board_card(card_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="找不到该任务卡片。")
+    deleted = storage.delete_board_card(card_id)
+    return {"deleted": deleted, "board": orchestrator.get_board_synced(existing["board_id"])}
+
+
+@app.post("/api/boards/cards/{card_id}/run")
+async def api_run_board_card(card_id: str, req: RunBoardCardReq) -> dict[str, Any]:
+    try:
+        return await orchestrator.run_board_card(
+            card_id,
+            extra_note=req.extra_note,
+            permission_mode=req.permission_mode,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/boards/cards/{card_id}/send")
+async def api_send_board_card_feedback(card_id: str, req: CardFeedbackReq) -> dict[str, Any]:
+    try:
+        return await orchestrator.send_card_feedback(card_id, req.feedback)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/boards/{board_id}/gather")
+def api_gather_board_threads(board_id: str) -> dict[str, Any]:
+    try:
+        return orchestrator.gather_active_threads(board_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

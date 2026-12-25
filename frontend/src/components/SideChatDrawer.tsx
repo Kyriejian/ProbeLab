@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUp, Copy, Loader2, MessageSquareDashed, Sparkles, Trash2, X } from 'lucide-react';
 import { api } from '../api';
+import type { PublicConfig } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface SideTurn {
@@ -14,6 +15,7 @@ interface Props {
   open: boolean;
   conversationId: string | null;
   conversationTitle: string;
+  config?: PublicConfig | null;
   onClose: () => void;
   onInsertToComposer: (text: string) => void;
   onShowToast: (msg: string) => void;
@@ -23,12 +25,14 @@ export const SideChatDrawer: React.FC<Props> = ({
   open,
   conversationId,
   conversationTitle,
+  config,
   onClose,
   onInsertToComposer,
   onShowToast,
 }) => {
   const [turns, setTurns] = useState<SideTurn[]>([]);
   const [input, setInput] = useState('');
+  const [modelProfileId, setModelProfileId] = useState('primary');
   const [sending, setSending] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -62,7 +66,11 @@ export const SideChatDrawer: React.FC<Props> = ({
     setInput('');
     setSending(true);
     try {
-      const res = await api.sideChat(conversationId, { question: q, history: nextHistory });
+      const res = await api.sideChat(conversationId, {
+        question: q,
+        history: nextHistory,
+        model_profile_id: modelProfileId === 'primary' ? '' : modelProfileId,
+      });
       setTurns((prev) => [
         ...prev,
         { id: `a_${Date.now()}`, role: 'assistant', content: res.answer, model: res.model },
@@ -78,46 +86,72 @@ export const SideChatDrawer: React.FC<Props> = ({
     }
   };
 
+  const poolOptions = (config?.model_pool || []).filter((m) => m.enabled);
+
   return (
     <aside
-      className="w-[370px] max-w-[92vw] h-full shrink-0 border-l flex flex-col dl-fade-up"
+      className="w-[376px] max-w-[92vw] h-full shrink-0 border-l flex flex-col dl-slide-right"
       style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
     >
       <div
-        className="px-4 py-3 border-b flex items-center justify-between gap-2"
+        className="px-4 py-3 border-b space-y-2"
         style={{ borderColor: 'var(--dl-border)' }}
       >
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5 text-[14px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-            <MessageSquareDashed className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
-            <span>旁白研究 (Side Chat)</span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[14px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+              <MessageSquareDashed className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+              <span>旁白研究 (Side Chat)</span>
+            </div>
+            <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+              携带「{conversationTitle || '当前会话'}」上下文 · 不污染主实验流
+            </div>
           </div>
-          <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
-            携带「{conversationTitle || '当前会话'}」上下文 · 不污染主实验流
-          </div>
-        </div>
-        <div className="flex items-center gap-1 shrink-0">
-          {turns.length > 0 && (
+          <div className="flex items-center gap-1 shrink-0">
+            {turns.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTurns([])}
+                className="p-1.5 rounded-lg hover:bg-[var(--dl-hover)]"
+                style={{ color: 'var(--dl-text-muted)' }}
+                title="清空旁白"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setTurns([])}
+              onClick={onClose}
               className="p-1.5 rounded-lg hover:bg-[var(--dl-hover)]"
               style={{ color: 'var(--dl-text-muted)' }}
-              title="清空旁白"
+              title="关闭旁白 (Ctrl+Alt+S)"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <X className="h-4 w-4" />
             </button>
-          )}
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-[var(--dl-hover)]"
-            style={{ color: 'var(--dl-text-muted)' }}
-            title="关闭旁白 (Ctrl+Alt+S)"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          </div>
         </div>
+        {poolOptions.length > 0 && (
+          <div className="flex items-center gap-2 text-[12px]">
+            <span style={{ color: 'var(--dl-text-muted)' }}>旁白模型</span>
+            <select
+              value={modelProfileId}
+              onChange={(e) => setModelProfileId(e.target.value)}
+              className="flex-1 rounded-lg border px-2 py-1 text-[12px] outline-none"
+              style={{
+                backgroundColor: 'var(--dl-card)',
+                borderColor: 'var(--dl-border)',
+                color: 'var(--dl-text)',
+              }}
+            >
+              <option value="primary">主对话模型 ({config?.chat.model || '默认'})</option>
+              {poolOptions.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name} ({m.model})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3">

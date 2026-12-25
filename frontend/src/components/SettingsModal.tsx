@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -6,6 +6,7 @@ import {
   Eye,
   FolderOpen,
   Image as ImageIcon,
+  Keyboard,
   Loader2,
   Lock,
   Monitor,
@@ -58,7 +59,15 @@ declare global {
   }
 }
 
-export type SettingsTab = 'appearance' | 'chat' | 'pool' | 'cli' | 'privacy' | 'image' | 'workspace';
+export type SettingsTab =
+  | 'appearance'
+  | 'chat'
+  | 'pool'
+  | 'cli'
+  | 'privacy'
+  | 'image'
+  | 'workspace'
+  | 'shortcuts';
 
 interface EditableCliAgent extends CliAgentInput {
   has_api_key?: boolean;
@@ -160,6 +169,33 @@ export const SettingsModal: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [navSearch, setNavSearch] = useState('');
+  const [rendered, setRendered] = useState(open);
+  const [closing, setClosing] = useState(false);
+  const navSearchRef = useRef<HTMLInputElement>(null);
+  const contentScrollRef = useRef<HTMLDivElement>(null);
+
+  // Silky Alma-grade mount/unmount choreography (no jarring snap-out)
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      setClosing(false);
+      setNavSearch('');
+    } else if (rendered) {
+      setClosing(true);
+      const t = window.setTimeout(() => {
+        setRendered(false);
+        setClosing(false);
+      }, 175);
+      return () => window.clearTimeout(t);
+    }
+  }, [open, rendered]);
+
+  useEffect(() => {
+    if (contentScrollRef.current) {
+      contentScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [tab]);
 
   useEffect(() => {
     if (open) {
@@ -245,13 +281,137 @@ export const SettingsModal: React.FC<Props> = ({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (navSearch) {
+          setNavSearch('');
+          return;
+        }
+        onClose();
+      } else if (e.key === '/' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') {
+        e.preventDefault();
+        navSearchRef.current?.focus();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, onClose, navSearch]);
 
-  if (!open) return null;
+  const readyCliCount = useMemo(() => cliAgents.filter((a) => a.detected && a.enabled).length, [cliAgents]);
+  const enabledPoolCount = useMemo(() => modelPool.filter((m) => m.enabled).length, [modelPool]);
+
+  const navGroups = useMemo(
+    () => [
+      {
+        group: '体验与外观',
+        items: [
+          {
+            id: 'appearance' as SettingsTab,
+            label: '外观与配色',
+            subtitle: '主题预设、明暗模式、强调色、字号与开屏动画',
+            keywords: 'theme light dark color accent font splash 主题 配色 浅色 深色 字体 开屏 动画 品牌',
+            icon: <Palette className="h-4 w-4" />,
+            badge: '',
+          },
+          {
+            id: 'shortcuts' as SettingsTab,
+            label: '快捷键总览',
+            subtitle: 'Alma 级高频快捷键，单手流畅操控科研工作台',
+            keywords: 'shortcut hotkey keybind ctrl cmd 快捷键 键盘 面板 终端 旁白 设置',
+            icon: <Keyboard className="h-4 w-4" />,
+            badge: 'Ctrl+,',
+          },
+        ],
+      },
+      {
+        group: '模型与智能体',
+        items: [
+          {
+            id: 'chat' as SettingsTab,
+            label: '主对话模型',
+            subtitle: 'OpenAI / Anthropic 兼容协议、上下文窗口与最大轮次',
+            keywords: 'openai anthropic api key base url model token 主模型 密钥 接口',
+            icon: <Plug className="h-4 w-4" />,
+            badge: config?.chat.has_api_key ? '' : '待配置',
+          },
+          {
+            id: 'pool' as SettingsTab,
+            label: '多模型池',
+            subtitle: 'DeepSeek / GPT / Claude / Gemini / Ollama 多模型圆桌讨论',
+            keywords: 'pool roundtable deepseek claude gpt gemini ollama 多模型 圆桌 头脑风暴',
+            icon: <Users className="h-4 w-4" />,
+            badge: enabledPoolCount > 0 ? `${enabledPoolCount}` : '',
+          },
+          {
+            id: 'cli' as SettingsTab,
+            label: 'CLI 智能体',
+            subtitle: '调度本机 Claude Code / Codex / OpenCode / Pi 等专业 CLI',
+            keywords: 'cli claude code codex opencode pi agy bridge worktree 终端 代理 智能体',
+            icon: <Terminal className="h-4 w-4" />,
+            badge: readyCliCount > 0 ? `${readyCliCount} 就绪` : '',
+          },
+          {
+            id: 'image' as SettingsTab,
+            label: '科研生图模型',
+            subtitle: '学术机制图与出版级配图生成模型参数',
+            keywords: 'image figure flux gpt-image 生图 绘图 机制图 svg',
+            icon: <ImageIcon className="h-4 w-4" />,
+            badge: '',
+          },
+        ],
+      },
+      {
+        group: '安全与工作区',
+        items: [
+          {
+            id: 'privacy' as SettingsTab,
+            label: '数据隐私护盾',
+            subtitle: '零训练请求头、路径/序列/化合物自动脱敏与纯本地隔离',
+            keywords: 'privacy shield mask local pii smiles fasta 隐私 脱敏 防泄露 本地 隔离 审计',
+            icon: <ShieldCheck className="h-4 w-4" />,
+            badge: privacy.mode === 'local_only' ? '纯本地' : privacy.mode === 'shield' ? '护盾中' : '',
+          },
+          {
+            id: 'workspace' as SettingsTab,
+            label: '工作区与环境',
+            subtitle: '默认沙箱目录、硬件算力（CPU/GPU）与运行环境诊断',
+            keywords: 'workspace path folder gpu cpu python hardware 工作区 目录 算力 硬件 环境',
+            icon: <Cpu className="h-4 w-4" />,
+            badge: '',
+          },
+        ],
+      },
+    ],
+    [config?.chat.has_api_key, enabledPoolCount, readyCliCount, privacy.mode],
+  );
+
+  const filteredNavGroups = useMemo(() => {
+    const q = navSearch.trim().toLowerCase();
+    if (!q) return navGroups;
+    return navGroups
+      .map((g) => ({
+        ...g,
+        items: g.items.filter((it) => `${it.label} ${it.subtitle} ${it.keywords}`.toLowerCase().includes(q)),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [navGroups, navSearch]);
+
+  const activeNavMeta = useMemo(() => {
+    for (const g of navGroups) {
+      const hit = g.items.find((it) => it.id === tab);
+      if (hit) return hit;
+    }
+    return navGroups[0].items[0];
+  }, [navGroups, tab]);
+
+  useEffect(() => {
+    if (!navSearch.trim()) return;
+    const allVisible = filteredNavGroups.flatMap((g) => g.items);
+    if (allVisible.length > 0 && !allVisible.some((it) => it.id === tab)) {
+      setTab(allVisible[0].id);
+    }
+  }, [navSearch, filteredNavGroups, tab]);
+
+  if (!rendered) return null;
 
   const updateAppearance = (patch: Partial<AppearanceSettings>, nextMode?: ThemeMode) => {
     onAppearanceChange(nextMode ?? themeMode, { ...appearance, ...patch });
@@ -555,77 +715,162 @@ export const SettingsModal: React.FC<Props> = ({
     imageModels.length ? true : m.is_image_candidate,
   );
 
-  const navItems: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'appearance', label: '外观与配色', icon: <Palette className="h-4 w-4" /> },
-    { id: 'chat', label: '主对话模型', icon: <Plug className="h-4 w-4" /> },
-    { id: 'pool', label: '多模型池', icon: <Users className="h-4 w-4" /> },
-    { id: 'cli', label: 'CLI 智能体', icon: <Terminal className="h-4 w-4" /> },
-    { id: 'privacy', label: '数据隐私护盾', icon: <ShieldCheck className="h-4 w-4" /> },
-    { id: 'image', label: '科研生图模型', icon: <ImageIcon className="h-4 w-4" /> },
-    { id: 'workspace', label: '工作区与环境', icon: <Cpu className="h-4 w-4" /> },
-  ];
-
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[3px] flex items-center justify-center p-4"
+      className={`fixed inset-0 z-50 bg-black/32 backdrop-blur-[6px] flex items-center justify-center p-3 sm:p-5 ${
+        closing ? 'dl-overlay-out' : 'dl-overlay-in'
+      }`}
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="ProbeLab 设置"
+        aria-label="ProbeLab 设置中心"
         onClick={(e) => e.stopPropagation()}
-        className="dl-popover dl-pop-in w-full max-w-3xl h-[82vh] max-h-[720px] rounded-3xl overflow-hidden flex flex-col"
+        className={`dl-popover w-full max-w-[980px] h-[86vh] max-h-[820px] rounded-[26px] overflow-hidden flex flex-col ${
+          closing ? 'dl-sheet-out' : 'dl-sheet-in'
+        }`}
       >
-        {/* Top Header */}
-        <div
-          className="flex items-center justify-between px-6 py-4 border-b shrink-0"
-          style={{ borderColor: 'var(--dl-border)' }}
-        >
-          <div className="text-[17px] font-semibold tracking-tight" style={{ color: 'var(--dl-text)' }}>
-            设置
-          </div>
-          <button
-            type="button"
-            aria-label="关闭设置"
-            onClick={onClose}
-            className="h-8 w-8 rounded-full flex items-center justify-center hover:bg-[var(--dl-hover)] transition"
-            style={{ color: 'var(--dl-text-secondary)' }}
-          >
-            <X className="h-[18px] w-[18px]" />
-          </button>
-        </div>
-
-        {/* 2-Column Body */}
+        {/* 2-Column Alma-Style Settings Shell */}
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
-          {/* Left Tab Rail */}
+          {/* Left Searchable Grouped Rail */}
           <aside
-            className="sm:w-48 shrink-0 p-3 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-visible border-b sm:border-b-0 sm:border-r"
+            className="sm:w-[236px] shrink-0 flex flex-col border-b sm:border-b-0 sm:border-r select-none"
             style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-sidebar)' }}
           >
-            {navItems.map((item) => {
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[14px] whitespace-nowrap text-left hover:bg-[var(--dl-hover)]"
-                  style={{
-                    backgroundColor: active ? 'var(--dl-accent-soft)' : 'transparent',
-                    color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                    fontWeight: active ? 500 : 400,
-                  }}
-                >
-                  <span style={{ color: active ? 'var(--dl-accent)' : 'var(--dl-text-muted)' }}>{item.icon}</span>
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
+            <div className="px-4 pt-4 pb-2.5 flex items-center justify-between">
+              <div className="text-[16px] font-semibold tracking-tight" style={{ color: 'var(--dl-text)' }}>
+                设置中心
+              </div>
+              <span className="text-[11px] font-mono px-1.5 py-0.5 rounded-md border" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}>
+                Ctrl+,
+              </span>
+            </div>
+
+            {/* Instant Settings Filter Bar (Alma Pattern) */}
+            <div className="px-3 pb-3">
+              <div
+                className="flex items-center gap-2 rounded-xl border px-2.5 py-1.5 transition focus-within:border-[var(--dl-accent)]"
+                style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
+              >
+                <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+                <input
+                  ref={navSearchRef}
+                  type="text"
+                  value={navSearch}
+                  onChange={(e) => setNavSearch(e.target.value)}
+                  placeholder="搜索设置、CLI、隐私…"
+                  className="flex-1 min-w-0 bg-transparent text-[13px] outline-none"
+                  style={{ color: 'var(--dl-text)' }}
+                />
+                {navSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setNavSearch('')}
+                    className="opacity-65 hover:opacity-100"
+                    style={{ color: 'var(--dl-text-muted)' }}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <nav className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-4">
+              {filteredNavGroups.length === 0 ? (
+                <div className="px-3 py-6 text-center text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                  未找到匹配的设置分组
+                </div>
+              ) : (
+                filteredNavGroups.map((grp) => (
+                  <div key={grp.group} className="space-y-0.5">
+                    <div
+                      className="px-2.5 pb-1 text-[11px] font-medium tracking-wide"
+                      style={{ color: 'var(--dl-text-muted)' }}
+                    >
+                      {grp.group}
+                    </div>
+                    {grp.items.map((item) => {
+                      const active = tab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setTab(item.id)}
+                          className="dl-interactive relative w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[13.5px] whitespace-nowrap text-left hover:bg-[var(--dl-hover)]"
+                          style={{
+                            backgroundColor: active ? 'var(--dl-accent-soft)' : 'transparent',
+                            color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                            fontWeight: active ? 500 : 400,
+                          }}
+                        >
+                          {active && (
+                            <span
+                              className="absolute left-0.5 top-2 bottom-2 w-[3px] rounded-full"
+                              style={{ backgroundColor: 'var(--dl-accent)' }}
+                            />
+                          )}
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <span style={{ color: active ? 'var(--dl-accent)' : 'var(--dl-text-muted)' }}>
+                              {item.icon}
+                            </span>
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                          {item.badge && (
+                            <span
+                              className="text-[10.5px] px-1.5 py-0.5 rounded-full shrink-0"
+                              style={{
+                                backgroundColor:
+                                  item.badge === '待配置'
+                                    ? 'rgba(245, 158, 11, 0.16)'
+                                    : active
+                                      ? 'var(--dl-card)'
+                                      : 'var(--dl-subtle)',
+                                color: item.badge === '待配置' ? '#d97706' : 'var(--dl-text-muted)',
+                              }}
+                            >
+                              {item.badge}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))
+              )}
+            </nav>
           </aside>
 
-          {/* Right Settings Content */}
-          <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          {/* Right Settings Detail Column */}
+          <div className="flex-1 min-w-0 flex flex-col">
+            {/* Contextual Sticky Section Header */}
+            <div
+              className="flex items-center justify-between gap-3 px-6 py-4 border-b shrink-0"
+              style={{ borderColor: 'var(--dl-border)' }}
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-[16px] font-semibold tracking-tight" style={{ color: 'var(--dl-text)' }}>
+                  <span style={{ color: 'var(--dl-accent)' }}>{activeNavMeta.icon}</span>
+                  <span>{activeNavMeta.label}</span>
+                </div>
+                <p className="text-[12.5px] mt-0.5 truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                  {activeNavMeta.subtitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭设置"
+                onClick={onClose}
+                className="dl-interactive h-8 w-8 rounded-full flex items-center justify-center hover:bg-[var(--dl-hover)] shrink-0"
+                style={{ color: 'var(--dl-text-secondary)' }}
+              >
+                <X className="h-[18px] w-[18px]" />
+              </button>
+            </div>
+
+            {/* Smooth Animated Tab Pane */}
+            <div ref={contentScrollRef} className="flex-1 overflow-y-auto px-6 py-5">
+              <div key={tab} className="dl-tab-swap space-y-6">
             {tab === 'appearance' && (
               <div className="space-y-6">
                 {/* Light / Dark / System */}
@@ -1921,47 +2166,118 @@ export const SettingsModal: React.FC<Props> = ({
               </div>
             )}
 
-          </div>
-        </div>
+            {tab === 'shortcuts' && (
+              <div className="space-y-5">
+                {[
+                  {
+                    title: '全局导航与搜索',
+                    rows: [
+                      ['Ctrl + K', '打开全局命令面板（跳转会话、看板、切换主题与设置）'],
+                      ['Ctrl + ,', '快速打开 / 关闭设置中心'],
+                      ['Ctrl + B', '收起 / 展开左侧导航栏'],
+                      ['Ctrl + Shift + A', '切换侧边栏模式：科研工作台 ↔ 多智能体调度台'],
+                    ],
+                  },
+                  {
+                    title: '科研 Harness 并发与上下文',
+                    rows: [
+                      ['@', '在输入框中唤起科研对象引用（知识卡 / 文件 / 论文 / 图件 / CLI / 技能）'],
+                      ['/', '在输入框中唤起快捷科研命令（/brainstorm /search /analyze /compact）'],
+                      ['Ctrl + S', '在输入框聚焦时一键暂存 / 取回草稿'],
+                      ['Ctrl + Alt + S', '打开 / 关闭右侧旁白研究 (Side Chat)，不污染主线程'],
+                    ],
+                  },
+                  {
+                    title: '分屏产物、变更与终端',
+                    rows: [
+                      ['Ctrl + Alt + B', '切换右侧科学分屏与 3D 预览工作台'],
+                      ['Ctrl + D', '快速查看工作区文件变更与 Git Diff'],
+                      ['Ctrl + J', '快速打开 / 隐藏内置 xterm 科研终端'],
+                      ['Ctrl + Shift + S', '将当前空闲会话标记为完成并切到下一条待办'],
+                    ],
+                  },
+                ].map((grp) => (
+                  <div
+                    key={grp.title}
+                    className="rounded-2xl border overflow-hidden"
+                    style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                  >
+                    <div
+                      className="px-4 py-2.5 text-[13px] font-semibold border-b"
+                      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text)' }}
+                    >
+                      {grp.title}
+                    </div>
+                    <div className="divide-y" style={{ borderColor: 'var(--dl-border)' }}>
+                      {grp.rows.map(([keys, desc]) => (
+                        <div key={keys} className="px-4 py-2.5 flex items-center justify-between gap-4 text-[13.5px]">
+                          <span style={{ color: 'var(--dl-text-secondary)' }}>{desc}</span>
+                          <kbd
+                            className="px-2.5 py-1 rounded-lg border font-mono text-[12px] shrink-0"
+                            style={{
+                              borderColor: 'var(--dl-border-strong)',
+                              backgroundColor: 'var(--dl-subtle)',
+                              color: 'var(--dl-text)',
+                            }}
+                          >
+                            {keys}
+                          </kbd>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
 
-        {/* Always-Visible Feedback Banner (pinned above footer so test/probe feedback is never scrolled off-screen) */}
-        {feedback && (
-          <div
-            className={`mx-6 my-2.5 rounded-2xl border px-4 py-2.5 text-[13.5px] flex items-center gap-2 shrink-0 ${
-              feedback.ok
-                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-            }`}
-          >
-            {feedback.ok && <CheckCircle2 className="h-4 w-4 shrink-0" />}
-            <span className="flex-1 break-words">{feedback.text}</span>
-            <button type="button" onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
+              </div>
+            </div>
 
-        {/* Footer */}
-        <div
-          className="flex items-center justify-end gap-2.5 px-6 py-4 border-t shrink-0"
-          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
-        >
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-xl border px-4 py-2 text-[14px] hover:bg-[var(--dl-hover)]"
-            style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
-          >
-            关闭
-          </button>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving}
-            className="dl-btn-primary rounded-xl px-5 py-2 text-[14px] font-medium transition hover:opacity-90 disabled:opacity-50"
-          >
-            {saving ? '保存中…' : '保存设置'}
-          </button>
+            {/* Always-Visible Feedback Banner (pinned above footer so test/probe feedback is never scrolled off-screen) */}
+            {feedback && (
+              <div
+                className={`mx-6 my-2.5 rounded-2xl border px-4 py-2.5 text-[13.5px] flex items-center gap-2 shrink-0 dl-pop-in ${
+                  feedback.ok
+                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                {feedback.ok && <CheckCircle2 className="h-4 w-4 shrink-0" />}
+                <span className="flex-1 break-words">{feedback.text}</span>
+                <button type="button" onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Footer */}
+            <div
+              className="flex items-center justify-between gap-2.5 px-6 py-3.5 border-t shrink-0"
+              style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+            >
+              <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                外观与配色实时预览生效，模型 / CLI / 隐私配置点击右侧保存
+              </span>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="dl-interactive rounded-xl border px-4 py-2 text-[13.5px] hover:bg-[var(--dl-hover)]"
+                  style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+                >
+                  关闭
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={saving}
+                  className="dl-interactive dl-btn-primary rounded-xl px-5 py-2 text-[13.5px] font-medium hover:opacity-90 disabled:opacity-50"
+                >
+                  {saving ? '保存中…' : '保存设置'}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
