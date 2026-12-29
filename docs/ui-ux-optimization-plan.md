@@ -68,7 +68,7 @@
 | **L1 壳层 / 侧栏 / 顶栏**<br>（`69e4370` + 收口清理） | `App.tsx`、`backend/app/config.py` | 极简 `40px` 顶栏、移动端精简为 3 个核心操作按钮；桌面侧栏接入 `SplitPaneHandle` 支持 `210px`–`340px` 拖拽调宽与双击重置；修复打开侧抽屉时隐式新建空会话的副作用；后端 `config.py` 默认 `hero_slogan` 同步校准为「严谨、可复现的科研工作台」；集成收口移除 `App.tsx` 已无引用的旧 `draggingRef` 与 `window mousemove/mouseup` 分屏监听器死代码。 | 主壳层极简利落，窄屏不拥挤，无隐藏状态副作用与死监听。 |
 | **L2 对话舞台 / Composer**<br>（`69e4370`、`c0dbbe5`） | `MessageStream.tsx`、`MarkdownRenderer.tsx`、`FirstUseStartCard.tsx`、`RuntimeModelPicker.tsx`、`ReferencePicker.tsx`、`ContextRingButton.tsx` | 新增 `ActivitySegment` 工具调用归组折叠；思考块完成后自动收起；`MarkdownRenderer` 代码块保持无框柔底并新增自动换行切换（`wrapLines`）与暗色状态观察；对话流新增回底按钮（`showJumpBottom`）；瘦身 `FirstUseStartCard`；模型选择器防遮挡定位与静默化；引用选择器与上下文环按钮对齐 L0 `.dl-popover` / `.dl-input-bare`。 | 长会话阅读信噪比大幅提升，输入与选型过程零视觉噪音。 |
 | **L3 设置 / 工作台 / 抽屉 / 命令面板**<br>（`c1f7efd`、`9fa66ea`、`ad684b5`） | `SettingsModal.tsx`、`HarnessInfraPanels.tsx`、`CommandPalette.tsx`、`SplitFileWorkbench.tsx`、`AgentDispatchSidebar.tsx`、`LeadDrawer.tsx`、`SideChatDrawer.tsx`、`HandoffModal.tsx`、`viewers/*` | `SettingsModal` 全部 12 个 Tab 重构为 `SettingsGroup` + `SettingsRow` + `ToggleSwitch` + `SegmentedControl` 单列水平设置行与智能 Footer；`HarnessInfraPanels` 拍平嵌套卡片；`CommandPalette` 使用 `.dl-input-bare` 消除双焦点框；`SplitFileWorkbench` 与查看器（`MeshViewer`、`MoleculeViewer`、`VolumeViewer`）统一细线与克制风格；`WorkspaceTerminal` 接入 `MutationObserver` 实现亮/暗主题实时切换；精简 `LeadDrawer`、`SideChatDrawer`、`HandoffModal`、`AgentDispatchSidebar`。 | 设置中心与工作台统一为原生桌面级栅格，终端不再在浅色模式下突兀变黑。 |
-| **L4 九大工作室与 6 个旧版组件**<br>（`0254000`、`24d75c9`） | 9 个 `pages/*.tsx`、`board/*`、`missions/*`、`replication/*` 及 6 个旧组件（共 32 文件） | 全部工作室迁移至统一 `PageHeader`（去双顶栏、去图标方盒）、`EmptyState`（去虚线框墙）与 `StatusBanner`；精简重复入口（去三重创建按钮）；`ResearchBoard` 改为无框 `--dl-wash-bg` 软底看板列；清除工作室 UI 中的 `#7c3aed`（仅保留终端 `WorkspaceTerminal.tsx` ANSI `brightMagenta` 调色板）与霓虹徽标；`ProjectHub` 新增 `formatVenueCountdown` 修复 `0 天` 过期误导并以 `.dl-pill-quiet` 标注；6 个旧版组件完成 L0 Token 全面收口。 | 全站 9 个工作室与历史面板视觉语言高度统一，信息密度清晰克制。 |
+| **L4 九大工作室与 6 个旧版组件**<br>（`0254000`、`24d75c9`） | 9 个 `pages/*.tsx`、`board/*`、`missions/*`、`replication/*` 及 6 个旧组件（共 32 文件） | 全部工作室迁移至统一 `PageHeader`（去双顶栏、去图标方盒）、`EmptyState`（去虚线框墙）与 `StatusBanner`；精简重复入口（去三重创建按钮）；`ResearchBoard` 改为无框 `--dl-wash-bg` 软底看板列；清除工作室 UI 中的 `#7c3aed`（仅保留终端 `WorkspaceTerminal.tsx` ANSI `brightMagenta` 调色板）与霓虹徽标；`PaperStudio.tsx` 新增 `formatVenueCountdown` 修复 `0 天` 过期误导并以 `.dl-pill-quiet` 标注；6 个旧版组件完成 L0 Token 全面收口。 | 全站 9 个工作室与历史面板视觉语言高度统一，信息密度清晰克制。 |
 | **验收脚本修复**<br>（Wave 3A 收口） | `backend/tests/browser/smoke_ui_polish.py` | 修复 `E2.light` 仅跳过 `rgba(0, 0, 0, 0)` 的解析盲区：新增 `parseRgba` 支持 `#rgb`/`#rrggbb`/`rgba(...)`/CSS Color 4 `rgb(... / a)`，跳过 `a < 0.25` 的极浅透明洗底色（如 `--dl-wash-bg`），同时维持对 `a >= 0.25` 且 `lum < 0.04` 真实深底面板的严格拦截。 | 杜绝极浅洗底误报，同时不放松对真实深色硬编码面板的回归防线。 |
 
 ---
@@ -131,10 +131,10 @@
 ### 2. 可量化验收清单
 - [x] `deep-ui/phase2-integrated` 顺序合并 Track 1 (`c0dbbe5`) / Track 2 (`ad684b5`) / Track 3 (`24d75c9`) **零冲突**
 - [x] `npm --prefix frontend run build`（`tsc -b && vite build`）**0 错误通过**
-- [x] `smoke_ui_polish.py --strict --report`（已修复 `E2.light` `rgba` 透明度解析盲区）**28/28 PASS, 0 FAIL**
+- [x] `smoke_ui_polish.py --strict --report`（已修复 `E2.light` `rgba` 透明度解析盲区，并新增空 `localStorage` 重载无 Splash 与 `390×844` 按钮右边界防裁切护栏）**31/31 PASS, 0 FAIL**
 - [x] 全仓 `window.confirm` / `window.prompt` 残留 = **0**；模板化品牌对标/营销词残留 = **0**
-- [x] L0 `components/ui/` 与 `index.css` 中 `< 11.5px` 字号残留 = **0**（全仓仅余 `CouncilView.tsx:145` 1 处 `text-[11px]`）
+- [x] 全仓 `< 11.5px` 极小字号残留 = **0**（含 `CouncilView.tsx:145` 已升至 `11.5px`）
 - [x] 工作室 UI `#7c3aed` 残留 = **0**（仅 `WorkspaceTerminal.tsx:69` xterm ANSI `brightMagenta` 调色板保留）
-- [x] `App.tsx` 遗留 `draggingRef` 与旧 `window mousemove/mouseup` 分屏监听器已清理
-- [ ] （Wave 3B）待独立审查官完成集成审查与前后截屏对比签核后，再合入本地 `main`
-- [ ] （待确认）`backend/app/config.py` 中 `AppearanceConfig.splash_enabled` 默认值仍为 `True`（前端 `DEFAULT_APPEARANCE.splash_enabled` 与 `localStorage` 已默认 `false`），是否同步修改待另行确认。
+- [x] `App.tsx` 遗留 `draggingRef` 与旧 `window mousemove/mouseup` 分屏监听器已清理；`backend/app/config.py` 默认 `splash_enabled` 已校准为 `False`、`hasStoredAppearance()` 双键检测就位
+- [x] `ReplicationStudio` 与 `ProjectHub` `390×844` 窄屏操作组/备注栏右边界零裁切；`MeshViewer` / `MoleculeViewer` / `LazyBoundary` 错误态全面接入 `--dl-status-err`
+- [ ] （Wave 3B 复审）待独立审查官复核修复后合入本地 `main`。

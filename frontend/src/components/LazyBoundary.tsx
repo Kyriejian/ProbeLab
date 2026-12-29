@@ -32,7 +32,10 @@ class LazyErrorBoundary extends React.Component<BoundaryProps, BoundaryState> {
             this.props.compact ? 'p-4' : 'h-full min-h-[220px] p-8'
           }`}
         >
-          <div className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-rose-300">
+          <div
+            className="inline-flex items-center gap-1.5 text-[13.5px] font-medium"
+            style={{ color: 'var(--dl-status-err)' }}
+          >
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>{this.props.label ? `${this.props.label}加载失败` : '模块按需加载失败'}</span>
           </div>

@@ -346,7 +346,7 @@ class AppearanceConfig(BaseModel):
     surface_tint: Literal["pure", "soft", "warm", "custom"] = "pure"
     custom_bg: str = "#ffffff"
     font_scale: Literal["compact", "normal", "comfortable"] = "normal"
-    splash_enabled: bool = True
+    splash_enabled: bool = False
     brand_name: str = Field(default="ProbeLab", max_length=40)
     hero_slogan: str = Field(default="严谨、可复现的科研工作台", max_length=80)
 

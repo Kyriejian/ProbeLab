@@ -1466,13 +1466,13 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     })}
                   </div>
 
-                  <div className="flex items-center gap-2 flex-1 min-w-0 w-full sm:min-w-[240px] max-w-md">
+                  <div className="flex items-center gap-2 w-full sm:w-auto sm:flex-1 min-w-0 sm:min-w-[240px] max-w-md">
                     <input
                       type="text"
                       value={stageNoteDraft}
                       onChange={(e) => setStageNoteDraft(e.target.value)}
                       placeholder="记录该阶段里程碑备注或阻塞原因…"
-                      className="flex-1 rounded-md px-3 py-1.5 text-[12.5px] border outline-none"
+                      className="flex-1 min-w-0 rounded-md px-3 py-1.5 text-[12.5px] border outline-none"
                       style={{
                         backgroundColor: 'var(--dl-card)',
                         borderColor: 'var(--dl-border)',
@@ -1483,7 +1483,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                       type="button"
                       disabled={savingStage || stageNoteDraft === (selectedStage.note || '')}
                       onClick={() => void handleUpdateStageOverride(selectedStage.manual_status || '', stageNoteDraft)}
-                      className="dl-btn dl-btn-outline dl-btn-sm"
+                      className="dl-btn dl-btn-outline dl-btn-sm shrink-0"
                     >
                       保存备注
                     </button>

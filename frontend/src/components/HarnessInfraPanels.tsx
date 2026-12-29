@@ -92,7 +92,7 @@ export const ToolModelUsagePanel: React.FC<{
       <SettingsGroup
         title="轻量 Tool Model 成本分流"
         note={toolModel.enabled ? '已启用' : '未启用'}
-        description="为轻任务指定低成本或本机模型（仍受隐私护盾监管），修改后点击右下角「保存设置」生效。"
+        description="为轻任务指定低成本或本机模型（仍受隐私护盾监管）；修改路由规则后，底部将出现「保存设置」按钮以提交生效；未修改时无需手动保存。"
       >
         <SettingsRow
           title="启用成本分流"

@@ -76,6 +76,7 @@ import { SplashIntro } from './components/SplashIntro';
 import {
   DEFAULT_APPEARANCE,
   applyAppearanceToDOM,
+  hasStoredAppearance,
   loadStoredAppearance,
   saveStoredAppearance,
   type ThemeMode,
@@ -649,7 +650,7 @@ export default function App() {
         setConfig(cfgRes.config);
         setCliAgents(cliRes.agents);
         // Sync backend appearance on first run if no local override was saved
-        if (!localStorage.getItem('deeplab-appearance-v2') && cfgRes.config.appearance) {
+        if (!hasStoredAppearance() && cfgRes.config.appearance) {
           const merged = { ...DEFAULT_APPEARANCE, ...cfgRes.config.appearance };
           const mode: ThemeMode =
             merged.preset === 'obsidian' ? 'dark' : cfgRes.config.theme === 'system' ? 'system' : 'light';
@@ -665,7 +666,7 @@ export default function App() {
         });
         setSkillsCatalog(skRes.skills);
         setAllVenues(vRes.venues);
-        setVenues(vRes.venues.filter((v) => v.days_left !== null && v.days_left !== undefined));
+        setVenues(vRes.venues.filter((v) => v.days_left !== null && v.days_left !== undefined && v.days_left > 0));
       })
       .catch(() => {});
   }, [handleAppearanceChange]);

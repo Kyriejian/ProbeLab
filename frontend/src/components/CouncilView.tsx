@@ -142,7 +142,7 @@ export const CouncilView: React.FC<CouncilViewProps> = ({ council, showSynthesis
                   </span>
                   {entry.engine === 'cli' && (
                     <span
-                      className="inline-flex items-center gap-0.5 text-[11px] font-mono px-1.5 py-0.5 rounded-md border"
+                      className="inline-flex items-center gap-0.5 text-[11.5px] font-mono px-1.5 py-0.5 rounded-md border"
                       style={{
                         backgroundColor: 'var(--dl-accent-soft)',
                         borderColor: 'var(--dl-accent-border)',

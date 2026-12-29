@@ -222,7 +222,10 @@ export const MoleculeViewer: React.FC<Props> = ({ url, filename }) => {
           </div>
         )}
         {error && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center p-6 text-[12.5px] text-rose-300 bg-[#0b1220]/95">
+          <div
+            className="absolute inset-0 z-20 flex items-center justify-center p-6 text-[12.5px]"
+            style={{ backgroundColor: 'var(--dl-card)', color: 'var(--dl-status-err)' }}
+          >
             {error}
           </div>
         )}

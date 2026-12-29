@@ -321,7 +321,7 @@ export const ReplicationStudio: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 w-full lg:w-auto min-w-0 max-w-full">
           <SegmentedControl
             options={[
               { value: 'detail', label: '详情与核查包' },

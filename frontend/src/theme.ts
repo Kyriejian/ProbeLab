@@ -108,10 +108,21 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   hero_slogan: '严谨、可复现的科研工作台',
 };
 
-const APPEARANCE_STORAGE_KEY = 'probelab-appearance-v2';
-const LEGACY_APPEARANCE_STORAGE_KEY = 'deeplab-appearance-v2';
-const THEME_MODE_STORAGE_KEY = 'probelab-theme-mode-v2';
-const LEGACY_THEME_MODE_STORAGE_KEY = 'deeplab-theme-mode-v2';
+export const APPEARANCE_STORAGE_KEY = 'probelab-appearance-v2';
+export const LEGACY_APPEARANCE_STORAGE_KEY = 'deeplab-appearance-v2';
+export const THEME_MODE_STORAGE_KEY = 'probelab-theme-mode-v2';
+export const LEGACY_THEME_MODE_STORAGE_KEY = 'deeplab-theme-mode-v2';
+
+export function hasStoredAppearance(): boolean {
+  try {
+    return Boolean(
+      localStorage.getItem(APPEARANCE_STORAGE_KEY) ||
+        localStorage.getItem(LEGACY_APPEARANCE_STORAGE_KEY),
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function loadStoredAppearance(): { mode: ThemeMode; appearance: AppearanceSettings } {
   let mode: ThemeMode = 'light';

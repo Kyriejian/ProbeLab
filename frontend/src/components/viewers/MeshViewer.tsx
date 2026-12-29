@@ -312,7 +312,10 @@ export const MeshViewer: React.FC<Props> = ({ url, filename }) => {
           </div>
         )}
         {error && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center p-4 text-rose-300 bg-[#0b1220]/95">
+          <div
+            className="absolute inset-0 z-10 flex items-center justify-center p-4 text-[13px]"
+            style={{ backgroundColor: 'var(--dl-card)', color: 'var(--dl-status-err)' }}
+          >
             {error}
           </div>
         )}
