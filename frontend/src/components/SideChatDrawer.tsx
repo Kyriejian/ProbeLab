@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUp, Copy, Loader2, MessageSquareDashed, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowUp, Copy, Loader2, MessageSquareDashed, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import type { PublicConfig } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -101,7 +101,7 @@ export const SideChatDrawer: React.FC<Props> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-[14px] font-semibold" style={{ color: 'var(--dl-text)' }}>
               <MessageSquareDashed className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
-              <span>旁白研究 (Side Chat)</span>
+              <span>旁白追问</span>
             </div>
             <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
               携带「{conversationTitle || '当前会话'}」上下文 · 不污染主实验流
@@ -161,7 +161,7 @@ export const SideChatDrawer: React.FC<Props> = ({
             style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
           >
             <div className="flex items-center gap-1.5 font-medium" style={{ color: 'var(--dl-text)' }}>
-              <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
+              <MessageSquareDashed className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
               <span>随时在主线旁追问</span>
             </div>
             <p style={{ color: 'var(--dl-text-muted)' }}>
@@ -185,7 +185,7 @@ export const SideChatDrawer: React.FC<Props> = ({
                 >
                   <MarkdownRenderer content={t.content} />
                   <div className="flex items-center justify-between pt-1 border-t text-[11.5px]" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}>
-                    <span>{t.model || 'Side Chat'}</span>
+                    <span>{t.model || '旁白追问'}</span>
                     <button
                       type="button"
                       onClick={() => {

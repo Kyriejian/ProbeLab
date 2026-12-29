@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRightLeft, EyeOff, Loader2, Sparkles, Terminal, X } from 'lucide-react';
+import { ArrowRightLeft, Cpu, EyeOff, Loader2, Terminal, X } from 'lucide-react';
 import { api } from '../api';
 import type { CliAgentPublic, HandoffResponse, PublicConfig } from '../types';
 
@@ -115,7 +115,7 @@ export const HandoffModal: React.FC<Props> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-50 bg-black/32 backdrop-blur-[5px] flex items-center justify-center p-4 ${
+      className={`fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 ${
         closing ? 'dl-overlay-out' : 'dl-overlay-in'
       }`}
       onClick={onClose}
@@ -126,7 +126,7 @@ export const HandoffModal: React.FC<Props> = ({
         role="dialog"
         aria-modal="true"
         aria-label="跨智能体任务交接"
-        className={`dl-popover w-full max-w-lg rounded-[24px] overflow-hidden ${
+        className={`dl-popover w-full max-w-lg rounded-2xl overflow-hidden ${
           closing ? 'dl-sheet-out' : 'dl-sheet-in'
         }`}
       >
@@ -137,7 +137,7 @@ export const HandoffModal: React.FC<Props> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-[15.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
               <ArrowRightLeft className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
-              <span>跨智能体接力交接 (Handoff)</span>
+              <span>跨智能体任务交接</span>
             </div>
             <p className="text-[12.5px] truncate mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
               把「{conversationTitle || '当前会话'}」的上下文精华移交给另一台 Agent / CLI 继续推进
@@ -177,7 +177,7 @@ export const HandoffModal: React.FC<Props> = ({
                       {opt.kind === 'cli' ? (
                         <Terminal className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
                       ) : (
-                        <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+                        <Cpu className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-accent)' }} />
                       )}
                       <span className="text-[13px] font-medium truncate">{opt.label}</span>
                     </span>

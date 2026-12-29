@@ -16,6 +16,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
+import { useDialog } from './ui';
 import type {
   HookEventMeta,
   LifecycleHookItem,
@@ -39,17 +40,20 @@ export const ToolModelUsagePanel: React.FC<{
   primaryModel: string;
   onFeedback: (fb: { ok: boolean; text: string }) => void;
 }> = ({ toolModel, onChangeToolModel, modelPool, primaryModel, onFeedback }) => {
+  const { confirm } = useDialog();
   const [days, setDays] = useState<7 | 30>(30);
   const [data, setData] = useState<UsageDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   const loadUsage = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const res = await api.getUsageDashboard(days);
       setData(res);
-    } catch {
-      // ignore
+    } catch (e: any) {
+      setLoadError(e?.message || '用量数据加载失败');
     } finally {
       setLoading(false);
     }
@@ -60,7 +64,13 @@ export const ToolModelUsagePanel: React.FC<{
   }, [loadUsage]);
 
   const handleClear = async () => {
-    if (!window.confirm('清空本地 Token 与费用统计日志？')) return;
+    const ok = await confirm({
+      title: '清空本地用量统计？',
+      description: '将清除本地 Token 与估算费用统计日志，不影响会话与工作区文件。',
+      confirmLabel: '确认清空',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.clearUsageLogs();
       await loadUsage();
@@ -126,7 +136,7 @@ export const ToolModelUsagePanel: React.FC<{
               {(
                 [
                   ['use_for_knowledge_distill', '知识代谢提炼'],
-                  ['use_for_side_chat', '旁白研究 Side Chat'],
+                  ['use_for_side_chat', '旁白追问'],
                   ['use_for_plan_revise', '方案批注修订'],
                   ['use_for_titles', '会话自动摘要'],
                 ] as const
@@ -194,6 +204,12 @@ export const ToolModelUsagePanel: React.FC<{
         </div>
 
         {/* 4 KPI Cards */}
+        {loadError && (
+          <div className="rounded-lg border px-3 py-2 text-[12.5px] dl-status-warn flex items-center justify-between gap-2" role="status">
+            <span>{loadError}</span>
+            <button type="button" onClick={() => void loadUsage()} className="underline text-[12px] shrink-0">重试</button>
+          </div>
+        )}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           {[
             ['总调用次数', String(data?.summary.calls ?? 0), `本机零外发 ${data?.summary.local_calls ?? 0} 次`],

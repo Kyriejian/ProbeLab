@@ -18,22 +18,58 @@ export const FirstUseStartCard: React.FC<Props> = ({
   onShowToast,
 }) => {
   const [cacheStatus, setCacheStatus] = useState<ReplicationCacheStatus | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+
+  const loadCacheStatus = () => {
+    setLoadFailed(false);
+    api
+      .getReplicationCacheStatus()
+      .then((res) => {
+        setCacheStatus(res);
+        setLoadFailed(false);
+      })
+      .catch(() => {
+        setLoadFailed(true);
+      });
+  };
 
   useEffect(() => {
     let active = true;
     api
       .getReplicationCacheStatus()
       .then((res) => {
-        if (active) setCacheStatus(res);
+        if (active) {
+          setCacheStatus(res);
+          setLoadFailed(false);
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setLoadFailed(true);
+      });
     return () => {
       active = false;
     };
   }, []);
 
-  if (!cacheStatus) return null;
+  if (!cacheStatus) {
+    if (!loadFailed) return null;
+    return (
+      <div
+        className="w-full max-w-[710px] mt-4 rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 text-[12.5px] dl-status-warn"
+        role="status"
+      >
+        <span>离线复算样例状态读取受阻，请确认本机服务运行正常。</span>
+        <button
+          type="button"
+          onClick={loadCacheStatus}
+          className="rounded-md border border-current/30 px-2 py-0.5 text-[12px] font-medium hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+        >
+          重试
+        </button>
+      </div>
+    );
+  }
 
   const ready = cacheStatus.available;
   const paperUrl = cacheStatus.paper_official_url || 'https://journal.r-project.org/articles/RJ-2022-020/';
@@ -58,9 +94,7 @@ export const FirstUseStartCard: React.FC<Props> = ({
             <span
               data-testid="first-use-cache-pill"
               className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border shrink-0 ${
-                ready
-                  ? 'bg-teal-500/14 text-teal-300 border-teal-500/35'
-                  : 'bg-amber-500/14 text-amber-300 border-amber-500/35'
+                ready ? 'dl-status-ok' : 'dl-status-warn'
               }`}
             >
               {ready && <ShieldCheck className="h-3 w-3 shrink-0" />}

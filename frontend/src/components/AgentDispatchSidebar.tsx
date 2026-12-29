@@ -38,6 +38,7 @@ export const AgentDispatchSidebar: React.FC<Props> = ({
 }) => {
   const [snap, setSnap] = useState<DispatchSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
+  const [syncError, setSyncError] = useState(false);
   const [busyKey, setBusyKey] = useState('');
 
   const refresh = useCallback(async (silent = true) => {
@@ -45,8 +46,9 @@ export const AgentDispatchSidebar: React.FC<Props> = ({
     try {
       const data = await api.getHarnessDispatch();
       setSnap(data);
+      setSyncError(false);
     } catch {
-      // ignore transient poll error
+      setSyncError(true);
     } finally {
       setLoading(false);
     }
@@ -120,7 +122,19 @@ export const AgentDispatchSidebar: React.FC<Props> = ({
         </button>
       </div>
 
-      {/* 1. Needs Input (Highest Attention Bucket — Alma Herdr Pattern) */}
+      {syncError && (
+        <button
+          type="button"
+          onClick={() => void refresh(false)}
+          className="w-full rounded-lg border px-2.5 py-1.5 text-left text-[12px] dl-status-warn flex items-center justify-between gap-2"
+          role="status"
+        >
+          <span>状态同步受阻，点击重试</span>
+          <RefreshCw className="h-3 w-3 shrink-0" />
+        </button>
+      )}
+
+      {/* 1. Needs Input (Highest Attention Bucket) */}
       {needsInput.length > 0 && (
         <div className="space-y-1.5">
           <div className="px-1.5 flex items-center gap-1.5 text-[12px] font-medium text-amber-600 dark:text-amber-400">

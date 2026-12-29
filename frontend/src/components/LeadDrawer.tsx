@@ -9,7 +9,7 @@ import {
   Plus,
   RefreshCw,
   Send,
-  Sparkles,
+  Cpu,
   Terminal,
   X,
 } from 'lucide-react';
@@ -157,7 +157,7 @@ export const LeadDrawer: React.FC<Props> = ({
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[14px] font-semibold" style={{ color: 'var(--dl-text)' }}>
             <Crown className="h-4 w-4 text-amber-500" />
-            <span>统帅编排 (Lead Mode)</span>
+            <span>主从编排</span>
           </div>
           <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
             当前主线程：{conversationTitle || '新会话'}
@@ -334,7 +334,7 @@ export const LeadDrawer: React.FC<Props> = ({
                     className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full"
                     style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
                   >
-                    {ch.runtime_kind === 'cli' ? <Terminal className="h-3 w-3 text-indigo-500" /> : <Sparkles className="h-3 w-3" />}
+                    {ch.runtime_kind === 'cli' ? <Terminal className="h-3 w-3 text-indigo-500" /> : <Cpu className="h-3 w-3" />}
                     {ch.agent_label}
                   </span>
                   {ch.isolated && (

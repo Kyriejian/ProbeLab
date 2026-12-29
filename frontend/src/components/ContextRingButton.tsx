@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { EyeOff, Minimize2, Sparkles } from 'lucide-react';
+import { BookOpen, EyeOff, Minimize2 } from 'lucide-react';
 import { api } from '../api';
 import type { ContextUsageInfo } from '../types';
 
@@ -17,6 +17,7 @@ export const ContextRingButton: React.FC<Props> = ({
   onCompactNow,
 }) => {
   const [info, setInfo] = useState<ContextUsageInfo | null>(null);
+  const [loadError, setLoadError] = useState(false);
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -44,18 +45,36 @@ export const ContextRingButton: React.FC<Props> = ({
       return;
     }
     let cancelled = false;
+    setLoadError(false);
     api
       .getContextUsage(conversationId)
       .then((res) => {
-        if (!cancelled) setInfo(res);
+        if (!cancelled) {
+          setInfo(res);
+          setLoadError(false);
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setLoadError(true);
+      });
     return () => {
       cancelled = true;
     };
   }, [conversationId, messageCount]);
 
-  if (!conversationId || !info) return null;
+  if (!conversationId) return null;
+  if (!info) {
+    if (!loadError) return null;
+    return (
+      <span
+        className="text-[11px] px-1.5"
+        style={{ color: 'var(--dl-status-warn)' }}
+        title="上下文占用信息暂不可用"
+      >
+        上下文未知
+      </span>
+    );
+  }
 
   const pct = Math.min(100, Math.max(2, info.percent));
   const r = 7;
@@ -133,7 +152,7 @@ export const ContextRingButton: React.FC<Props> = ({
               </span>
             ) : (
               <span className="inline-flex items-center gap-1">
-                <Sparkles className="h-3.5 w-3.5" style={{ color: info.auto_inject_knowledge ? '#10b981' : undefined }} />
+                <BookOpen className="h-3.5 w-3.5" style={{ color: info.auto_inject_knowledge ? 'var(--dl-status-ok)' : undefined }} />
                 知识代谢：{info.auto_inject_knowledge ? `${info.active_knowledge_cards} 张注入中` : '已暂停'}
               </span>
             )}

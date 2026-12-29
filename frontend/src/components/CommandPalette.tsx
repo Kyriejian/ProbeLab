@@ -23,7 +23,7 @@ import {
   Server,
   Settings,
   ShieldCheck,
-  Sparkles,
+  SlidersHorizontal,
   Sun,
   Target,
   Terminal,
@@ -129,7 +129,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         key: 'act:boards',
         section: '快捷功能',
-        label: '科研看板 (Research Board)',
+        label: '科研看板',
         hint: '多 Agent 并发任务看板：待办 / 进行中 / 审阅 / 完成',
         icon: <KanbanSquare className="h-4 w-4" />,
         run: () => onNavigate('boards'),
@@ -137,7 +137,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         key: 'act:missions',
         section: '快捷功能',
-        label: '科研冲刺 (Missions & 独立盲审验收)',
+        label: '科研冲刺',
         hint: '版本化验收契约、执行器推进与独立 --isolated 逐条打分',
         icon: <Target className="h-4 w-4" />,
         run: () => onNavigate('missions'),
@@ -145,7 +145,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         key: 'act:plans',
         section: '快捷功能',
-        label: '方案编排 (Plan Weave & 行内批注)',
+        label: '方案编排',
         hint: '逐行实验方案审阅批注、一键修订与文件落盘 DAG 门控',
         icon: <FileCheck2 className="h-4 w-4" />,
         run: () => onNavigate('plans'),
@@ -153,7 +153,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         key: 'act:projects',
         section: '快捷功能',
-        label: '项目总控台 (Project Pipeline & 知识代谢)',
+        label: '项目总控',
         hint: '6 阶段科研进度看板、投稿合规清单与持续知识代谢',
         icon: <FolderKanban className="h-4 w-4" />,
         run: () => onNavigate('projects'),
@@ -161,7 +161,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         key: 'act:brainstorm',
         section: '快捷功能',
-        label: '头脑风暴 (Brainstorm Studio)',
+        label: '头脑风暴',
         hint: '多维假说发散、多模型圆桌与审稿对抗 Elo',
         icon: <Lightbulb className="h-4 w-4" />,
         run: () => onNavigate('brainstorm'),
@@ -181,7 +181,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         key: 'act:discovery',
         section: '快捷功能',
-        label: '自主探索空间 (Auto-Discovery)',
+        label: '自主探索',
         hint: '五智能体闭环与研究方向探索树',
         icon: <Compass className="h-4 w-4" />,
         run: () => onNavigate('auto_discovery'),
@@ -201,7 +201,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         key: 'act:paper',
         section: '快捷功能',
-        label: '论文工坊 2.0 (Paper Studio)',
+        label: '论文工坊',
         hint: '数据图资产管理、视觉读图起草与审稿/BibTeX 核验',
         icon: <BookOpen className="h-4 w-4" />,
         run: () => onNavigate('paper'),
@@ -217,7 +217,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         key: 'act:skills',
         section: '快捷功能',
-        label: '技能中心 (Skills Lab)',
+        label: '技能中心',
         hint: '管理与挂载本地 SKILL.md 科研技能包',
         icon: <Blocks className="h-4 w-4" />,
         run: () => onNavigate('skills'),
@@ -255,7 +255,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             {
               key: 'quick:sidechat',
               section: '瞬时操作' as const,
-              label: '切换旁白研究抽屉 (Side Chat)',
+              label: '切换旁白追问抽屉',
               hint: '携带主线程上下文追问而不污染主对话',
               shortcut: 'Ctrl+Alt+S',
               icon: <MessageSquareDashed className="h-4 w-4" />,
@@ -345,7 +345,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             section: '科研工作流模式',
             label: `${m.label_zh} (${m.name})`,
             hint: m.heading,
-            icon: <Sparkles className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />,
+            icon: <SlidersHorizontal className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />,
             run: () => onNewSession('focused', m.id),
           });
         }
@@ -417,7 +417,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex items-start justify-center pt-[11vh] px-4 bg-black/32 backdrop-blur-[5px] ${
+      className={`fixed inset-0 z-50 flex items-start justify-center pt-[11vh] px-4 bg-black/40 ${
         closing ? 'dl-overlay-out' : 'dl-overlay-in'
       }`}
       onClick={onClose}
@@ -427,7 +427,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         aria-modal="true"
         aria-label="全局搜索与快捷跳转"
         onClick={(e) => e.stopPropagation()}
-        className={`dl-popover w-full max-w-[600px] rounded-[22px] overflow-hidden ${
+        className={`dl-popover w-full max-w-[600px] rounded-2xl overflow-hidden ${
           closing ? 'dl-sheet-out' : 'dl-sheet-in'
         }`}
       >
@@ -545,7 +545,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)', color: 'var(--dl-text-muted)' }}
         >
           <span>↑↓ 选择 · Enter 执行 · Esc 关闭</span>
-          <span>ProbeLab × Alma Harness</span>
+          <span>ProbeLab 工作台</span>
         </div>
       </div>
     </div>

@@ -8,7 +8,7 @@ import {
   Lightbulb,
   Loader2,
   MessageSquare,
-  Sparkles,
+  BookMarked,
   Target,
   Terminal,
 } from 'lucide-react';
@@ -25,7 +25,7 @@ interface Props {
 }
 
 const KIND_ICON: Record<ReferenceKind, React.ReactNode> = {
-  knowledge: <Sparkles className="h-3.5 w-3.5 text-emerald-500 shrink-0" />,
+  knowledge: <BookMarked className="h-3.5 w-3.5 text-emerald-500 shrink-0" />,
   file: <FileText className="h-3.5 w-3.5 text-sky-500 shrink-0" />,
   paper: <BookOpen className="h-3.5 w-3.5 text-violet-500 shrink-0" />,
   figure: <FileBarChart2 className="h-3.5 w-3.5 text-amber-500 shrink-0" />,

@@ -22,7 +22,7 @@ import {
   Presentation,
   RefreshCw,
   Save,
-  Sparkles,
+  SlidersHorizontal,
   Terminal as TerminalIcon,
   Trash2,
   Upload,
@@ -32,6 +32,7 @@ import { api } from '../api';
 import type { PptxPreviewData, WorkspaceChangesResponse, WorkspaceFileContent, WorkspaceFileItem } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { LazyBoundary } from './LazyBoundary';
+import { useDialog } from './ui';
 
 const MeshViewer = React.lazy(() => import('./viewers/MeshViewer').then((m) => ({ default: m.MeshViewer })));
 const MoleculeViewer = React.lazy(() => import('./viewers/MoleculeViewer').then((m) => ({ default: m.MoleculeViewer })));
@@ -210,6 +211,7 @@ export const SplitFileWorkbench: React.FC<Props> = ({
   refreshSignal,
   initialTab = 'preview',
 }) => {
+  const { confirm, prompt } = useDialog();
   const [files, setFiles] = useState<WorkspaceFileItem[]>([]);
   const [cwd, setCwd] = useState('');
   const [fileData, setFileData] = useState<WorkspaceFileContent | null>(null);
@@ -320,7 +322,12 @@ export const SplitFileWorkbench: React.FC<Props> = ({
   };
 
   const handleCreateFile = async () => {
-    const name = window.prompt('输入新建文件路径（如 notes/summary.md 或 scripts/exp.py）：');
+    const name = await prompt({
+      title: '新建工作区文件',
+      description: '输入相对文件路径，如 notes/summary.md 或 scripts/exp.py',
+      placeholder: 'notes/summary.md',
+      confirmLabel: '创建',
+    });
     if (!name?.trim()) return;
     await api.writeFile(conversationId, name.trim(), '');
     await loadTree();
@@ -550,7 +557,13 @@ export const SplitFileWorkbench: React.FC<Props> = ({
                         type="button"
                         onClick={async (e) => {
                           e.stopPropagation();
-                          if (!window.confirm(`确认删除 ${item.path}？`)) return;
+                          const ok = await confirm({
+                            title: `删除文件 ${item.path}？`,
+                            description: '删除后无法从工作区直接恢复。',
+                            confirmLabel: '确认删除',
+                            danger: true,
+                          });
+                          if (!ok) return;
                           await api.deleteFile(conversationId, item.path);
                           if (selectedPath === item.path) onSelectPath(null);
                           loadTree();
@@ -630,7 +643,7 @@ export const SplitFileWorkbench: React.FC<Props> = ({
                     className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 hover:bg-[var(--dl-hover)]"
                     style={{ borderColor: 'var(--dl-border-strong)' }}
                   >
-                    <Sparkles className="h-3.5 w-3.5" /> 转 SVG
+                    <SlidersHorizontal className="h-3.5 w-3.5" /> 转 SVG
                   </button>
                 )}
                 <a
@@ -775,7 +788,7 @@ export const SplitFileWorkbench: React.FC<Props> = ({
                   className="inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-[14px] font-medium transition hover:opacity-90"
                   style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
                 >
-                  {seeding ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                  {seeding ? <Loader2 className="h-4 w-4 animate-spin" /> : <Box className="h-4 w-4" />}
                   生成 3D 分子 / 医学体数据 / 网格示例
                 </button>
               </div>

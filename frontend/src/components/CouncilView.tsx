@@ -10,7 +10,6 @@ import {
   MessageSquare,
   Scale,
   ShieldCheck,
-  Sparkles,
   Terminal,
   Users,
   XCircle,
@@ -258,7 +257,7 @@ export const CouncilView: React.FC<CouncilViewProps> = ({ council, showSynthesis
         >
           <div className="flex items-center justify-between gap-2 text-[13px] font-semibold" style={{ color: 'var(--dl-text)' }}>
             <span className="inline-flex items-center gap-1.5">
-              <Sparkles className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+              <Scale className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
               圆桌综合裁决
             </span>
             {council.synthesizer_name && (
