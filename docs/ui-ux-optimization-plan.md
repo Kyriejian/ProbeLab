@@ -1,6 +1,6 @@
 # ProbeLab UI 交互界面优化方案与设计规范
 
-> 文档版本：v1.0（基于 `legion/golf` 独立工作区代码审计与本次改造结果）
+> 文档版本：v2.0（Round 2：完成对标 `yetone/alma` 原生桌面端源码的设计参数与交互精修；基于 `legion/golf` 独立工作区）
 > 目标范围：`frontend/`（核心业务流程与后端接口零破坏，未触碰 `backend/`）
 
 ---
@@ -136,6 +136,21 @@
 | **P1** | 工作室页面 `<h1>` 字号与圆角阶梯收敛、清除剩余 `backdrop-blur` | ✅ 已完成 |
 | **P2** | 将各工作室页面现有的复杂手写顶栏/空状态/错误条逐步替换为 `PageHeader`、`EmptyState`、`StatusBanner` 组件实例 | ⏳ 后续迭代 |
 | **P2** | 针对 `PaperStudio`（2600+ 行）、`ProjectHub`（2400+ 行）、`SettingsModal`（2300+ 行）做进一步的组件拆分与视觉截图回归测试 | ⏳ 后续迭代 |
+
+### 1.1 Round 2 对标参考源码的架构与交互升级对照表
+
+基于只读拆解 `yetone/alma`（`desktop-native/internal/theme/theme.go`、`ccw_chatwidth.go`、`w5_codeblock.go`、`composer.go`、`settings_grid.go`、`palette.go`、`artifacts_dock.go`、`messages_tool.go`），提取核心设计参数并完成无贴牌化内化改造：
+
+| 维度 | 参考源码真实参数 | ProbeLab Round 2 落地结果 | 对应文件 |
+| --- | --- | --- | --- |
+| **双层表面与色板** | 亮色 `#f4f4f6` 微灰侧栏 + `#ffffff` 卡片 + `#e3e3e8` 细线 + `#1c1c21` 石墨字；暗色中性炭灰 `#1a1a1e` / `#232327` / `#333339` / `#ededf1`；柔和夜读 `#222226` / `#2a2a2f` / `#e2e2e7` | 全面校准 `:root` / `.dark` 与 `theme.ts`，新增 `soft-dark`「柔和夜读」预设，消除暗色蓝偏与汉字纯黑光晕 | `index.css`、`theme.ts` |
+| **细线优先、去脏阴影** | Composer 与卡片“No shadow: hairline border parts it from the chat” | `--dl-composer-shadow: none`，改用 `1px` 细线边框并在聚焦时温和加深，移除 `ProjectHub` 阶段卡外框阴影 | `index.css`、`theme.ts`、`ProjectHub.tsx` |
+| **超细滚动条** | 8px 轨道 + 2px 透明内衬 (`background-clip: padding-box`)，实际可见 4px | 全局滚动条升级为 4px 可见细滑块 | `index.css` |
+| **阅读列宽** | `ccwWidths.standard = 820`（正文约 `735px`）居中单列 | 对话流、首页英雄区、Composer 与实时流提示统一对齐 `max-w-[820px]` | `App.tsx`、`FirstUseStartCard.tsx` |
+| **无边框代码块与复制** | `rgba(fg, 0.035/0.05)` 柔色底、`10px` 圆角、无边框、左上角语言名、右上角悬停显现复制 | 重写 `.research-prose pre` 并于 `MarkdownRenderer` 注入无干扰语言标签与悬停复制按钮；表格改用极简水平分割线 | `index.css`、`MarkdownRenderer.tsx` |
+| **消息流与工具调用** | 低噪单行折叠行、Bash 块 `$ command` + 细线分割 + `max-h-[234px]` 滚动输出、操作栏悬停显现 | 重构 `ToolPartCard`、`CliRunCard`、`ReasoningAccordion` 为极简低噪行，状态色全面接入 `--dl-status-*`，非最新回复操作栏默认隐藏、悬停/聚焦显现 | `MessageStream.tsx` |
+| **极简顶栏与右侧工作台** | 紧凑顶栏；右侧分栏 `border-l` 细线 + 微灰底色 + 紧凑无框 Tab 条 | 顶栏收敛至 `h-11`（`44px`），空态隐藏底线、移除冗余首字母装饰；`SplitFileWorkbench` 与抽屉统一细线与 `rounded-xl` 卡片 | `App.tsx`、`SplitFileWorkbench.tsx`、`LeadDrawer.tsx`、`SideChatDrawer.tsx` |
+| **命令面板与设置栅格** | 命令面板 `max-w-[640px]`、`13px` 圆角、紧凑行与 `--sel` 选中底色；设置页 `max-w-[880px]` 单列、`sgRadius = 12px` | `CommandPalette` 对齐 `640px`/`13px`；`SettingsModal` 内容区收敛为居中 `max-w-[880px]`；全站 104 处 `rounded-3xl`/`rounded-2xl` 卡片统一收口至 `rounded-xl`（`12px`） | `CommandPalette.tsx`、`SettingsModal.tsx`、`pages/*.tsx` |
 
 ### 2. 可量化验收清单
 - [x] `npm --prefix frontend run build`（`tsc -b && vite build`）0 错误通过
