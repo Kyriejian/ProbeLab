@@ -3,6 +3,7 @@ import { ArrowUp, Copy, Loader2, MessageSquareDashed, Trash2, X } from 'lucide-r
 import { api } from '../api';
 import type { PublicConfig } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { EmptyState, IconButton } from './ui';
 
 interface SideTurn {
   id: string;
@@ -94,49 +95,46 @@ export const SideChatDrawer: React.FC<Props> = ({
       style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
     >
       <div
-        className="px-4 py-3 border-b space-y-2"
+        className="px-4 py-3 border-b space-y-2 shrink-0"
         style={{ borderColor: 'var(--dl-border)' }}
       >
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-[14px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-              <MessageSquareDashed className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+              <MessageSquareDashed className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
               <span>旁白追问</span>
             </div>
-            <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+            <div className="text-[12px] truncate mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
               携带「{conversationTitle || '当前会话'}」上下文 · 不污染主实验流
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
             {turns.length > 0 && (
-              <button
-                type="button"
+              <IconButton
+                size="sm"
+                danger
+                label="清空旁白"
+                icon={<Trash2 className="h-3.5 w-3.5" />}
                 onClick={() => setTurns([])}
-                className="p-1.5 rounded-lg hover:bg-[var(--dl-hover)]"
-                style={{ color: 'var(--dl-text-muted)' }}
-                title="清空旁白"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              />
             )}
-            <button
-              type="button"
+            <IconButton
+              size="sm"
+              label="关闭旁白 (Ctrl+Alt+S)"
+              icon={<X className="h-4 w-4" />}
               onClick={onClose}
-              className="p-1.5 rounded-lg hover:bg-[var(--dl-hover)]"
-              style={{ color: 'var(--dl-text-muted)' }}
-              title="关闭旁白 (Ctrl+Alt+S)"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            />
           </div>
         </div>
         {poolOptions.length > 0 && (
           <div className="flex items-center gap-2 text-[12px]">
-            <span style={{ color: 'var(--dl-text-muted)' }}>旁白模型</span>
+            <span className="shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+              模型
+            </span>
             <select
               value={modelProfileId}
               onChange={(e) => setModelProfileId(e.target.value)}
-              className="flex-1 rounded-lg border px-2 py-1 text-[12px] outline-none"
+              className="flex-1 h-[28px] rounded-lg border px-2 text-[12px] outline-none"
               style={{
                 backgroundColor: 'var(--dl-card)',
                 borderColor: 'var(--dl-border)',
@@ -156,46 +154,45 @@ export const SideChatDrawer: React.FC<Props> = ({
 
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
         {turns.length === 0 ? (
-          <div
-            className="rounded-xl p-3.5 border border-dashed space-y-1.5 text-[13px]"
-            style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
-          >
-            <div className="flex items-center gap-1.5 font-medium" style={{ color: 'var(--dl-text)' }}>
-              <MessageSquareDashed className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
-              <span>随时在主线旁追问</span>
-            </div>
-            <p style={{ color: 'var(--dl-text-muted)' }}>
-              核对公式推导、查证术语口径、检查代码边界或追问某篇参考文献细节，所有讨论仅留在旁白抽屉，不打断主科研线程。
-            </p>
+          <div className="h-full flex items-center justify-center">
+            <EmptyState
+              compact
+              icon={<MessageSquareDashed className="h-6 w-6" />}
+              title="随时在主线旁追问"
+              description="核对公式推导、查证术语口径或追问文献细节，所有讨论仅留在旁白抽屉，不打断主科研线程。"
+            />
           </div>
         ) : (
           turns.map((t) => (
             <div key={t.id} className={t.role === 'user' ? 'flex justify-end' : 'space-y-1.5'}>
               {t.role === 'user' ? (
                 <div
-                  className="rounded-2xl px-3.5 py-2 text-[13.5px] max-w-[88%]"
+                  className="rounded-xl px-3 py-2 text-[13px] max-w-[88%]"
                   style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
                 >
                   {t.content}
                 </div>
               ) : (
                 <div
-                  className="dl-card rounded-xl p-3 space-y-2 text-[13px]"
-                  style={{ borderColor: 'var(--dl-border)' }}
+                  className="rounded-xl border p-3 space-y-2 text-[13px]"
+                  style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
                 >
                   <MarkdownRenderer content={t.content} />
-                  <div className="flex items-center justify-between pt-1 border-t text-[11.5px]" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}>
-                    <span>{t.model || '旁白追问'}</span>
+                  <div
+                    className="flex items-center justify-between pt-1.5 border-t text-[11.5px]"
+                    style={{ borderColor: 'var(--dl-border-soft)', color: 'var(--dl-text-muted)' }}
+                  >
+                    <span className="font-mono truncate">{t.model || '旁白追问'}</span>
                     <button
                       type="button"
                       onClick={() => {
                         onInsertToComposer(t.content);
                         onShowToast('已将旁白结论带入主输入框');
                       }}
-                      className="inline-flex items-center gap-1 hover:underline"
-                      style={{ color: 'var(--dl-accent)' }}
+                      className="dl-btn dl-btn-sm dl-btn-ghost h-[24px] px-1.5 text-[11.5px] shrink-0"
                     >
-                      <Copy className="h-3 w-3" /> 带入主对话
+                      <Copy className="h-3 w-3" />
+                      <span>带入主对话</span>
                     </button>
                   </div>
                 </div>
@@ -204,7 +201,7 @@ export const SideChatDrawer: React.FC<Props> = ({
           ))
         )}
         {sending && (
-          <div className="flex items-center gap-2 text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
+          <div className="flex items-center gap-2 text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
             <Loader2 className="h-3.5 w-3.5 animate-spin" /> 旁白思考中…
           </div>
         )}
@@ -213,32 +210,36 @@ export const SideChatDrawer: React.FC<Props> = ({
 
       <form
         onSubmit={handleSend}
-        className="p-3 border-t flex items-center gap-2"
+        className="p-3 border-t shrink-0"
         style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-bg)' }}
       >
-        <input
-          ref={inputRef}
-          type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="快速追问概念、公式或细节…"
-          disabled={sending}
-          className="flex-1 rounded-xl px-3 py-2 text-[13.5px] border outline-none"
+        <div
+          className="flex items-center gap-1.5 rounded-xl border h-[38px] pl-3 pr-1.5 dl-interactive focus-within:border-[var(--dl-border-strong)]"
           style={{
-            backgroundColor: 'var(--dl-subtle)',
+            backgroundColor: 'var(--dl-card)',
             borderColor: 'var(--dl-border)',
-            color: 'var(--dl-text)',
           }}
-        />
-        <button
-          type="submit"
-          disabled={sending || !input.trim()}
-          className="h-9 w-9 rounded-xl flex items-center justify-center shrink-0 transition disabled:opacity-45"
-          style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
-          title="发送旁白追问"
         >
-          <ArrowUp className="h-4 w-4" />
-        </button>
+          <input
+            ref={inputRef}
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="快速追问概念、公式或细节…"
+            disabled={sending}
+            className="dl-input-bare flex-1 min-w-0 bg-transparent text-[13px] outline-none"
+            style={{ color: 'var(--dl-text)' }}
+          />
+          <button
+            type="submit"
+            disabled={sending || !input.trim()}
+            aria-label="发送旁白追问"
+            className="h-7 w-7 rounded-lg flex items-center justify-center shrink-0 dl-interactive disabled:opacity-40"
+            style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+          >
+            <ArrowUp className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </form>
     </aside>
   );

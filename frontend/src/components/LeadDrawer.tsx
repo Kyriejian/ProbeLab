@@ -1,19 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  CheckCircle2,
   Copy,
+  Cpu,
   Crown,
   ExternalLink,
-  EyeOff,
   Loader2,
-  Plus,
   RefreshCw,
   Send,
-  Cpu,
   Terminal,
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { Badge, EmptyState, IconButton, ToggleSwitch } from './ui';
 import type { CliAgentPublic, LeadStatusResponse, PublicConfig } from '../types';
 
 interface Props {
@@ -49,6 +47,9 @@ const ROLE_PRESETS = [
     brief: '请检索近期相关论文，重点寻找与当前假说冲突的阴性结果、边界条件与更强基准方法，附 DOI 核验。',
   },
 ];
+
+const inputCls =
+  'w-full rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none dl-interactive bg-[var(--dl-card)] border-[var(--dl-border)] text-[var(--dl-text)] focus:border-[var(--dl-border-strong)]';
 
 export const LeadDrawer: React.FC<Props> = ({
   open,
@@ -109,7 +110,7 @@ export const LeadDrawer: React.FC<Props> = ({
     for (const a of cliAgents.filter((x) => x.enabled)) {
       opts.push({
         key: `cli:${a.id}`,
-        label: `CLI · ${a.name}${a.detected ? ' (本机就绪)' : ''}`,
+        label: `CLI · ${a.name}${a.detected ? ' (就绪)' : ''}`,
       });
     }
     return opts;
@@ -149,75 +150,63 @@ export const LeadDrawer: React.FC<Props> = ({
 
   return (
     <aside
-      className="w-[392px] max-w-[94vw] h-full shrink-0 border-l flex flex-col dl-slide-right"
+      className="w-[384px] max-w-[94vw] h-full shrink-0 border-l flex flex-col dl-slide-right"
       style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
     >
       {/* Header */}
-      <div className="px-4 py-3 border-b flex items-center justify-between gap-2" style={{ borderColor: 'var(--dl-border)' }}>
+      <div className="px-4 py-3 border-b flex items-center justify-between gap-2 shrink-0" style={{ borderColor: 'var(--dl-border)' }}>
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[14px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-            <Crown className="h-4 w-4 text-amber-500" />
+            <Crown className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
             <span>主从编排</span>
           </div>
-          <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+          <div className="text-[12px] truncate mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
             当前主线程：{conversationTitle || '新会话'}
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
+          <IconButton
+            size="sm"
+            label="刷新子线程汇报"
+            icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
             onClick={() => void fetchStatus(false)}
-            className="p-1.5 rounded-lg hover:bg-[var(--dl-hover)]"
-            style={{ color: 'var(--dl-text-muted)' }}
-            title="刷新子线程汇报"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-          <button
-            type="button"
+          />
+          <IconButton
+            size="sm"
+            label="关闭主从编排"
+            icon={<X className="h-4 w-4" />}
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-[var(--dl-hover)]"
-            style={{ color: 'var(--dl-text-muted)' }}
-            title="关闭统帅编排"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          />
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-4">
-        {/* Status Summary Strip */}
-        <div className="grid grid-cols-3 gap-2 text-center">
-          {[
-            ['待审批', status?.counts.needs_you || 0, '#d97706'],
-            ['并行中', status?.counts.working || 0, '#2563eb'],
-            ['已回报', status?.counts.finished || 0, '#059669'],
-          ].map(([label, val, col]) => (
-            <div
-              key={String(label)}
-              className="rounded-xl border py-2 px-2"
-              style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
-            >
-              <div className="text-[16px] font-semibold font-mono" style={{ color: String(col) }}>
-                {val}
-              </div>
-              <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
-                {label}
-              </div>
-            </div>
-          ))}
-        </div>
+      {/* Quiet Single-Line Status Strip */}
+      <div
+        className="px-4 py-2 border-b text-[12px] dl-tabular flex items-center gap-2 shrink-0"
+        style={{ borderColor: 'var(--dl-border-soft)', color: 'var(--dl-text-muted)' }}
+      >
+        <span>
+          待审批 <strong className="font-semibold" style={{ color: 'var(--dl-text)' }}>{status?.counts.needs_you || 0}</strong>
+        </span>
+        <span aria-hidden="true">·</span>
+        <span>
+          并行中 <strong className="font-semibold" style={{ color: 'var(--dl-text)' }}>{status?.counts.working || 0}</strong>
+        </span>
+        <span aria-hidden="true">·</span>
+        <span>
+          已回报 <strong className="font-semibold" style={{ color: 'var(--dl-text)' }}>{status?.counts.finished || 0}</strong>
+        </span>
+      </div>
 
-        {/* Spawn Child / Blind Reviewer Form */}
+      <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5">
+        {/* Spawn Child Form (borderless hairline section) */}
         <form
           onSubmit={handleSpawn}
-          className="dl-card rounded-xl p-3 space-y-2.5"
+          className="space-y-2.5 pb-4 border-b"
+          style={{ borderColor: 'var(--dl-border)' }}
         >
-          <div className="flex items-center justify-between">
-            <span className="text-[13px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-              <Plus className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
-              派发并发子智能体 / 独立盲审
-            </span>
+          <div className="text-[12.5px] font-medium" style={{ color: 'var(--dl-text)' }}>
+            派发并发子智能体 / 独立盲审
           </div>
 
           <div className="flex flex-wrap gap-1.5">
@@ -230,8 +219,7 @@ export const LeadDrawer: React.FC<Props> = ({
                   setBrief(p.brief);
                   setIsolated(p.isolated);
                 }}
-                className="text-[11.5px] px-2 py-0.5 rounded-full border hover:bg-[var(--dl-hover)] transition"
-                style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                className="dl-btn dl-btn-sm dl-btn-outline h-[24px] px-2 text-[11.5px]"
               >
                 {p.isolated ? '盲审 · ' : ''}
                 {p.label}
@@ -243,22 +231,19 @@ export const LeadDrawer: React.FC<Props> = ({
             value={roleTitle}
             onChange={(e) => setRoleTitle(e.target.value)}
             placeholder="子线程角色 / 任务名（如：独立统计审稿人）"
-            className="w-full rounded-xl border px-3 py-1.5 text-[13px] outline-none"
-            style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+            className={`${inputCls} h-[32px]`}
           />
           <textarea
             rows={3}
             value={brief}
             onChange={(e) => setBrief(e.target.value)}
             placeholder="任务简报：说明目标、数据范围与验收标准…"
-            className="w-full rounded-xl border px-3 py-1.5 text-[12.5px] outline-none resize-none"
-            style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+            className={`${inputCls} resize-none`}
           />
           <select
             value={engineKey}
             onChange={(e) => setEngineKey(e.target.value)}
-            className="w-full rounded-xl border px-2.5 py-1.5 text-[12.5px] outline-none"
-            style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+            className={`${inputCls} h-[32px]`}
           >
             {engineOptions.map((o) => (
               <option key={o.key} value={o.key}>
@@ -267,21 +252,21 @@ export const LeadDrawer: React.FC<Props> = ({
             ))}
           </select>
 
-          <label className="flex items-center gap-2 text-[12px] cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
-            <input
-              type="checkbox"
+          <div className="flex items-center justify-between gap-3 py-0.5">
+            <span className="text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+              盲审隔离（<code className="font-mono text-[11.5px]">--isolated</code>）
+            </span>
+            <ToggleSwitch
               checked={isolated}
-              onChange={(e) => setIsolated(e.target.checked)}
-              className="accent-violet-600"
+              onChange={setIsolated}
+              ariaLabel="启用盲审隔离"
             />
-            <EyeOff className="h-3.5 w-3.5 text-violet-500 shrink-0" />
-            <span>启用 --isolated 盲审隔离（屏蔽项目记忆与父线程偏见）</span>
-          </label>
+          </div>
 
           <button
             type="submit"
             disabled={spawning || !conversationId || !roleTitle.trim() || !brief.trim()}
-            className="dl-interactive dl-btn-primary w-full inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-[13px] font-medium disabled:opacity-45"
+            className="dl-btn dl-btn-primary w-full h-[32px]"
           >
             {spawning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
             <span>{isolated ? '派发独立盲审线程' : '立即派发子线程执行'}</span>
@@ -290,78 +275,76 @@ export const LeadDrawer: React.FC<Props> = ({
 
         {/* Spawned Child Threads */}
         <div className="space-y-2">
-          <div className="text-[12px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
-            旗下子线程 ({status?.children.length || 0})
+          <div className="flex items-center justify-between text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+            <span className="font-medium">旗下子线程</span>
+            <span className="dl-tabular">{status?.children.length || 0}</span>
           </div>
           {!status?.children.length ? (
-            <div
-              className="rounded-xl border border-dashed p-4 text-center text-[12.5px]"
-              style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
-            >
-              还没有子线程。点击上方快捷角色即可并发开启盲审或对照实验。
-            </div>
+            <EmptyState
+              compact
+              title="还没有子线程"
+              description="选择上方预设角色或填写简报即可并发派发。"
+            />
           ) : (
-            status.children.map((ch) => (
-              <div
-                key={ch.conversation_id}
-                className="dl-card rounded-xl p-3 space-y-1.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {ch.state === 'working' ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-500 shrink-0" />
-                    ) : ch.state === 'needs_you' ? (
-                      <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
-                    ) : (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
-                    )}
-                    <span className="text-[13px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
-                      {ch.title}
-                    </span>
+            <div
+              className="rounded-xl border overflow-hidden dl-hairline-list"
+              style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+            >
+              {status.children.map((ch) => (
+                <div key={ch.conversation_id} className="px-3 py-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Badge
+                        variant={ch.state === 'working' ? 'info' : ch.state === 'needs_you' ? 'warn' : 'ok'}
+                        dot
+                        size="sm"
+                      >
+                        {ch.state === 'working'
+                          ? `${ch.elapsed_s}s`
+                          : ch.state === 'needs_you'
+                            ? '待批'
+                            : '完成'}
+                      </Badge>
+                      <span className="text-[12.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                        {ch.title}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenChildConversation(ch.conversation_id)}
+                      className="dl-btn dl-btn-sm dl-btn-ghost h-[24px] px-1.5 text-[11.5px] shrink-0"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      <span>进入</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onOpenChildConversation(ch.conversation_id)}
-                    className="inline-flex items-center gap-1 text-[11.5px] px-2 py-0.5 rounded-lg border hover:bg-[var(--dl-hover)] shrink-0"
-                    style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
-                  >
-                    <ExternalLink className="h-3 w-3" /> 进入
-                  </button>
-                </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <span
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full"
-                    style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
-                  >
-                    {ch.runtime_kind === 'cli' ? <Terminal className="h-3 w-3 text-indigo-500" /> : <Cpu className="h-3 w-3" />}
-                    {ch.agent_label}
-                  </span>
-                  {ch.isolated && (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-violet-500/14 text-violet-700 dark:text-violet-300">
-                      <EyeOff className="h-3 w-3" /> 盲审隔离
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                    <span className="inline-flex items-center gap-1">
+                      {ch.runtime_kind === 'cli' ? <Terminal className="h-3 w-3" /> : <Cpu className="h-3 w-3" />}
+                      {ch.agent_label}
                     </span>
-                  )}
-                  {ch.state === 'working' && (
-                    <span className="font-mono text-sky-600 dark:text-sky-300">{ch.elapsed_s}s</span>
+                    {ch.isolated && (
+                      <Badge size="sm">盲审隔离</Badge>
+                    )}
+                  </div>
+
+                  {ch.last_summary && (
+                    <p className="text-[12px] line-clamp-2" style={{ color: 'var(--dl-text-secondary)' }}>
+                      {ch.last_summary}
+                    </p>
                   )}
                 </div>
-
-                {ch.last_summary && (
-                  <p className="text-[12px] line-clamp-2" style={{ color: 'var(--dl-text-secondary)' }}>
-                    {ch.last_summary}
-                  </p>
-                )}
-              </div>
-            ))
+              ))}
+            </div>
           )}
         </div>
 
         {/* Live <lead-report> Digest */}
         {status && status.children.length > 0 && (
-          <div className="dl-card rounded-xl p-3 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] font-semibold font-mono" style={{ color: 'var(--dl-text)' }}>
+          <div className="space-y-2 pt-2 border-t" style={{ borderColor: 'var(--dl-border)' }}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] font-medium font-mono" style={{ color: 'var(--dl-text)' }}>
                 &lt;lead-report&gt; 实时汇总
               </span>
               <button
@@ -370,15 +353,15 @@ export const LeadDrawer: React.FC<Props> = ({
                   onInjectReportToComposer(status.report_markdown);
                   onShowToast('已将 <lead-report> 汇总带入主输入框');
                 }}
-                className="inline-flex items-center gap-1 text-[12px] font-medium hover:underline"
-                style={{ color: 'var(--dl-accent)' }}
+                className="dl-btn dl-btn-sm dl-btn-ghost h-[24px] px-2 text-[11.5px]"
               >
-                <Copy className="h-3 w-3" /> 带入主对话综合
+                <Copy className="h-3 w-3" />
+                <span>带入主对话</span>
               </button>
             </div>
             <pre
-              className="text-[11.5px] leading-relaxed whitespace-pre-wrap max-h-44 overflow-y-auto rounded-xl p-2.5"
-              style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+              className="text-[11.5px] leading-relaxed whitespace-pre-wrap max-h-44 overflow-y-auto rounded-lg p-2.5"
+              style={{ backgroundColor: 'var(--dl-code-bg)', color: 'var(--dl-text-secondary)' }}
             >
               {status.report_markdown}
             </pre>
