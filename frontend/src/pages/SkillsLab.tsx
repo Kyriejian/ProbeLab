@@ -157,7 +157,7 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
 
       {/* Expandable Drawers */}
       {importTab === 'mount' && (
-        <div className="dl-card dl-fade-up rounded-3xl p-5 space-y-4">
+        <div className="dl-card dl-fade-up rounded-xl p-5 space-y-4">
           <div className="text-[15px] font-semibold">挂载本机 SKILL.md 技能目录</div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {suggestedDirs.map((d) => {
@@ -166,7 +166,7 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
               return (
                 <div
                   key={d.path}
-                  className="rounded-2xl border p-3.5 flex items-center justify-between gap-3"
+                  className="rounded-xl border p-3.5 flex items-center justify-between gap-3"
                   style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-subtle)' }}
                 >
                   <div className="min-w-0">
@@ -228,7 +228,7 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
       )}
 
       {importTab === 'github' && (
-        <div className="dl-card dl-fade-up rounded-3xl p-5 space-y-3">
+        <div className="dl-card dl-fade-up rounded-xl p-5 space-y-3">
           <div className="text-[15px] font-semibold">从公开 GitHub 仓库拉取技能</div>
           <div className="flex gap-2">
             <input
@@ -253,10 +253,10 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
       )}
 
       {importTab === 'zip' && (
-        <div className="dl-card dl-fade-up rounded-3xl p-5 space-y-3">
+        <div className="dl-card dl-fade-up rounded-xl p-5 space-y-3">
           <div className="text-[15px] font-semibold">上传技能 ZIP 压缩包（≤ 16 MiB）</div>
           <label
-            className="flex items-center justify-center gap-2 rounded-2xl border border-dashed py-7 text-[14px] cursor-pointer transition hover:bg-[var(--dl-hover)]"
+            className="flex items-center justify-center gap-2 rounded-xl border border-dashed py-7 text-[14px] cursor-pointer transition hover:bg-[var(--dl-hover)]"
             style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text-secondary)' }}
           >
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
@@ -267,7 +267,7 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
       )}
 
       {preview && (
-        <div className="dl-card rounded-3xl p-5 space-y-3.5">
+        <div className="dl-card rounded-xl p-5 space-y-3.5">
           <div className="flex items-center justify-between flex-wrap gap-2 text-[14px]">
             <div>
               识别 <strong>{preview.total}</strong> 个，可安装 <strong>{preview.installable}</strong> 个，跳过 {preview.skipped} 个
@@ -315,7 +315,7 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
 
       {message && (
         <div
-          className={`rounded-2xl border px-4 py-3 text-[14px] flex items-center gap-2 ${
+          className={`rounded-xl border px-4 py-3 text-[14px] flex items-center gap-2 ${
             message.ok
               ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
               : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
@@ -333,7 +333,7 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="搜索技能名称或学科关键词（如 rdkit / scanpy / slides）…"
-          className="w-full rounded-2xl border pl-10 pr-4 py-2.5 text-[14px] outline-none"
+          className="w-full rounded-xl border pl-10 pr-4 py-2.5 text-[14px] outline-none"
           style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
         />
       </div>
@@ -343,7 +343,7 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
         {skills.map((sk) => (
           <div
             key={sk.slug}
-            className={`dl-card rounded-2xl p-4 flex flex-col justify-between gap-3.5 transition ${
+            className={`dl-card rounded-xl p-4 flex flex-col justify-between gap-3.5 transition ${
               sk.enabled ? 'hover:border-[var(--dl-border-strong)]' : 'opacity-55'
             }`}
           >
@@ -412,7 +412,7 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="dl-popover dl-pop-in w-full max-w-3xl max-h-[84vh] rounded-3xl flex flex-col overflow-hidden"
+            className="dl-popover dl-pop-in w-full max-w-3xl max-h-[84vh] rounded-xl flex flex-col overflow-hidden"
           >
             <div
               className="flex items-center justify-between px-6 py-4 border-b"

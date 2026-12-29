@@ -202,7 +202,7 @@ export const SettingsModal: React.FC<Props> = ({
   const navSearchRef = useRef<HTMLInputElement>(null);
   const contentScrollRef = useRef<HTMLDivElement>(null);
 
-  // Silky Alma-grade mount/unmount choreography (no jarring snap-out)
+  // Smooth mount/unmount choreography
   useEffect(() => {
     if (open) {
       setRendered(true);
@@ -786,7 +786,7 @@ export const SettingsModal: React.FC<Props> = ({
         aria-modal="true"
         aria-label="ProbeLab 设置中心"
         onClick={(e) => e.stopPropagation()}
-        className={`dl-popover w-full max-w-[980px] h-[86vh] max-h-[820px] rounded-2xl overflow-hidden flex flex-col ${
+        className={`dl-popover w-full max-w-[980px] h-[86vh] max-h-[820px] rounded-xl overflow-hidden flex flex-col ${
           closing ? 'dl-sheet-out' : 'dl-sheet-in'
         }`}
       >
@@ -936,9 +936,9 @@ export const SettingsModal: React.FC<Props> = ({
               </button>
             </div>
 
-            {/* Tab Pane */}
-            <div ref={contentScrollRef} className="flex-1 overflow-y-auto px-6 py-5">
-              <div key={tab} className="dl-tab-swap space-y-6">
+            {/* Tab Pane — single centered column (max 880px) with consistent hairline cards */}
+            <div ref={contentScrollRef} className="flex-1 overflow-y-auto px-5 py-5">
+              <div key={tab} className="dl-tab-swap max-w-[880px] mx-auto space-y-5">
             {loadWarning && (
               <div
                 role="status"
@@ -985,7 +985,7 @@ export const SettingsModal: React.FC<Props> = ({
                           key={m}
                           type="button"
                           onClick={() => onAppearanceChange(m, appearance)}
-                          className="flex items-center justify-center gap-2 rounded-2xl py-3 px-3 border text-[14px]"
+                          className="flex items-center justify-center gap-2 rounded-xl py-3 px-3 border text-[14px]"
                           style={{
                             background: active ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
                             borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
@@ -1014,7 +1014,7 @@ export const SettingsModal: React.FC<Props> = ({
                           key={p.id}
                           type="button"
                           onClick={() => applyPreset(p.id)}
-                          className="rounded-2xl p-3.5 border text-left space-y-2.5 hover:border-[var(--dl-border-strong)]"
+                          className="rounded-xl p-3.5 border text-left space-y-2.5 hover:border-[var(--dl-border-strong)]"
                           style={{
                             backgroundColor: active ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
                             borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
@@ -1356,7 +1356,7 @@ export const SettingsModal: React.FC<Props> = ({
                 </div>
 
                 {models.length > 0 && (
-                  <div className="rounded-2xl border p-3.5 space-y-2.5" style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-subtle)' }}>
+                  <div className="rounded-xl border p-3.5 space-y-2.5" style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-subtle)' }}>
                     <div className="relative">
                       <Search className="h-4 w-4 absolute left-3 top-2.5" style={{ color: 'var(--dl-text-muted)' }} />
                       <input
@@ -1415,7 +1415,7 @@ export const SettingsModal: React.FC<Props> = ({
                 </div>
 
                 <label
-                  className="flex items-center justify-between rounded-2xl border p-4 cursor-pointer"
+                  className="flex items-center justify-between rounded-xl border p-4 cursor-pointer"
                   style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-subtle)' }}
                 >
                   <div>
@@ -1555,7 +1555,7 @@ export const SettingsModal: React.FC<Props> = ({
                 {/* Pool Cards */}
                 {modelPool.length === 0 ? (
                   <div
-                    className="rounded-2xl border border-dashed p-6 text-center space-y-1.5"
+                    className="rounded-xl border border-dashed p-6 text-center space-y-1.5"
                     style={{ borderColor: 'var(--dl-border-strong)' }}
                   >
                     <div className="text-[14px] font-medium" style={{ color: 'var(--dl-text)' }}>
@@ -1570,7 +1570,7 @@ export const SettingsModal: React.FC<Props> = ({
                     {modelPool.map((item) => (
                       <div
                         key={item.id}
-                        className="rounded-2xl border p-4 space-y-3"
+                        className="rounded-xl border p-4 space-y-3"
                         style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)' }}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1728,7 +1728,7 @@ export const SettingsModal: React.FC<Props> = ({
 
                 {/* ProbeLab Bridge Info Banner */}
                 <div
-                  className="rounded-2xl border p-3.5 space-y-1.5 text-[12.5px]"
+                  className="rounded-xl border p-3.5 space-y-1.5 text-[12.5px]"
                   style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
                 >
                   <div className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
@@ -1744,7 +1744,7 @@ export const SettingsModal: React.FC<Props> = ({
                   {cliAgents.map((agent) => (
                     <div
                       key={agent.id}
-                      className="rounded-2xl border p-4 space-y-3"
+                      className="rounded-xl border p-4 space-y-3"
                       style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)' }}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1978,7 +1978,7 @@ export const SettingsModal: React.FC<Props> = ({
                         key={m.id}
                         type="button"
                         onClick={() => setPrivacy((p) => ({ ...p, mode: m.id }))}
-                        className="rounded-2xl border p-3.5 text-left space-y-1.5 transition"
+                        className="rounded-xl border p-3.5 text-left space-y-1.5 transition"
                         style={{
                           borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
                           backgroundColor: active ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
@@ -2001,7 +2001,7 @@ export const SettingsModal: React.FC<Props> = ({
 
                 {/* Granular Protection Switches */}
                 <div
-                  className="rounded-2xl border p-4 space-y-2.5"
+                  className="rounded-xl border p-4 space-y-2.5"
                   style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
                 >
                   <div className="text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
@@ -2114,7 +2114,7 @@ export const SettingsModal: React.FC<Props> = ({
 
                 {/* Live Privacy Shield Simulator */}
                 <div
-                  className="rounded-2xl border p-4 space-y-3"
+                  className="rounded-xl border p-4 space-y-3"
                   style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)' }}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -2233,7 +2233,7 @@ export const SettingsModal: React.FC<Props> = ({
 
                 {hardware && (
                   <div
-                    className="rounded-2xl border p-4 space-y-2.5"
+                    className="rounded-xl border p-4 space-y-2.5"
                     style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-subtle)' }}
                   >
                     <div className="text-[14px] font-semibold">本机算力与运行环境</div>
@@ -2309,7 +2309,7 @@ export const SettingsModal: React.FC<Props> = ({
                 ].map((grp) => (
                   <div
                     key={grp.title}
-                    className="rounded-2xl border overflow-hidden"
+                    className="rounded-xl border overflow-hidden"
                     style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
                   >
                     <div
@@ -2346,7 +2346,7 @@ export const SettingsModal: React.FC<Props> = ({
             {/* Always-Visible Feedback Banner (pinned above footer so test/probe feedback is never scrolled off-screen) */}
             {feedback && (
               <div
-                className={`mx-6 my-2.5 rounded-2xl border px-4 py-2.5 text-[13.5px] flex items-center gap-2 shrink-0 dl-pop-in ${
+                className={`mx-6 my-2.5 rounded-xl border px-4 py-2.5 text-[13.5px] flex items-center gap-2 shrink-0 dl-pop-in ${
                   feedback.ok
                     ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                     : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'

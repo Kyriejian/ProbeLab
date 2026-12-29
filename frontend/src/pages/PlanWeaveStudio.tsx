@@ -549,7 +549,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
             </div>
           ) : plans.length === 0 ? (
             <div
-              className="rounded-2xl border border-dashed p-4 text-center space-y-2 text-[12.5px]"
+              className="rounded-xl border border-dashed p-4 text-center space-y-2 text-[12.5px]"
               style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
             >
               <div>尚未创建实验方案</div>
@@ -572,7 +572,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                     setCreating(false);
                     setActiveId(p.id);
                   }}
-                  className="group rounded-2xl p-3 border cursor-pointer transition space-y-1.5"
+                  className="group rounded-xl p-3 border cursor-pointer transition space-y-1.5"
                   style={{
                     backgroundColor: sel ? 'var(--dl-card)' : 'transparent',
                     borderColor: sel ? 'var(--dl-border-strong)' : 'transparent',
@@ -616,7 +616,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
       <main className="flex-1 min-w-0 flex flex-col overflow-hidden">
         {creating ? (
           <div className="flex-1 overflow-y-auto p-8">
-            <form onSubmit={handleCreatePlan} className="max-w-xl mx-auto dl-card rounded-3xl p-6 space-y-4 dl-fade-up">
+            <form onSubmit={handleCreatePlan} className="max-w-xl mx-auto dl-card rounded-xl p-6 space-y-4 dl-fade-up">
               <div>
                 <h2 className="text-[18px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                   新建科研实验方案 (Plan Weave)
@@ -772,7 +772,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
               {mode === 'review' && (
                 <div className="max-w-4xl mx-auto space-y-4 dl-tab-swap">
                   <div
-                    className="rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px]"
+                    className="rounded-xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px]"
                     style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)', color: 'var(--dl-text-secondary)' }}
                   >
                     <span>
@@ -785,7 +785,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
 
                   {/* Interactive Line-by-Line Protocol Review Sheet */}
                   <div
-                    className="rounded-2xl border overflow-hidden"
+                    className="rounded-xl border overflow-hidden"
                     style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)' }}
                   >
                     {lines.map((line, idx) => {
@@ -958,7 +958,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
 
                   {/* Revision History Strip */}
                   {activePlan.revisions.length > 0 && (
-                    <div className="dl-card rounded-2xl p-4 space-y-2">
+                    <div className="dl-card rounded-xl p-4 space-y-2">
                       <div className="text-[12.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                         方案修订轨迹
                       </div>
@@ -1001,7 +1001,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                       setEditDraft(e.target.value);
                       setEditDirty(true);
                     }}
-                    className="w-full rounded-2xl border p-4 font-mono text-[13px] leading-relaxed outline-none"
+                    className="w-full rounded-xl border p-4 font-mono text-[13px] leading-relaxed outline-none"
                     style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
                   />
                 </div>
@@ -1023,7 +1023,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                   </div>
 
                   {addingBlock && (
-                    <form onSubmit={handleAddBlock} className="dl-card rounded-2xl p-4 space-y-3 dl-fade-up">
+                    <form onSubmit={handleAddBlock} className="dl-card rounded-xl p-4 space-y-3 dl-fade-up">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <input
                           required
@@ -1102,7 +1102,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                         hintParts.push(`审阅受限：${actionState.reviewReason}`);
                       }
                       return (
-                        <div key={blk.id} className="dl-card rounded-2xl p-4 space-y-2.5">
+                        <div key={blk.id} className="dl-card rounded-xl p-4 space-y-2.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
                               <span

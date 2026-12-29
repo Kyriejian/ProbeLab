@@ -467,7 +467,7 @@ export default function App() {
     };
   }, []);
 
-  // Global Alma-inspired keyboard shortcuts (Ctrl+K, Ctrl+,, Ctrl+B, Ctrl+Shift+A, Ctrl+Alt+B/S, Ctrl+J, Ctrl+D, Ctrl+Shift+S, Escape)
+  // Global keyboard shortcuts (Ctrl+K, Ctrl+,, Ctrl+B, Ctrl+Shift+A, Ctrl+Alt+B/S, Ctrl+J, Ctrl+D, Ctrl+Shift+S, Escape)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -1478,7 +1478,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Inline @ Scientific Object Reference Picker (Alma References) */}
+      {/* Inline @ Scientific Object Reference Picker */}
       {refPickerOpen && (
         <ReferencePicker
           projectId={activeProjectId}
@@ -2266,7 +2266,7 @@ export default function App() {
               )}
             </div>
 
-            {/* Context Usage Ring (Alma Harness) */}
+            {/* Context Usage Ring */}
             <ContextRingButton
               conversationId={activeConv?.id || null}
               messageCount={messages.length}
@@ -2704,7 +2704,7 @@ export default function App() {
                 </div>
               </nav>
 
-          {/* Pinned & Favorites Quick Sections (Alma Sidebar Pattern) */}
+          {/* Pinned & Favorites Quick Sections */}
           {(() => {
             const pinnedConvs = conversations.filter((c) => Boolean(c.metadata?.pinned)).slice(0, 3);
             const favConvs = conversations.filter((c) => Boolean(c.metadata?.favorite) && !c.metadata?.pinned).slice(0, 5);
@@ -2864,7 +2864,7 @@ export default function App() {
                           </div>
                         ) : (
                           (() => {
-                            // Organize Lead parent conversations with their child threads indented underneath (Alma Lead Tree)
+                            // Organize Lead parent conversations with their child threads indented underneath
                             const convIdSet = new Set(projConvs.map((x) => x.id));
                             const childrenByParent = new Map<string, ConversationItem[]>();
                             const topLevel: ConversationItem[] = [];

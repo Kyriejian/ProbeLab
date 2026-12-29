@@ -872,7 +872,7 @@ export const api = {
   projectKnowledgeLedgerUrl: (projectId: string) =>
     `/api/projects/${encodeURIComponent(projectId)}/knowledge/ledger`,
 
-  // ---- Round 5A: Alma-Inspired Scientific Harness APIs ----
+  // ---- Round 5A: Scientific Harness APIs ----
   getHarnessDispatch: () => req<DispatchSnapshot>('/api/harness/dispatch'),
 
   searchReferences: (params: {

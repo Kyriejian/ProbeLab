@@ -137,7 +137,7 @@ export const ImageStudio: React.FC<Props> = ({
 
       {/* Dual Composer: AI Image Gen + Offline SVG Vectorizer */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <form onSubmit={handleGenerate} className="lg:col-span-2 dl-card rounded-3xl p-5 space-y-4">
+        <form onSubmit={handleGenerate} className="lg:col-span-2 dl-card rounded-xl p-5 space-y-4">
           <div className="text-[15px] font-semibold flex items-center gap-2" style={{ color: 'var(--dl-text)' }}>
             <ImageIcon className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
             科研机制图与参考图重绘
@@ -147,7 +147,7 @@ export const ImageStudio: React.FC<Props> = ({
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder="描述你需要生成的机制图、模型架构图、Graphical Abstract 或参考图修改要求…"
-            className="w-full rounded-2xl border px-4 py-3 text-[15px] leading-relaxed outline-none resize-none"
+            className="w-full rounded-xl border px-4 py-3 text-[15px] leading-relaxed outline-none resize-none"
             style={{
               background: 'var(--dl-subtle)',
               borderColor: 'var(--dl-border)',
@@ -206,7 +206,7 @@ export const ImageStudio: React.FC<Props> = ({
         </form>
 
         {/* Offline Vectorizer Box */}
-        <div className="dl-card rounded-3xl p-5 flex flex-col justify-between space-y-4">
+        <div className="dl-card rounded-xl p-5 flex flex-col justify-between space-y-4">
           <div className="space-y-2">
             <div className="text-[15px] font-semibold flex items-center gap-2" style={{ color: 'var(--dl-text)' }}>
               <SlidersHorizontal className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
@@ -251,7 +251,7 @@ export const ImageStudio: React.FC<Props> = ({
       </div>
 
       {error && (
-        <div className="rounded-2xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-[14px] text-rose-700 dark:text-rose-300">
+        <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-[14px] text-rose-700 dark:text-rose-300">
           {error}
         </div>
       )}
@@ -268,7 +268,7 @@ export const ImageStudio: React.FC<Props> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setPrompt(t.prompt)}
-                className="dl-card text-left rounded-2xl p-4 transition hover:border-[var(--dl-border-strong)] space-y-1.5"
+                className="dl-card text-left rounded-xl p-4 transition hover:border-[var(--dl-border-strong)] space-y-1.5"
               >
                 <div className="text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                   {t.category}
@@ -292,7 +292,7 @@ export const ImageStudio: React.FC<Props> = ({
         </h2>
         {jobs.length === 0 ? (
           <div
-            className="rounded-3xl border border-dashed p-12 text-center text-[14px]"
+            className="rounded-xl border border-dashed p-12 text-center text-[14px]"
             style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text-muted)' }}
           >
             暂无图像记录。可使用上方模板生图，或直接上传本地 PNG 体验离线 SVG 矢量化。
@@ -300,7 +300,7 @@ export const ImageStudio: React.FC<Props> = ({
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {jobs.map((job) => (
-              <div key={job.id} className="dl-card rounded-2xl overflow-hidden flex flex-col">
+              <div key={job.id} className="dl-card rounded-xl overflow-hidden flex flex-col">
                 <div
                   className="aspect-video flex items-center justify-center relative overflow-hidden"
                   style={{ background: 'var(--dl-subtle)' }}
@@ -386,7 +386,7 @@ export const ImageStudio: React.FC<Props> = ({
       {/* Interactive SVG Editor Modal */}
       {svgEditor && (
         <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 dl-overlay-in">
-          <div className="dl-popover w-full max-w-5xl h-[82vh] rounded-3xl flex flex-col overflow-hidden">
+          <div className="dl-popover w-full max-w-5xl h-[82vh] rounded-xl flex flex-col overflow-hidden">
             <div
               className="flex items-center justify-between px-6 py-4 border-b"
               style={{ borderColor: 'var(--dl-border)' }}

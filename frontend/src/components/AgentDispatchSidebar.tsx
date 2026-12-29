@@ -246,7 +246,7 @@ export const AgentDispatchSidebar: React.FC<Props> = ({
         )}
       </div>
 
-      {/* 3. Quick-Launch Local CLI Agents (Herdr Pool) */}
+      {/* 3. Quick-Launch Local CLI Agents */}
       {readyCli.length > 0 && (
         <div className="space-y-1.5">
           <div className="px-1.5 flex items-center gap-1.5 text-[12px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>

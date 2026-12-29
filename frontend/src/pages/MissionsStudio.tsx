@@ -494,7 +494,7 @@ export const MissionsStudio: React.FC<Props> = ({
             </div>
           ) : missions.length === 0 ? (
             <div
-              className="rounded-2xl border border-dashed p-4 text-center space-y-2 text-[12.5px]"
+              className="rounded-xl border border-dashed p-4 text-center space-y-2 text-[12.5px]"
               style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
             >
               <div>当前项目尚未创建科研冲刺</div>
@@ -526,7 +526,7 @@ export const MissionsStudio: React.FC<Props> = ({
                       setActiveId(m.id);
                     }
                   }}
-                  className="group rounded-2xl p-3 border cursor-pointer transition space-y-2 focus-visible:outline-none focus-visible:ring-2"
+                  className="group rounded-xl p-3 border cursor-pointer transition space-y-2 focus-visible:outline-none focus-visible:ring-2"
                   style={{
                     backgroundColor: active ? 'var(--dl-card)' : 'transparent',
                     borderColor: active ? 'var(--dl-border-strong)' : 'transparent',
@@ -628,7 +628,7 @@ export const MissionsStudio: React.FC<Props> = ({
 
         {creating ? (
           <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-8">
-            <form onSubmit={handleCreateMission} className="max-w-2xl mx-auto dl-card rounded-3xl p-5 sm:p-6 space-y-5 dl-fade-up">
+            <form onSubmit={handleCreateMission} className="max-w-2xl mx-auto dl-card rounded-xl p-5 sm:p-6 space-y-5 dl-fade-up">
               <div>
                 <h2 className="text-[18px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                   新建科研冲刺计划
@@ -677,7 +677,7 @@ export const MissionsStudio: React.FC<Props> = ({
                       key={id}
                       type="button"
                       onClick={() => setNewTemplate(id)}
-                      className="rounded-2xl border p-3 text-left transition"
+                      className="rounded-xl border p-3 text-left transition"
                       style={{
                         backgroundColor: newTemplate === id ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
                         borderColor: newTemplate === id ? 'var(--dl-accent)' : 'var(--dl-border)',
@@ -852,7 +852,7 @@ export const MissionsStudio: React.FC<Props> = ({
                         role="tab"
                         aria-selected={sel}
                         onClick={() => setActiveSprintId(sp.id)}
-                        className="rounded-xl lg:rounded-2xl border px-2.5 py-1.5 lg:p-3 text-left transition lg:w-full lg:space-y-1 focus-visible:outline-none focus-visible:ring-2"
+                        className="rounded-xl lg:rounded-xl border px-2.5 py-1.5 lg:p-3 text-left transition lg:w-full lg:space-y-1 focus-visible:outline-none focus-visible:ring-2"
                         style={{
                           backgroundColor: sel ? 'var(--dl-card)' : 'transparent',
                           borderColor: sel ? 'var(--dl-accent)' : 'var(--dl-border)',
@@ -895,7 +895,7 @@ export const MissionsStudio: React.FC<Props> = ({
                   key={activeSprint.id}
                 >
                   {/* 1. Sprint Contract Card */}
-                  <section className="dl-card rounded-2xl p-4 sm:p-5 space-y-3.5 min-w-0">
+                  <section className="dl-card rounded-xl p-4 sm:p-5 space-y-3.5 min-w-0">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-2 text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>

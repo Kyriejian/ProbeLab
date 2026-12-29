@@ -800,7 +800,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
     <div data-testid="project-hub-scroll" className="h-full w-full overflow-y-auto overflow-x-hidden px-4 sm:px-8 py-6">
       <div className="max-w-[1280px] mx-auto space-y-6 pb-12 min-w-0">
         {pipelineError && (
-          <div className="rounded-2xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-[13px] text-rose-300">
+          <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-[13px] text-rose-300">
             <span className="inline-flex items-center gap-2 min-w-0 break-words">
               <AlertTriangle className="h-4 w-4 shrink-0" />
               <span>加载项目总控失败：{pipelineError}</span>
@@ -819,7 +819,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-4 min-w-0">
           <div className="flex flex-wrap items-center gap-3 min-w-0 max-w-full">
             <div
-              className="h-10 w-10 rounded-2xl flex items-center justify-center shrink-0"
+              className="h-10 w-10 rounded-xl flex items-center justify-center shrink-0"
               style={{ backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
             >
               <FolderKanban className="h-5 w-5" />
@@ -941,7 +941,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
 
         {/* Live Context Injection Preview Drawer */}
         {ctxPreviewOpen && (
-          <div className="dl-card rounded-2xl p-4 sm:p-5 space-y-3 dl-fade-up">
+          <div className="dl-card rounded-xl p-4 sm:p-5 space-y-3 dl-fade-up">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[14px] font-semibold" style={{ color: 'var(--dl-text)' }}>
@@ -1051,7 +1051,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
         )}
 
         {/* Project Goal, Target Venue & Quick Epistemic Telemetry */}
-        <div className="dl-card rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="dl-card rounded-xl p-4 sm:p-5 space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
             <div className="lg:col-span-6 space-y-1.5">
               <label className="text-[12.5px] font-medium flex items-center gap-1.5" style={{ color: 'var(--dl-text-secondary)' }}>
@@ -1190,10 +1190,9 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     key={stage.id}
                     type="button"
                     onClick={() => setSelectedStageId(stage.id)}
-                    className="dl-card rounded-2xl p-3.5 text-left transition-all flex flex-col justify-between gap-3 cursor-pointer"
+                    className="dl-card rounded-xl p-3.5 text-left transition-colors flex flex-col justify-between gap-3 cursor-pointer"
                     style={{
                       borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
-                      boxShadow: active ? '0 0 0 1px var(--dl-accent)' : undefined,
                       backgroundColor: active ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
                     }}
                   >
@@ -1226,7 +1225,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
 
             {/* Selected Stage Detail Drawer + Stage 6 Submission Checklist */}
             {selectedStage && (
-              <div className="dl-card rounded-2xl p-5 space-y-4">
+              <div className="dl-card rounded-xl p-5 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="space-y-1 max-w-2xl">
                     <div className="flex flex-wrap items-center gap-2.5">
@@ -1512,7 +1511,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
 
           {/* Inline Manual Knowledge Card Composer */}
           {newCardOpen && (
-            <form onSubmit={handleCreateCard} className="dl-card rounded-2xl p-5 space-y-3.5 dl-fade-up">
+            <form onSubmit={handleCreateCard} className="dl-card rounded-xl p-5 space-y-3.5 dl-fade-up">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-[14.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                   手动沉淀项目知识卡
@@ -1762,7 +1761,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
             </div>
           ) : displayedCards.length === 0 ? (
             <div
-              className="dl-card rounded-2xl p-8 sm:p-10 text-center space-y-3 border-dashed"
+              className="dl-card rounded-xl p-8 sm:p-10 text-center space-y-3 border-dashed"
               style={{ borderColor: 'var(--dl-border)' }}
             >
               <div className="text-[15px] font-medium" style={{ color: 'var(--dl-text)' }}>
@@ -1832,7 +1831,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     <form
                       key={card.id}
                       onSubmit={handleSaveEditCard}
-                      className="dl-card rounded-2xl p-4 sm:p-5 space-y-3 min-w-0"
+                      className="dl-card rounded-xl p-4 sm:p-5 space-y-3 min-w-0"
                       style={{ borderColor: 'var(--dl-accent)' }}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1943,7 +1942,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     key={card.id}
                     data-card-id={card.id}
                     data-card-status={card.status}
-                    className="dl-card rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3.5 transition min-w-0"
+                    className="dl-card rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-3.5 transition min-w-0"
                     style={{
                       opacity: isArchived ? 0.72 : 1,
                       borderColor: isCandidate

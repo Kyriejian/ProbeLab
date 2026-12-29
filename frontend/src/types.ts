@@ -1146,7 +1146,7 @@ export interface KnowledgeMetabolizeStats {
   note?: string;
 }
 
-// ---- Round 5A: Alma-Inspired Scientific Harness Primitives ----
+// ---- Round 5A: Scientific Harness Primitives ----
 
 export type ReferenceKind =
   | 'knowledge'

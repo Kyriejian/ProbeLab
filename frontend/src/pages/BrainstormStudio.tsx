@@ -609,7 +609,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
           </p>
 
           {/* Main Floating Seed Composer */}
-          <form onSubmit={handleCreateSession} className="w-full dl-composer rounded-2xl px-5 pt-4 pb-3.5 space-y-3.5">
+          <form onSubmit={handleCreateSession} className="w-full dl-composer rounded-xl px-5 pt-4 pb-3.5 space-y-3.5">
             <textarea
               rows={3}
               value={topicInput}
@@ -721,7 +721,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                     setDiscipline(st.discipline);
                     setTopicInput(st.topic);
                   }}
-                  className="dl-card rounded-2xl p-3.5 text-left transition hover:border-[var(--dl-border-strong)] space-y-1"
+                  className="dl-card rounded-xl p-3.5 text-left transition hover:border-[var(--dl-border-strong)] space-y-1"
                 >
                   <div className="text-[13px] font-medium" style={{ color: 'var(--dl-text)' }}>
                     {st.label}
@@ -773,7 +773,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
           </button>
 
           {showHistoryMenu && (
-            <div className="dl-popover dl-pop-in absolute left-0 top-11 z-40 w-80 rounded-2xl p-2 space-y-1">
+            <div className="dl-popover dl-pop-in absolute left-0 top-11 z-40 w-80 rounded-xl p-2 space-y-1">
               <div className="px-2.5 py-1 flex items-center justify-between">
                 <span className="text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                   历史头脑风暴 ({sessions.length})
@@ -895,7 +895,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-5 space-y-5">
             {/* Topic Summary & Co-Scientist Toolbar */}
-            <div className="dl-card rounded-2xl p-4 space-y-3">
+            <div className="dl-card rounded-xl p-4 space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1 min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2 text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
@@ -1234,7 +1234,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                 return (
                   <article
                     key={dir.id}
-                    className="dl-card rounded-2xl p-4 flex flex-col justify-between gap-3.5 transition"
+                    className="dl-card rounded-xl p-4 flex flex-col justify-between gap-3.5 transition"
                     style={{
                       borderColor: isSelected
                         ? 'var(--dl-accent)'
@@ -1398,7 +1398,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
             {/* Downstream Research Execution Handoff Strip */}
             {primaryDirection && (
               <div
-                className="dl-card rounded-2xl p-4 space-y-3"
+                className="dl-card rounded-xl p-4 space-y-3"
                 style={{
                   borderColor: activeSession.selected_direction_id ? 'var(--dl-accent-border)' : 'var(--dl-border)',
                 }}
@@ -1467,7 +1467,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
 
             {/* Discussion Thread (if any) */}
             {activeSession.messages.length > 0 && (
-              <div className="dl-card rounded-2xl p-4 space-y-3">
+              <div className="dl-card rounded-xl p-4 space-y-3">
                 <button
                   type="button"
                   onClick={() => setShowMessages((v) => !v)}
@@ -1546,7 +1546,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
               </div>
             )}
 
-            <div className="dl-composer rounded-2xl px-3.5 py-2 flex items-center gap-2">
+            <div className="dl-composer rounded-xl px-3.5 py-2 flex items-center gap-2">
               <input
                 ref={discussInputRef}
                 value={discussInput}
@@ -1684,7 +1684,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                   parsedDoc.sections.map((sec) => (
                     <section
                       key={sec.heading}
-                      className="dl-card rounded-2xl p-4 space-y-2.5"
+                      className="dl-card rounded-xl p-4 space-y-2.5"
                     >
                       <div className="flex items-center justify-between gap-2 pb-1.5 border-b" style={{ borderColor: 'var(--dl-border)' }}>
                         <h2 className="text-[14.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
@@ -1709,7 +1709,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                     </section>
                   ))
                 ) : (
-                  <div className="dl-card rounded-2xl p-4">
+                  <div className="dl-card rounded-xl p-4">
                     <MarkdownRenderer content={activeSession.document_md} />
                   </div>
                 )}

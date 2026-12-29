@@ -302,7 +302,7 @@ export const ReplicationStudio: React.FC<Props> = ({
       >
         <div className="flex items-start gap-2.5 min-w-0">
           <div
-            className="h-9 w-9 rounded-2xl flex items-center justify-center shrink-0 mt-0.5"
+            className="h-9 w-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5"
             style={{ backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
           >
             <FlaskConical className="h-4 w-4" />

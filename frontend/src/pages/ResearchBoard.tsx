@@ -567,7 +567,7 @@ export const ResearchBoard: React.FC<Props> = ({
       >
         <div className="flex items-start gap-2.5 min-w-0">
           <div
-            className="h-9 w-9 rounded-2xl flex items-center justify-center shrink-0 mt-0.5"
+            className="h-9 w-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5"
             style={{ backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
           >
             <KanbanSquare className="h-4 w-4" />
@@ -883,7 +883,7 @@ export const ResearchBoard: React.FC<Props> = ({
             <div className="space-y-2.5 min-w-0">
               {narrowVisibleCards.length === 0 ? (
                 <div
-                  className="rounded-2xl border border-dashed py-10 px-4 text-center text-[12.5px]"
+                  className="rounded-xl border border-dashed py-10 px-4 text-center text-[12.5px]"
                   style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
                 >
                   当前筛选下暂无科研卡片
@@ -905,7 +905,7 @@ export const ResearchBoard: React.FC<Props> = ({
                 <section
                   key={col.id}
                   data-testid={`board-col-${col.id}`}
-                  className="rounded-2xl border flex flex-col min-h-0 min-w-0 overflow-hidden"
+                  className="rounded-xl border flex flex-col min-h-0 min-w-0 overflow-hidden"
                   style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
                 >
                   <div
