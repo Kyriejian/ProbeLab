@@ -348,7 +348,7 @@ class AppearanceConfig(BaseModel):
     font_scale: Literal["compact", "normal", "comfortable"] = "normal"
     splash_enabled: bool = True
     brand_name: str = Field(default="ProbeLab", max_length=40)
-    hero_slogan: str = Field(default="做你所想，严谨致知", max_length=80)
+    hero_slogan: str = Field(default="严谨、可复现的科研工作台", max_length=80)
 
     @field_validator("accent_color", "custom_bg")
     @classmethod
