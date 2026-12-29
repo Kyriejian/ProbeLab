@@ -1,22 +1,30 @@
 # ProbeLab · 本地优先科研工作台
 
-[下载 Windows x64 便携包](https://github.com/Kyriejian/ProbeLab/releases/download/v2.1.0-rc.3/ProbeLab-2.1.0-rc.3-Windows-x64.zip) · [SHA-256 校验文件](https://github.com/Kyriejian/ProbeLab/releases/download/v2.1.0-rc.3/ProbeLab-2.1.0-rc.3-Windows-x64.zip.sha256) · [版本说明](https://github.com/Kyriejian/ProbeLab/releases/tag/v2.1.0-rc.3) · [使用指南](docs/researcher-multiagent-guide.md)
+[下载 v1.0.0 安装包](https://github.com/Kyriejian/ProbeLab/releases/tag/v1.0.0) · [使用指南](docs/researcher-multiagent-guide.md) · [Windows 便携预发布版](https://github.com/Kyriejian/ProbeLab/releases/tag/v2.1.0-rc.3)
 
 **ProbeLab** 把论文、数据表、复算结果和多角色评审放在同一项目里。你可以从论文中的一个数值出发，复算它，检查样本选择和舍入方式，再追溯每条结论引用的原始材料。
 
-> **v2.1.0-rc.3 为未签名的 Windows x64 预发布版。** 离线复算无需模型密钥。多角色研究需要自行配置推理服务。便携包不含模型权重、推理程序、云端额度或论文和数据样本。
+## 下载安装 · v1.0.0
+
+选择对应的安装包即可使用，无需另外安装 Python 或 Node.js。Mac 用户可在苹果菜单的“关于本机”查看芯片类型。
+
+| 系统 | 下载 | 安装方法 |
+| --- | --- | --- |
+| Windows 10 / 11 · x64 | [安装向导 .exe](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-Windows-x64-Setup.exe) | 双击运行，安装后从开始菜单打开 ProbeLab。 |
+| macOS · Apple 芯片（M 系列） | [Apple Silicon .dmg](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-macOS-arm64.dmg) | 打开磁盘映像，将 ProbeLab 拖入“应用程序”。 |
+| macOS · Intel | [Intel .dmg](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-macOS-x64.dmg) | 打开磁盘映像，将 ProbeLab 拖入“应用程序”。 |
+| Ubuntu / Debian · x86_64 | [Debian 安装包 .deb](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-Linux-amd64.deb) | 用系统的软件安装器打开，或在下载目录运行 `sudo apt install ./ProbeLab-1.0.0-Linux-amd64.deb`。 |
+| Fedora 等 RPM 系统 · x86_64 | [RPM 安装包 .rpm](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-Linux-x86_64.rpm) | 用系统的软件安装器打开，或在下载目录运行 `sudo dnf install ./ProbeLab-1.0.0-Linux-x86_64.rpm`。 |
+
+[校验文件 SHA256SUMS.txt](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/SHA256SUMS.txt) · [安装和卸载说明](https://github.com/Kyriejian/ProbeLab/blob/main/docs/installers.md)
+
+> Windows 安装器未做代码签名。macOS 应用使用临时签名，未经 Apple 开发者签名和公证。Linux 安装包未做 GPG 签名。系统可能提示未知发布者或阻止启动，安装前请核对文件来源及 SHA-256。
 
 ## 第一次使用
 
-1. 下载上方的 ZIP 和同名校验文件，在下载目录打开 PowerShell，运行下方命令。结果为 `True` 表示文件与公布的校验值一致。
-2. 将 ZIP 完整解压到新目录，双击 **启动 ProbeLab.bat**。也可以直接运行 **ProbeLab.exe**，服务默认监听 `http://127.0.0.1:8765`。用户数据默认保存在 `%LOCALAPPDATA%\ProbeLab\data`。升级前请备份数据目录。
-3. 在 **文献复算 → 自定义复算** 导入自己的论文和 CSV 或 TSV 表格，选择 PCA 或 Pearson。也可以按[离线核查说明](docs/replication-offline-verification.md)准备公开样例。
-
-```powershell
-$zip = 'ProbeLab-2.1.0-rc.3-Windows-x64.zip'
-$expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -split '\s+')[0]
-(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -eq $expected
-```
+1. 启动 ProbeLab，工作台会在本机浏览器中打开。升级或更换版本前，请备份[用户数据目录](docs/installers.md)。
+2. 在 **文献复算 → 自定义复算** 导入自己的论文和 CSV 或 TSV 表格，选择 PCA 或 Pearson。也可以按[离线核查说明](docs/replication-offline-verification.md)准备公开样例。
+3. 离线复算无需模型密钥。若要使用多角色研究，请在设置中连接自己的推理服务。安装包不含模型权重、推理程序、云端额度或论文样本。
 
 ## 从复算到研究结论
 
@@ -39,13 +47,15 @@ $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -split '\s+')[
 
 - 当前离线文献复算覆盖经校验的公开样例和自有数值表，支持 PCA 前两主成分累计解释率及 Pearson 相关系数。其他论文、模型训练和 GPU 环境需单独验证。
 - 本地 Qwen2.5-0.5B 在一次受控缺证测试中完成 10 次调用，补算了 333 行样本，随后定位已有证据并局部返工。模型仍会改写列名、引用不相关的证据。该次研究最终受阻，未写入已确认知识。请人工复核研究结论。
-- 便携包在 Windows 开发机上使用独立数据目录和精简的 PATH 验证了解压、启动、离线复算及导出。多角色交互使用临时本机模拟服务验证。尚未在一台全新、无开发工具的 Windows 机器上验证。
+- [v1.0.0 安装包验证](https://github.com/Kyriejian/ProbeLab/actions/runs/52483484787)覆盖 Windows 安装与卸载、两种 Mac 的磁盘映像挂载与应用启动、Ubuntu 上的 DEB 安装与卸载及 RPM 解包运行。RPM 尚未在 Fedora 上实装。
+- 旧版 Windows 便携包在开发机上使用独立数据目录和精简的 PATH 验证了解压、启动、离线复算及导出。多角色交互使用临时本机模拟服务验证。尚未在一台全新、无开发工具的 Windows 机器上验证。
 - 如需限制数据外发，请使用本机模型和 **纯本地隔离**。启用外部模型、工具或 MCP 服务前，请确认其数据处理方式和可访问的材料范围。
 
 ## 使用与维护
 
 - [研究者多智能体与离线工作台指南](docs/researcher-multiagent-guide.md)
 - [离线复算与核查包说明](docs/replication-offline-verification.md)
+- [三平台安装包构建、数据位置与卸载](docs/installers.md)
 - [Windows 便携包构建和维护](docs/portable-windows-build.md)
 - [Apache-2.0 许可证](LICENSE) · [第三方组件声明](THIRD_PARTY_NOTICES.md)
 
