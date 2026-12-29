@@ -1,0 +1,101 @@
+name: Verify and attach v1.0.0 installers
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency: publish-installers-v1.0.0
+
+jobs:
+  attach:
+    if: github.repository == 'Kyriejian/ProbeLab' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # No checkout or installer execution with the release credential.
+      - name: Validate pinned artifacts and append verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, io, json, os, subprocess, zipfile
+          from pathlib import Path
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = "v1.0.0"
+          app_sha = "da3132a380e1af44846fb3593ee76a2203b80f99"
+          build_sha = "09ff9a7b22932f32f4ac25e2a783b9fef4ec4269"
+          run_id = 52483484787
+          release_id = 502059824
+          packages = {
+              "windows-x64": ("a1ef864f145aa7e64472d6b9aa65ee9c2c95b6398b905db09076e1cb74f9a48a", ["Windows-x64-Setup.exe"]),
+              "macos-arm64": ("b223a4720d3f9d0b0065b45c79f6479d369836c770865da4ba32c4fe23a1a0fe", ["macOS-arm64.dmg"]),
+              "macos-x64": ("190501cd55c6054354d724a30a294cce8a0ea69984d92d95d803a67f7a531658", ["macOS-x64.dmg"]),
+              "linux-x64": ("aa904fcb438c8520c70c91ce6e43e5517d3caa0a24b4ae36a6a6aff01126d4f4", ["Linux-amd64.deb", "Linux-x86_64.rpm"]),
+          }
+
+          def api(path):
+              return subprocess.check_output(["gh", "api", f"repos/{repo}/{path}"])
+
+          def require(ok, reason):
+              if not ok:
+                  raise SystemExit(reason)
+
+          def assets():
+              release = json.loads(api(f"releases/{release_id}"))
+              require(release["tag_name"] == tag and not release["draft"], "Unexpected release")
+              require(json.loads(api(f"git/ref/tags/{tag}"))["object"]["sha"] == app_sha, "Unexpected tag")
+              return {a["name"]: a["digest"] for a in release["assets"]}
+
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+
+          def check_smoke(result):
+              c = result["checks"]
+              require(result["ok"] and c["frontend_index_ok"] and c["clean_shutdown"], "Smoke check failed")
+              require(c["health"] == {"ok": True, "app": "probelab", "version": "1.0.0", "frozen": True}, "Wrong app")
+              require(result["meta"]["source_ref"] == app_sha, "Wrong source ref")
+
+          base = f"actions/runs/{run_id}"
+          run = json.loads(api(base))
+          require(run["head_sha"] == build_sha and run["conclusion"] == "success" and run["path"] == ".github/workflows/installers.yml", "Unexpected build")
+          artifacts = json.loads(api(base + "/artifacts"))["artifacts"]
+          hashes = {}
+          for platform, (expected, suffixes) in packages.items():
+              art, = [a for a in artifacts if a["name"] == "installers-" + platform]
+              data = api(f"actions/artifacts/{art['id']}/zip")
+              require(sha(data) == expected, "Unexpected artifact digest: " + platform)
+              with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+                  report = json.loads(bundle.read(f"smoke-{platform}.json").decode("utf-8-sig"))
+                  for suffix in suffixes:
+                      name = "ProbeLab-1.0.0-" + suffix
+                      fmt = name.split(".")[-1]
+                      check_smoke(report[fmt] if fmt in ("deb", "rpm") else report)
+                      binary = bundle.read(name)
+                      digest = sha(binary)
+                      require(digest == bundle.read(name + ".sha256").decode("utf-8-sig").split()[0], "Checksum mismatch: " + name)
+                      magic = {"exe": b"MZ", "deb": b"!<arch>\n", "rpm": bytes.fromhex("edabeedb")}
+                      valid = binary[-512:-508] == b"koly" if fmt == "dmg" else binary.startswith(magic[fmt])
+                      require(valid and len(binary) > 1000000, "Invalid format: " + name)
+                      hashes[name] = digest
+                      Path(name).write_bytes(binary)
+                      print("Verified", name, digest, flush=True)
+
+          manifest = "SHA256SUMS.txt"
+          checksums = "".join(f"{v}  {k}\n" for k, v in sorted(hashes.items())).encode()
+          Path(manifest).write_bytes(checksums)
+          hashes[manifest] = sha(checksums)
+          current = assets()
+          for name, digest in hashes.items():
+              require(name not in current or current[name] == "sha256:" + digest, "Refusing to replace " + name)
+          pending = [name for name in hashes if name not in current]
+          if pending:
+              subprocess.run(["gh", "release", "upload", tag, *pending, "--repo", repo], check=True)
+          current = assets()
+          require(all(current[name] == "sha256:" + digest for name, digest in hashes.items()), "Remote digest mismatch")
+          print("Verified all five published installers and SHA256SUMS.txt")
+          PY
