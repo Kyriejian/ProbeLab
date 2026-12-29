@@ -9,6 +9,7 @@ from urllib.parse import quote
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
+import os
 import re
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -730,7 +731,7 @@ def api_create_conversation(req: CreateConversationReq) -> dict[str, Any]:
 def api_get_conversation(conversation_id: str) -> dict[str, Any]:
     conv = storage.get_conversation(conversation_id)
     if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found.")
+        raise HTTPException(status_code=404, detail="未找到对应会话，请刷新列表后重试。")
     conv["running"] = event_bus.get_run(conversation_id) is not None
     return {"conversation": conv, "messages": storage.list_messages(conversation_id)}
 
@@ -745,7 +746,7 @@ def api_update_conversation(conversation_id: str, req: UpdateConversationReq) ->
         updates["title"] = cleaned[:120]
     conv = storage.update_conversation(conversation_id, **updates)
     if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found.")
+        raise HTTPException(status_code=404, detail="未找到对应会话，请刷新列表后重试。")
     conv["running"] = event_bus.get_run(conversation_id) is not None
     return {"conversation": conv}
 
@@ -1707,7 +1708,7 @@ async def decide_command(conversation_id: str, decision: Decision) -> dict:
 @app.get("/api/conversations/{conversation_id}/events")
 async def api_conversation_events(conversation_id: str) -> StreamingResponse:
     if not storage.get_conversation(conversation_id):
-        raise HTTPException(status_code=404, detail="Conversation not found.")
+        raise HTTPException(status_code=404, detail="未找到对应会话，请刷新列表后重试。")
     return StreamingResponse(
         event_bus.subscribe(conversation_id),
         media_type="text/event-stream",
@@ -1995,7 +1996,7 @@ def api_export_research_verification_summary(
 def _conv_cwd(conversation_id: str) -> Path:
     conv = storage.get_conversation(conversation_id)
     if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found.")
+        raise HTTPException(status_code=404, detail="未找到对应会话，请刷新列表后重试。")
     return Path(conv["cwd"])
 
 
@@ -2028,7 +2029,7 @@ def api_raw_file(conversation_id: str, path: str = Query(...), download: bool = 
     try:
         target = resolve_safe_path(_conv_cwd(conversation_id), path)
         if not target.is_file():
-            raise HTTPException(status_code=404, detail="File not found.")
+            raise HTTPException(status_code=404, detail="未找到对应文件，请刷新文件列表后重试。")
         headers = {}
         if download:
             headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(target.name)}"
@@ -2191,7 +2192,7 @@ def api_ticket_read(ticket: str = Query(...), path: str = Query(...)) -> FileRes
         root = verify_file_ticket(ticket)
         target = resolve_safe_path(root, path)
         if not target.is_file():
-            raise HTTPException(status_code=404, detail="File not found.")
+            raise HTTPException(status_code=404, detail="未找到对应文件，请刷新文件列表后重试。")
         return FileResponse(str(target))
     except HTTPException:
         raise
@@ -2217,7 +2218,7 @@ def api_list_skills(search: str = "") -> dict[str, Any]:
 def api_get_skill(slug: str) -> dict[str, Any]:
     sk = get_skill_detail(slug)
     if not sk:
-        raise HTTPException(status_code=404, detail="Skill not found.")
+        raise HTTPException(status_code=404, detail="未找到对应技能，请刷新技能列表后重试。")
     return {"skill": sk}
 
 
@@ -2345,7 +2346,7 @@ def api_image_asset(filename: str) -> FileResponse:
     safe_name = Path(filename).name
     target = (IMAGE_HISTORY_DIR / safe_name).resolve()
     if not target.is_file() or target.parent != IMAGE_HISTORY_DIR.resolve():
-        raise HTTPException(status_code=404, detail="Image asset not found.")
+        raise HTTPException(status_code=404, detail="未找到对应图件资源，请刷新列表后重试。")
     return FileResponse(str(target))
 
 
@@ -3235,6 +3236,7 @@ async def api_brainstorm_roundtable(session_id: str, req: council.BrainstormRoun
 
 # ---- Serve built frontend when available (Production / Electron mode) ----
 
-_FRONTEND_DIST = APP_ROOT / "frontend" / "dist"
+_FRONTEND_DIST_ENV = os.environ.get("PROBELAB_FRONTEND_DIST", "").strip()
+_FRONTEND_DIST = Path(_FRONTEND_DIST_ENV).expanduser().resolve() if _FRONTEND_DIST_ENV else APP_ROOT / "frontend" / "dist"
 if _FRONTEND_DIST.is_dir():
     app.mount("/", StaticFiles(directory=str(_FRONTEND_DIST), html=True), name="frontend")

@@ -104,7 +104,7 @@ def parse_medical_volume(path: Path) -> dict[str, Any]:
             }
         )
     else:
-        raise ValueError("Unsupported volume format; expected .nii, .nii.gz, .dcm, or .dicom")
+        raise ValueError("不支持的体数据格式，请上传 .nii、.nii.gz、.dcm 或 .dicom 文件。")
 
     vol = np.nan_to_num(vol, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
     vol, downsample = _downsample_if_needed(vol, max_dim=192)

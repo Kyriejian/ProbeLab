@@ -22,22 +22,22 @@ GENERIC_STOPWORDS = {
 
 def parse_skill_markdown(raw_bytes: bytes) -> dict[str, str]:
     if len(raw_bytes) > 256 * 1024:
-        raise ValueError("SKILL.md exceeds 256 KiB limit.")
+        raise ValueError("SKILL.md 文件超过 256 KiB 上限，请精简后重试。")
     text = raw_bytes.decode("utf-8-sig").replace("\r\n", "\n")
     m = re.fullmatch(r"---[ \t]*\n([\s\S]*?)\n---[ \t]*\n([\s\S]+)", text)
     if not m:
-        raise ValueError("SKILL.md must begin with YAML frontmatter (--- ... ---) followed by instructions.")
+        raise ValueError("SKILL.md 必须以 YAML 头信息（--- ... ---）开头并包含正文说明。")
     meta = yaml.safe_load(m.group(1)) or {}
     if not isinstance(meta, dict):
-        raise ValueError("Invalid YAML frontmatter in SKILL.md.")
+        raise ValueError("SKILL.md 的 YAML 头信息格式无效，请检查后重试。")
     name = str(meta.get("name") or "").strip().lower()
     desc = " ".join(str(meta.get("description") or "").split()).strip()
     body = m.group(2).strip()
     if not name or not desc or not body:
-        raise ValueError("SKILL.md requires non-empty name, description, and body.")
+        raise ValueError("SKILL.md 必须填写非空的 name、description 和正文内容。")
     slug = re.sub(r"[^a-z0-9_-]+", "-", name).strip("-")[:64]
     if not SLUG_RE.match(slug):
-        raise ValueError(f"Invalid skill slug: {name}")
+        raise ValueError(f"技能标识无效：{name}，请使用字母、数字、连字符或下划线。")
     return {"slug": slug, "name": str(meta.get("name") or slug), "description": desc[:320], "body": body}
 
 

@@ -10,10 +10,10 @@ from .tools import ToolExecutor
 
 def resample(raw,plan):
     if fulltext.checksum(raw)!=plan["data_sha256"] or plan["method"] not in ("pca","pearson"):
-        raise ValueError("Unsupported or changed experiment")
+        raise ValueError("实验方案不受支持或原始数据已变化，请重新执行后再审计。")
     a,_,_,_=replicate_stats.matrix(raw,plan)
     if len(a)>5000 or a.size>32000 or a.shape[1]>16:
-        raise ValueError("Outside resampling budget")
+        raise ValueError("数据规模超出重采样预算，无法完成审计。")
     rng=np.random.default_rng(1729)
     results=[]
     for _ in range(200):
@@ -23,7 +23,7 @@ def resample(raw,plan):
         except (ValueError,np.linalg.LinAlgError):
             continue
     if len(results)<180:
-        raise ValueError("Too few valid resamples")
+        raise ValueError("有效重采样次数不足，无法给出可靠的审计结果。")
     low,median,high=np.percentile(results,[2.5,50,97.5]).tolist()
     return dict(method=plan["method"],seed=1729,attempts=200,valid=len(results),n=len(a),
                 low=low,median=median,high=high,data_sha256=plan["data_sha256"])
@@ -50,6 +50,6 @@ def previous(project_id):
     doc=p["document"]
     results=fulltext.load_input(executor,doc["folder"]+"/results.json")
     if fulltext.checksum(results)!=p["results_sha256"]:
-        raise ValueError("Result changed")
+        raise ValueError("结果文件已变化，请重新执行后再审计。")
     raw=fulltext.load_input(executor,doc["data"],16*1024*1024)
     return dict(source_cid=prior["cid"],source_run=prior["run_id"],**resample(raw,p["experiment"]))

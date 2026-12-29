@@ -106,7 +106,7 @@ def extract(image,blocks,api,ocr,width,height,region=None):
     out={"render_size":list(image.size),"tables":[],"formulas":[]}
     boxes=list(regions(blocks,width))[:3] if api else []
     if region and region["kind"]=="table" and not api:
-        raise ValueError("Numeric table OCR unavailable")
+        raise ValueError("当前环境不支持数值表格 OCR，请启用表格识别组件后重试。")
     if region and region["kind"]=="table" and api:
         boxes=[region["rect"]]
     for box in boxes:
