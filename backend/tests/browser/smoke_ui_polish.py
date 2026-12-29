@@ -371,9 +371,6 @@ def main() -> int:
         if not health:
             raise RuntimeError("ProbeLab backend failed to become healthy")
 
-        # Disable opening splash via backend config too; frontend localStorage is authoritative.
-        _http_req(f"{base_url}/api/config", method="PUT", payload={"appearance": {"splash_enabled": False}})
-
         exe_path = _find_browser_executable()
         with sync_playwright() as p:
             browser = p.chromium.launch(
@@ -381,6 +378,39 @@ def main() -> int:
                 headless=True,
                 args=["--no-first-run", "--disable-gpu"],
             )
+
+            # ---- C1b. Clean-install empty localStorage + reload must never show SplashIntro ----
+            clean_ctx = browser.new_context(viewport=DESKTOP_VIEWPORT, locale="zh-CN")
+            clean_page = clean_ctx.new_page()
+
+            def _guard_clean(route: Any) -> None:
+                url = route.request.url
+                if url.startswith(("http://127.0.0.1:", "http://localhost:", "data:", "blob:")):
+                    route.continue_()
+                else:
+                    route.abort()
+
+            clean_page.route("**/*", _guard_clean)
+            clean_page.goto(base_url, wait_until="networkidle", timeout=30000)
+            clean_page.locator('[data-testid="app-sidebar"]').wait_for(state="visible", timeout=15000)
+            clean_splash = clean_page.locator('[aria-label*="启动过渡画面"], [aria-label*="Splash"]')
+            first_visit_splash = clean_splash.count() > 0 and clean_splash.first.is_visible()
+            clean_page.reload(wait_until="networkidle", timeout=30000)
+            clean_page.locator('[data-testid="app-sidebar"]').wait_for(state="visible", timeout=15000)
+            clean_page.wait_for_timeout(150)
+            clean_splash_after = clean_page.locator('[aria-label*="启动过渡画面"], [aria-label*="Splash"]')
+            reload_splash = clean_splash_after.count() > 0 and clean_splash_after.first.is_visible()
+            audit.check(
+                "C1b",
+                "全新空 localStorage 首访与重载后均无阻塞型 Splash 开场遮罩",
+                not first_visit_splash and not reload_splash,
+                f"firstVisitSplash={first_visit_splash}, reloadSplash={reload_splash}",
+            )
+            clean_ctx.close()
+
+            # Disable opening splash via backend config too for subsequent deterministic checks.
+            _http_req(f"{base_url}/api/config", method="PUT", payload={"appearance": {"splash_enabled": False}})
+
             context = browser.new_context(viewport=DESKTOP_VIEWPORT, locale="zh-CN")
             _install_appearance_defaults(context, splash_enabled=False, mode="light")
             page = context.new_page()
@@ -679,6 +709,46 @@ def main() -> int:
                     over_v <= 2,
                     f"{detail_v}, over={over_v}px",
                 )
+                if label in ("项目总控", "文献复算"):
+                    clipped = page.evaluate(
+                        """() => {
+                            const vw = window.innerWidth;
+                            const isInHScroll = (el) => {
+                                let cur = el.parentElement;
+                                while (cur && cur !== document.body) {
+                                    const ov = getComputedStyle(cur).overflowX;
+                                    if ((ov === 'auto' || ov === 'scroll') && cur.scrollWidth > cur.clientWidth + 2) {
+                                        return true;
+                                    }
+                                    cur = cur.parentElement;
+                                }
+                                return false;
+                            };
+                            const bad = [];
+                            for (const btn of document.querySelectorAll('button')) {
+                                if (btn.closest('[data-testid="app-sidebar"]')) continue;
+                                const cs = getComputedStyle(btn);
+                                if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) < 0.1) continue;
+                                const r = btn.getBoundingClientRect();
+                                if (r.width <= 0 || r.height <= 0 || r.left < -2) continue;
+                                if (isInHScroll(btn)) continue;
+                                if (r.right > vw + 2) {
+                                    bad.push({
+                                        text: (btn.innerText || btn.getAttribute('aria-label') || '').trim().slice(0, 24),
+                                        right: Math.round(r.right),
+                                        vw,
+                                    });
+                                }
+                            }
+                            return bad;
+                        }"""
+                    )
+                    audit.check(
+                        f"B2.{idx}b",
+                        f"窄屏下「{label}」可见按钮右边界未裁切 (right <= viewport + 2)",
+                        not clipped,
+                        f"clipped={clipped[:4]}",
+                    )
 
             audit.check("A3", "全量视图切换后仍无 console.error / pageerror",
                         not console_errors and not page_errors,
