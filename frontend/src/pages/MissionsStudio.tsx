@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ClipboardCheck,
   Loader2,
   Plus,
@@ -17,7 +16,7 @@ import {
 } from '../components/missions/missionUiHelpers';
 import { SprintAttemptHistory } from '../components/missions/SprintAttemptHistory';
 import { SprintEvaluationPanel } from '../components/missions/SprintEvaluationPanel';
-import { useDialog } from '../components/ui';
+import { EmptyState, StatusBanner, useDialog } from '../components/ui';
 import type {
   CliAgentPublic,
   MissionSprint,
@@ -478,13 +477,15 @@ export const MissionsStudio: React.FC<Props> = ({
             <Target className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
             <span>科研冲刺</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setCreating((v) => !v)}
-            className="dl-interactive dl-btn-primary inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[12.5px] font-medium"
-          >
-            <Plus className="h-3.5 w-3.5" /> 新建
-          </button>
+          {missions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setCreating((v) => !v)}
+              className="dl-btn dl-btn-primary dl-btn-sm"
+            >
+              <Plus className="h-3.5 w-3.5" /> 新建
+            </button>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
@@ -493,19 +494,8 @@ export const MissionsStudio: React.FC<Props> = ({
               <Loader2 className="h-4 w-4 animate-spin" /> 加载中…
             </div>
           ) : missions.length === 0 ? (
-            <div
-              className="rounded-xl border border-dashed p-4 text-center space-y-2 text-[12.5px]"
-              style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
-            >
-              <div>当前项目尚未创建科研冲刺</div>
-              <button
-                type="button"
-                onClick={() => setCreating(true)}
-                className="text-[12.5px] font-medium hover:underline"
-                style={{ color: 'var(--dl-accent)' }}
-              >
-                + 从模板新建冲刺
-              </button>
+            <div className="px-3 py-8 text-center text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+              暂无科研冲刺
             </div>
           ) : (
             missions.map((m) => {
@@ -543,7 +533,7 @@ export const MissionsStudio: React.FC<Props> = ({
                         e.stopPropagation();
                         void handleDeleteMission(m.id);
                       }}
-                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:text-rose-400 transition shrink-0"
+                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:text-[var(--dl-status-err)] transition shrink-0"
                       title="删除冲刺"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -554,14 +544,14 @@ export const MissionsStudio: React.FC<Props> = ({
                       <span>
                         {m.progress.passed}/{m.progress.total} 阶段通过
                       </span>
-                      <span className="font-mono">{m.progress.percent}%</span>
+                      <span className="font-mono dl-tabular">{m.progress.percent}%</span>
                     </div>
-                    <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--dl-subtle)' }}>
+                    <div className="h-1.5 rounded-[5px] overflow-hidden" style={{ backgroundColor: 'var(--dl-subtle)' }}>
                       <div
-                        className="h-full rounded-full transition-all"
+                        className="h-full rounded-[5px] transition-all"
                         style={{
                           width: `${m.progress.percent}%`,
-                          backgroundColor: m.progress.percent === 100 ? '#10b981' : 'var(--dl-accent)',
+                          backgroundColor: m.progress.percent === 100 ? 'var(--dl-status-ok)' : 'var(--dl-accent)',
                         }}
                       />
                     </div>
@@ -599,30 +589,24 @@ export const MissionsStudio: React.FC<Props> = ({
             ))
           )}
         </select>
-        <button
-          type="button"
-          onClick={() => setCreating((v) => !v)}
-          className="dl-interactive dl-btn-primary inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[12px] font-medium shrink-0"
-        >
-          <Plus className="h-3.5 w-3.5" /> 新建
-        </button>
+        {missions.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setCreating((v) => !v)}
+            className="dl-btn dl-btn-primary dl-btn-sm shrink-0"
+          >
+            <Plus className="h-3.5 w-3.5" /> 新建
+          </button>
+        )}
       </div>
 
       {/* Main Mission & Sprint Workspace */}
       <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         {loadError && (
-          <div className="mx-4 mt-3 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-rose-300">
-            <span className="inline-flex items-center gap-1.5">
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-              <span>{loadError}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => void loadMissions(false)}
-              className="px-2.5 py-1 rounded-lg border border-rose-500/40 hover:bg-rose-500/15 text-[12px]"
-            >
-              重试
-            </button>
+          <div className="mx-4 mt-3">
+            <StatusBanner variant="error" onRetry={() => void loadMissions(false)}>
+              {loadError}
+            </StatusBanner>
           </div>
         )}
 
@@ -755,21 +739,23 @@ export const MissionsStudio: React.FC<Props> = ({
             <Loader2 className="h-4 w-4 animate-spin" /> 正在加载项目冲刺记录…
           </div>
         ) : !activeMission ? (
-          <div className="flex-1 flex flex-col items-center justify-center p-6 sm:p-8 text-center space-y-3">
-            <Target className="h-10 w-10 opacity-30" />
-            <div className="text-[16px] font-medium" style={{ color: 'var(--dl-text)' }}>
-              阶段性科研冲刺与独立复核
-            </div>
-            <p className="text-[13.5px] max-w-md" style={{ color: 'var(--dl-text-muted)' }}>
-              为每个研究阶段签署明确验收标准，按次保存执行摘要与产物，并基于当次记录完成独立复核或人工裁定。
-            </p>
-            <button
-              type="button"
-              onClick={() => setCreating(true)}
-              className="dl-interactive dl-btn-primary rounded-xl px-4 py-2 text-[13.5px] font-medium"
-            >
-              + 创建首个科研冲刺
-            </button>
+          <div className="flex-1 flex items-center justify-center p-6 sm:p-8">
+            <EmptyState
+              variant="stage"
+              icon={<Target className="h-8 w-8 opacity-40" />}
+              title="阶段性科研冲刺与独立复核"
+              description="为每个研究阶段签署明确验收标准，按次保存执行摘要与产物，并基于当次记录完成独立复核或人工裁定。"
+              action={
+                <button
+                  type="button"
+                  onClick={() => setCreating(true)}
+                  className="dl-btn dl-btn-primary"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>创建首个科研冲刺</span>
+                </button>
+              }
+            />
           </div>
         ) : (
           <>
@@ -784,16 +770,11 @@ export const MissionsStudio: React.FC<Props> = ({
                     {activeMission.title}
                   </h1>
                   <span
-                    className={`px-2.5 py-0.5 rounded-full text-[11.5px] font-medium border ${
+                    className={`px-2 py-0.5 rounded-[5px] text-[11.5px] font-medium border dl-tabular ${
                       activeMission.status === 'completed'
-                        ? 'bg-emerald-500/14 text-emerald-300 border-emerald-500/35'
-                        : 'border-[var(--dl-border)]'
+                        ? 'dl-status-ok'
+                        : 'dl-pill-quiet border-[var(--dl-border)]'
                     }`}
-                    style={
-                      activeMission.status !== 'completed'
-                        ? { backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }
-                        : undefined
-                    }
                   >
                     {activeMission.status === 'completed' ? '全部阶段已通过' : `进度 ${activeMission.progress.percent}%`}
                   </span>
@@ -862,20 +843,23 @@ export const MissionsStudio: React.FC<Props> = ({
                           <span className="text-[11.5px] font-mono font-medium lg:font-normal" style={{ color: sel ? 'var(--dl-text)' : 'var(--dl-text-muted)' }}>
                             阶段 {sp.sprint_number}
                           </span>
-                          <span className={`text-[10.5px] px-1.5 lg:px-2 py-0.5 rounded-full font-medium border ${meta.badgeClass}`}>
+                          <span className={`text-[11.5px] px-1.5 py-0.5 rounded-[5px] font-medium ${meta.badgeClass}`}>
                             {meta.label}
                           </span>
                         </div>
                         <div className="hidden lg:block text-[13px] font-medium leading-snug break-words" style={{ color: 'var(--dl-text)' }}>
                           {sp.title}
                         </div>
-                        <div className="hidden lg:flex items-center justify-between text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+                        <div className="hidden lg:flex items-center justify-between text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                           <span>{attCount} 次尝试</span>
                           {sp.latest_evaluation && (
                             <span
-                              className={`font-mono ${
-                                sp.latest_evaluation.overall_passed ? 'text-emerald-300' : 'text-rose-300'
-                              }`}
+                              className="font-mono dl-tabular"
+                              style={{
+                                color: sp.latest_evaluation.overall_passed
+                                  ? 'var(--dl-status-ok)'
+                                  : 'var(--dl-status-err)',
+                              }}
                             >
                               {sp.latest_evaluation.overall_score}/10
                             </span>
@@ -895,29 +879,26 @@ export const MissionsStudio: React.FC<Props> = ({
                   key={activeSprint.id}
                 >
                   {/* 1. Sprint Contract Card */}
-                  <section className="dl-card rounded-xl p-4 sm:p-5 space-y-3.5 min-w-0">
+                  <section className="dl-card rounded-lg p-4 sm:p-5 space-y-3.5 min-w-0">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-2 text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                           <ClipboardCheck className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
                           <span>阶段验收契约</span>
-                          <span
-                            className="text-[11.5px] font-mono px-2 py-0.5 rounded-full border"
-                            style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
-                          >
+                          <span className="dl-pill-quiet dl-tabular text-[11.5px] font-mono px-2 py-0.5 rounded-[5px] border border-[var(--dl-border)]">
                             v{activeSprint.active_contract?.version || 1}
                           </span>
                           <span
-                            className={`text-[11px] px-2 py-0.5 rounded-full border ${
+                            className={`text-[11.5px] px-2 py-0.5 rounded-[5px] border ${
                               activeSprint.active_contract?.status === 'agreed'
-                                ? 'bg-emerald-500/14 text-emerald-300 border-emerald-500/35'
-                                : 'bg-indigo-500/14 text-indigo-300 border-indigo-500/35'
+                                ? 'dl-status-ok'
+                                : 'dl-status-info'
                             }`}
                           >
                             {activeSprint.active_contract?.status === 'agreed' ? '已签署' : '草案待签'}
                           </span>
                           {isActiveContractDirty && (
-                            <span className="text-[11px] px-2 py-0.5 rounded-full border bg-amber-500/14 text-amber-300 border-amber-500/35">
+                            <span className="dl-status-warn text-[11.5px] px-2 py-0.5 rounded-[5px] border">
                               未保存修改
                             </span>
                           )}
@@ -1008,7 +989,7 @@ export const MissionsStudio: React.FC<Props> = ({
                               type="button"
                               aria-label={`移除条款 ${c.label || idx + 1}`}
                               onClick={() => updateActiveDraftCriteria((list) => list.filter((_, i) => i !== idx))}
-                              className="p-1.5 rounded hover:text-rose-400 opacity-65 hover:opacity-100"
+                              className="p-1.5 rounded hover:text-[var(--dl-status-err)] opacity-65 hover:opacity-100"
                               title="移除条款"
                             >
                               <Trash2 className="h-3.5 w-3.5" />

@@ -31,7 +31,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
-import { useDialog } from '../components/ui';
+import { EmptyState, PageHeader, SegmentedControl, useDialog } from '../components/ui';
 import type {
   BibVerificationEntry,
   PaperBibSearchHit,
@@ -203,10 +203,22 @@ export const PaperStudio: React.FC<Props> = ({
 
   const privacyBadge = useMemo(() => {
     const mode = config?.privacy?.mode || 'shield';
-    if (mode === 'local_only') return { label: '纯本地硬隔离', color: '#059669' };
-    if (mode === 'shield') return { label: '隐私护盾脱敏', color: 'var(--dl-accent)' };
-    return { label: '隐私直连模式', color: '#d97706' };
+    if (mode === 'local_only') return { label: '纯本地硬隔离', cls: 'dl-status-ok' };
+    if (mode === 'shield') return { label: '隐私护盾脱敏', cls: 'dl-pill-quiet' };
+    return { label: '隐私直连模式', cls: 'dl-status-warn' };
   }, [config]);
+
+  const formatVenueCountdown = useCallback((v: VenueItem): { label: string; expired: boolean } | null => {
+    if (v.days_left === null || v.days_left === undefined) return null;
+    if (v.days_left <= 0) return { label: '已截止', expired: true };
+    if (v.deadline_iso) {
+      const target = Date.parse(v.deadline_iso);
+      if (!Number.isNaN(target) && target < Date.now()) {
+        return { label: '已截止', expired: true };
+      }
+    }
+    return { label: `${v.days_left} 天`, expired: false };
+  }, []);
 
   const loadVenues = useCallback(async () => {
     try {
@@ -801,34 +813,20 @@ export const PaperStudio: React.FC<Props> = ({
 
   return (
     <div className="h-full flex flex-col overflow-hidden" style={{ background: 'var(--dl-bg)' }}>
-      {/* Top Workbench Bar */}
-      <div
-        className="shrink-0 border-b px-5 py-3 flex flex-wrap items-center justify-between gap-3"
-        style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-card)' }}
-      >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div
-            className="h-8 w-8 rounded-xl flex items-center justify-center shrink-0"
-            style={{ background: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
+      {/* Unified Compact Workbench Header */}
+      <PageHeader
+        size="compact"
+        icon={<BookOpen className="h-4 w-4" />}
+        title="论文工坊"
+        badge={
+          <span
+            className={`text-[11.5px] font-medium px-2 py-0.5 rounded-[5px] border shrink-0 ${privacyBadge.cls}`}
           >
-            <BookOpen className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="dl-page-title truncate">
-                论文工坊
-              </h1>
-              <span
-                className="text-[11px] font-medium px-2 py-0.5 rounded-full border shrink-0"
-                style={{ borderColor: 'var(--dl-border)', color: privacyBadge.color, background: 'var(--dl-subtle)' }}
-              >
-                {privacyBadge.label}
-              </span>
-            </div>
-          </div>
-
-          {/* Manuscript Selector */}
-          <div className="flex items-center gap-1.5 ml-2">
+            {privacyBadge.label}
+          </span>
+        }
+        actions={
+          <div className="flex items-center gap-1.5 min-w-0">
             <select
               aria-label="切换论文项目"
               value={creatingMode ? '__new__' : activePaper?.id || '__new__'}
@@ -840,7 +838,7 @@ export const PaperStudio: React.FC<Props> = ({
                   void openPaper(e.target.value);
                 }
               }}
-              className="h-8 rounded-xl border px-3 text-[13px] max-w-[230px] truncate whitespace-nowrap outline-none"
+              className="h-7 rounded-md border px-2.5 text-[12.5px] max-w-[190px] sm:max-w-[230px] truncate whitespace-nowrap outline-none"
               style={{
                 background: 'var(--dl-subtle)',
                 borderColor: 'var(--dl-border)',
@@ -866,82 +864,66 @@ export const PaperStudio: React.FC<Props> = ({
                 setNewNotes('');
                 setTab('setup');
               }}
-              className="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[12.5px] font-medium hover:bg-[var(--dl-hover)] transition shrink-0"
-              style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+              className="dl-btn dl-btn-sm dl-btn-outline shrink-0"
               title="新建论文项目"
             >
               <Plus className="h-3.5 w-3.5" />
               新建
             </button>
           </div>
-        </div>
-
-        {/* 4 Clean Workflow Tabs */}
-        {!creatingMode && activePaper && (
-          <div
-            className="flex items-center gap-1 p-1 rounded-xl border"
-            style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
-          >
-            {(
-              [
-                ['setup', '1. 立项与期刊', FileText],
-                ['figures', `2. 科研图件库 (${activeFigures.length})`, ImageIcon],
-                ['write', '3. 图文联合写作', FileCode2],
-                ['audit', '4. 审稿与引文校验', Shield],
-              ] as [StudioTab, string, React.ElementType][]
-            ).map(([id, label, Icon]) => {
-              const active = tab === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => void switchTabSafe(id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] transition whitespace-nowrap"
-                  style={{
-                    background: active ? 'var(--dl-card)' : 'transparent',
-                    color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                    fontWeight: active ? 600 : 400,
-                    boxShadow: active ? '0 1px 3px rgba(0,0,0,0.06)' : undefined,
-                  }}
-                >
-                  <Icon className="h-3.5 w-3.5" style={{ color: active ? 'var(--dl-accent)' : undefined }} />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+        }
+        tabs={
+          !creatingMode && activePaper ? (
+            <div className="max-w-full overflow-x-auto no-scrollbar pb-1">
+              <SegmentedControl<StudioTab>
+                size="sm"
+                ariaLabel="论文工坊流程步骤"
+                value={tab}
+                onChange={(next) => void switchTabSafe(next)}
+                options={[
+                  { value: 'setup', label: '1. 立项与期刊', icon: <FileText className="h-3.5 w-3.5" /> },
+                  {
+                    value: 'figures',
+                    label: `2. 科研图件库 (${activeFigures.length})`,
+                    icon: <ImageIcon className="h-3.5 w-3.5" />,
+                  },
+                  { value: 'write', label: '3. 图文联合写作', icon: <FileCode2 className="h-3.5 w-3.5" /> },
+                  { value: 'audit', label: '4. 审稿与引文校验', icon: <Shield className="h-3.5 w-3.5" /> },
+                ]}
+              />
+            </div>
+          ) : undefined
+        }
+      />
 
       {/* Main Content Area */}
-      <div className="flex-1 min-h-0 overflow-y-auto">
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
         {loadingPapers && !activePaper && !creatingMode ? (
           <div className="h-full flex items-center justify-center gap-2 text-[14px]" style={{ color: 'var(--dl-text-muted)' }}>
             <Loader2 className="h-4 w-4 animate-spin" /> 加载论文工坊…
           </div>
         ) : creatingMode || !activePaper ? (
           /* ===================== CREATE NEW MANUSCRIPT VIEW ===================== */
-          <div className="max-w-5xl mx-auto px-6 py-8 space-y-7">
-            <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+            <div className="flex flex-wrap items-end justify-between gap-3">
               <div className="space-y-1">
-                <h2 className="text-[24px] font-semibold tracking-tight" style={{ color: 'var(--dl-text)' }}>
+                <h2 className="text-[20px] font-semibold tracking-tight" style={{ color: 'var(--dl-text)' }}>
                   新建发表级论文项目
                 </h2>
-                <p className="text-[14.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                <p className="text-[13px]" style={{ color: 'var(--dl-text-secondary)' }}>
                   选择目标顶会 / 顶刊模板，建立持久化图件资产库，结合视觉读图、CSV 统计真相与独立审稿核验完成图文联合创作。
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowAddVenue(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-[13.5px] font-medium hover:bg-[var(--dl-hover)] transition"
-                style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+                className="dl-btn dl-btn-sm dl-btn-outline"
               >
-                <Plus className="h-4 w-4" /> 添加自定义会议 / 期刊
+                <Plus className="h-3.5 w-3.5" /> 添加自定义会议 / 期刊
               </button>
             </div>
 
-            <form onSubmit={handleCreatePaper} className="dl-card rounded-xl p-6 space-y-5">
+            <form onSubmit={handleCreatePaper} className="dl-card rounded-xl p-5 space-y-5">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="md:col-span-2 space-y-1.5">
                   <label className="text-[13px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
@@ -952,7 +934,7 @@ export const PaperStudio: React.FC<Props> = ({
                     value={newTitle}
                     onChange={(e) => setNewTitle(e.target.value)}
                     placeholder="例如：Physics-Informed Equivariant Graph Networks for Low-Overpotential Electrocatalysis"
-                    className="w-full rounded-xl border px-3.5 py-2.5 text-[14.5px] outline-none"
+                    className="w-full rounded-lg border px-3 py-2 text-[14px] outline-none"
                     style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                   />
                 </div>
@@ -963,7 +945,7 @@ export const PaperStudio: React.FC<Props> = ({
                   <input
                     value={newAuthors}
                     onChange={(e) => setNewAuthors(e.target.value)}
-                    className="w-full rounded-xl border px-3.5 py-2.5 text-[14px] outline-none"
+                    className="w-full rounded-lg border px-3 py-2 text-[13.5px] outline-none"
                     style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                   />
                 </div>
@@ -978,7 +960,7 @@ export const PaperStudio: React.FC<Props> = ({
                   value={newNotes}
                   onChange={(e) => setNewNotes(e.target.value)}
                   placeholder="简要描述实验设计、基线方法或关键发现…"
-                  className="w-full rounded-xl border px-3.5 py-2.5 text-[14px] outline-none resize-none"
+                  className="w-full rounded-lg border px-3 py-2 text-[13.5px] outline-none resize-none"
                   style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                 />
               </div>
@@ -989,19 +971,19 @@ export const PaperStudio: React.FC<Props> = ({
                   <div className="text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                     目标学术会议 / 期刊（自动配置单栏/双栏 LaTeX 规范）
                   </div>
-                  <div className="relative w-60">
+                  <div className="relative w-full sm:w-60">
                     <Search className="h-3.5 w-3.5 absolute left-3 top-2.5" style={{ color: 'var(--dl-text-muted)' }} />
                     <input
                       value={venueQuery}
                       onChange={(e) => setVenueQuery(e.target.value)}
                       placeholder="搜索 ACL / CVPR / Nature / JACS…"
-                      className="w-full rounded-xl border pl-8 pr-3 py-1.5 text-[13px] outline-none"
+                      className="w-full rounded-lg border pl-8 pr-3 py-1.5 text-[13px] outline-none"
                       style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                     />
                   </div>
                 </div>
 
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-nowrap overflow-x-auto no-scrollbar gap-1.5 pb-0.5">
                   {disciplines.map((d) => {
                     const active = selectedDiscipline === d;
                     return (
@@ -1009,11 +991,11 @@ export const PaperStudio: React.FC<Props> = ({
                         key={d}
                         type="button"
                         onClick={() => setSelectedDiscipline(d)}
-                        className="rounded-full px-3 py-1 text-[12.5px] border transition"
+                        className="rounded-md px-2.5 py-1 text-[12px] whitespace-nowrap shrink-0 transition"
                         style={{
-                          background: active ? 'var(--dl-accent)' : 'var(--dl-card)',
-                          color: active ? 'var(--dl-accent-fg)' : 'var(--dl-text-secondary)',
-                          borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
+                          background: active ? 'var(--dl-accent-soft)' : 'var(--dl-wash-bg)',
+                          color: active ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
+                          fontWeight: active ? 600 : 400,
                         }}
                       >
                         {d === 'All disciplines' ? '全部学科' : d}
@@ -1022,40 +1004,47 @@ export const PaperStudio: React.FC<Props> = ({
                   })}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[300px] overflow-y-auto pr-1">
+                <div
+                  className="dl-hairline-list rounded-lg max-h-[300px] overflow-y-auto px-3"
+                  style={{ background: 'var(--dl-wash-bg)' }}
+                >
                   {venues.map((v) => {
                     const active = newVenueId === v.id;
+                    const countdown = formatVenueCountdown(v);
                     return (
                       <button
                         key={v.id}
                         type="button"
                         onClick={() => setNewVenueId(v.id)}
-                        className="text-left rounded-xl border p-3.5 transition space-y-1.5 hover:border-[var(--dl-border-strong)]"
+                        className="w-full text-left py-2.5 px-2 -mx-2 rounded-md transition flex items-center justify-between gap-3 hover:bg-[var(--dl-hover)]"
                         style={{
-                          background: active ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
-                          borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
+                          background: active ? 'var(--dl-accent-soft)' : 'transparent',
                         }}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-[14px] truncate" style={{ color: 'var(--dl-text)' }}>
-                            {v.short_name}
-                          </span>
-                          <span
-                            className="text-[11px] px-2 py-0.5 rounded-full shrink-0"
-                            style={{ background: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
-                          >
-                            {(v.columns ?? 2) >= 2 ? '双栏' : '单栏'}
-                          </span>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-semibold text-[13.5px] truncate" style={{ color: 'var(--dl-text)' }}>
+                              {v.short_name}
+                            </span>
+                            {active && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-accent)' }} />}
+                            <span className="dl-pill-quiet text-[11.5px] px-1.5 py-0.5 rounded-[5px] shrink-0">
+                              {(v.columns ?? 2) >= 2 ? '双栏' : '单栏'}
+                            </span>
+                          </div>
+                          <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-secondary)' }}>
+                            {v.name}
+                          </div>
                         </div>
-                        <div className="text-[12px] line-clamp-1" style={{ color: 'var(--dl-text-secondary)' }}>
-                          {v.name}
-                        </div>
-                        <div className="flex items-center justify-between text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                          <span className="inline-flex items-center gap-1 truncate">
+                        <div className="flex flex-col items-end gap-0.5 shrink-0 text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                          <span className="inline-flex items-center gap-1 whitespace-nowrap">
                             <Calendar className="h-3 w-3 shrink-0" />
                             {v.deadline_label}
                           </span>
-                          {v.days_left !== null && v.days_left !== undefined && <span>{v.days_left} 天</span>}
+                          {countdown && (
+                            <span className={countdown.expired ? 'dl-pill-quiet px-1.5 py-0.5 rounded-[5px] text-[11.5px]' : 'dl-tabular'}>
+                              {countdown.label}
+                            </span>
+                          )}
                         </div>
                       </button>
                     );
@@ -1063,41 +1052,25 @@ export const PaperStudio: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between pt-2 border-t" style={{ borderColor: 'var(--dl-border)' }}>
-                <div className="flex items-center gap-2 text-[13px]">
-                  <button
-                    type="button"
-                    onClick={() => setNewAction('draft')}
-                    className="px-3 py-1.5 rounded-xl border transition"
-                    style={{
-                      background: newAction === 'draft' ? 'var(--dl-accent-soft)' : 'transparent',
-                      borderColor: newAction === 'draft' ? 'var(--dl-accent)' : 'var(--dl-border)',
-                      color: 'var(--dl-text)',
-                    }}
-                  >
-                    从零起草论文
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNewAction('adapt')}
-                    className="px-3 py-1.5 rounded-xl border transition"
-                    style={{
-                      background: newAction === 'adapt' ? 'var(--dl-accent-soft)' : 'transparent',
-                      borderColor: newAction === 'adapt' ? 'var(--dl-accent)' : 'var(--dl-border)',
-                      color: 'var(--dl-text)',
-                    }}
-                  >
-                    跨会场改排
-                  </button>
-                </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t" style={{ borderColor: 'var(--dl-border)' }}>
+                <SegmentedControl<'draft' | 'adapt'>
+                  size="sm"
+                  mode="radiogroup"
+                  ariaLabel="创建模式"
+                  value={newAction}
+                  onChange={setNewAction}
+                  options={[
+                    { value: 'draft', label: '从零起草论文' },
+                    { value: 'adapt', label: '跨会场改排' },
+                  ]}
+                />
 
                 <div className="flex items-center gap-2">
                   {activePaper && (
                     <button
                       type="button"
                       onClick={() => setCreatingMode(false)}
-                      className="rounded-full border px-4 py-2 text-[13.5px]"
-                      style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text-secondary)' }}
+                      className="dl-btn dl-btn-outline"
                     >
                       返回当前项目
                     </button>
@@ -1105,8 +1078,7 @@ export const PaperStudio: React.FC<Props> = ({
                   <button
                     type="submit"
                     disabled={creating || !newTitle.trim()}
-                    className="inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-medium transition hover:opacity-90 disabled:opacity-45"
-                    style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                    className="dl-btn dl-btn-primary disabled:opacity-45"
                   >
                     {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
                     创建论文项目并上传图件
@@ -1117,14 +1089,14 @@ export const PaperStudio: React.FC<Props> = ({
           </div>
         ) : tab === 'setup' ? (
           /* ===================== TAB 1: SETUP & VENUE ===================== */
-          <div className="max-w-5xl mx-auto px-6 py-7 space-y-6">
-            <div className="dl-card rounded-xl p-6 space-y-5">
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+            <div className="dl-card rounded-xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-[18px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                <div className="min-w-0">
+                  <h2 className="text-[17px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                     手稿基础信息与排版规范
                   </h2>
-                  <p className="text-[13px] mt-0.5 font-mono" style={{ color: 'var(--dl-text-muted)' }}>
+                  <p className="text-[12.5px] mt-0.5 font-mono truncate" style={{ color: 'var(--dl-text-muted)' }}>
                     工作区：{activePaper.cwd}
                   </p>
                 </div>
@@ -1133,8 +1105,7 @@ export const PaperStudio: React.FC<Props> = ({
                     type="button"
                     onClick={() => void handleSaveMeta()}
                     disabled={savingPaper}
-                    className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-[13.5px] font-medium transition hover:opacity-90 disabled:opacity-50"
-                    style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                    className="dl-btn dl-btn-primary disabled:opacity-50"
                   >
                     {savingPaper ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
                     保存配置
@@ -1142,9 +1113,9 @@ export const PaperStudio: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => void handleDeletePaper(activePaper.id)}
-                    className="h-9 w-9 rounded-xl border flex items-center justify-center hover:bg-rose-500/10 hover:text-rose-600 transition"
-                    style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
+                    className="dl-btn dl-btn-outline px-2.5 hover:bg-[var(--dl-status-err-bg)] hover:text-[var(--dl-status-err)]"
                     title="删除论文项目"
+                    aria-label="删除论文项目"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -1159,7 +1130,7 @@ export const PaperStudio: React.FC<Props> = ({
                   <input
                     value={metaTitle}
                     onChange={(e) => setMetaTitle(e.target.value)}
-                    className="w-full rounded-xl border px-3.5 py-2 text-[14.5px] outline-none"
+                    className="w-full rounded-lg border px-3 py-2 text-[14px] outline-none"
                     style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                   />
                 </div>
@@ -1170,7 +1141,7 @@ export const PaperStudio: React.FC<Props> = ({
                   <input
                     value={metaAuthors}
                     onChange={(e) => setMetaAuthors(e.target.value)}
-                    className="w-full rounded-xl border px-3.5 py-2 text-[14px] outline-none"
+                    className="w-full rounded-lg border px-3 py-2 text-[13.5px] outline-none"
                     style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                   />
                 </div>
@@ -1184,38 +1155,25 @@ export const PaperStudio: React.FC<Props> = ({
                   rows={3}
                   value={metaNotes}
                   onChange={(e) => setMetaNotes(e.target.value)}
-                  className="w-full rounded-xl border px-3.5 py-2.5 text-[14px] outline-none resize-none"
+                  className="w-full rounded-lg border px-3 py-2 text-[13.5px] outline-none resize-none"
                   style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                 />
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t" style={{ borderColor: 'var(--dl-border)' }}>
-                <div className="flex items-center gap-3 text-[13.5px]">
+                <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
                   <span style={{ color: 'var(--dl-text-secondary)' }}>LaTeX 版式：</span>
-                  <button
-                    type="button"
-                    onClick={() => setMetaTwoCol(true)}
-                    className="px-3 py-1 rounded-lg border text-[13px]"
-                    style={{
-                      background: metaTwoCol ? 'var(--dl-accent-soft)' : 'transparent',
-                      borderColor: metaTwoCol ? 'var(--dl-accent)' : 'var(--dl-border)',
-                      color: 'var(--dl-text)',
-                    }}
-                  >
-                    双栏 (Two-Column · figure / figure*)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMetaTwoCol(false)}
-                    className="px-3 py-1 rounded-lg border text-[13px]"
-                    style={{
-                      background: !metaTwoCol ? 'var(--dl-accent-soft)' : 'transparent',
-                      borderColor: !metaTwoCol ? 'var(--dl-accent)' : 'var(--dl-border)',
-                      color: 'var(--dl-text)',
-                    }}
-                  >
-                    单栏 (Single-Column)
-                  </button>
+                  <SegmentedControl<'double' | 'single'>
+                    size="sm"
+                    mode="radiogroup"
+                    ariaLabel="LaTeX 版式"
+                    value={metaTwoCol ? 'double' : 'single'}
+                    onChange={(v) => setMetaTwoCol(v === 'double')}
+                    options={[
+                      { value: 'double', label: '双栏 (figure / figure*)' },
+                      { value: 'single', label: '单栏' },
+                    ]}
+                  />
                 </div>
 
                 {activeVenueObj && (
@@ -1223,8 +1181,7 @@ export const PaperStudio: React.FC<Props> = ({
                     type="button"
                     disabled={busy || handingOff}
                     onClick={() => void handleHandoffToConversation()}
-                    className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-[13px] font-medium hover:bg-[var(--dl-hover)] transition disabled:opacity-50"
-                    style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+                    className="dl-btn dl-btn-sm dl-btn-outline disabled:opacity-50"
                   >
                     {handingOff ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1237,61 +1194,75 @@ export const PaperStudio: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Venue Switcher Grid */}
+            {/* Venue Switcher Hairline List */}
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                <h3 className="text-[14.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                   切换目标会议 / 期刊模板
                 </h3>
                 <div className="flex items-center gap-2">
-                  <div className="relative w-56">
+                  <div className="relative w-48 sm:w-56">
                     <Search className="h-3.5 w-3.5 absolute left-3 top-2.5" style={{ color: 'var(--dl-text-muted)' }} />
                     <input
                       value={venueQuery}
                       onChange={(e) => setVenueQuery(e.target.value)}
                       placeholder="筛选会场…"
-                      className="w-full rounded-xl border pl-8 pr-3 py-1.5 text-[13px] outline-none"
+                      className="w-full rounded-lg border pl-8 pr-3 py-1.5 text-[13px] outline-none"
                       style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                     />
                   </div>
                   <button
                     type="button"
                     onClick={() => setShowAddVenue(true)}
-                    className="inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-[13px] hover:bg-[var(--dl-hover)]"
-                    style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                    className="dl-btn dl-btn-sm dl-btn-outline shrink-0"
                   >
                     <Plus className="h-3.5 w-3.5" /> 自定义会场
                   </button>
                 </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <div
+                className="dl-hairline-list rounded-xl px-3"
+                style={{ background: 'var(--dl-wash-bg)' }}
+              >
                 {venues.map((v) => {
                   const active = activePaper.venue_id === v.id;
+                  const countdown = formatVenueCountdown(v);
                   return (
                     <button
                       key={v.id}
                       type="button"
                       onClick={() => void handleSaveMeta(v.id)}
-                      className="text-left rounded-xl border p-3.5 transition space-y-1.5 hover:border-[var(--dl-border-strong)]"
+                      className="w-full text-left py-2.5 px-2 -mx-2 rounded-md transition flex items-start justify-between gap-3 hover:bg-[var(--dl-hover)]"
                       style={{
-                        background: active ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
-                        borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
+                        background: active ? 'var(--dl-accent-soft)' : 'transparent',
                       }}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-[14px] flex items-center gap-1.5 truncate" style={{ color: 'var(--dl-text)' }}>
-                          {v.short_name}
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-[13.5px] truncate" style={{ color: 'var(--dl-text)' }}>
+                            {v.short_name}
+                          </span>
                           {active && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-accent)' }} />}
-                        </span>
-                        <span className="text-[11px] px-2 py-0.5 rounded-full" style={{ background: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}>
-                          {(v.columns ?? 2) >= 2 ? '双栏' : '单栏'}
-                        </span>
+                          <span className="dl-pill-quiet text-[11.5px] px-1.5 py-0.5 rounded-[5px] shrink-0">
+                            {(v.columns ?? 2) >= 2 ? '双栏' : '单栏'}
+                          </span>
+                        </div>
+                        <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-secondary)' }}>
+                          {v.name}
+                        </div>
+                        {v.notes && (
+                          <div className="text-[11.5px] line-clamp-1" style={{ color: 'var(--dl-text-muted)' }}>
+                            {v.notes}
+                          </div>
+                        )}
                       </div>
-                      <div className="text-[12px] line-clamp-1" style={{ color: 'var(--dl-text-secondary)' }}>
-                        {v.name}
-                      </div>
-                      <div className="text-[12px] line-clamp-2" style={{ color: 'var(--dl-text-muted)' }}>
-                        {v.notes}
+                      <div className="flex flex-col items-end gap-0.5 shrink-0 text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                        <span className="whitespace-nowrap">{v.deadline_label}</span>
+                        {countdown && (
+                          <span className={countdown.expired ? 'dl-pill-quiet px-1.5 py-0.5 rounded-[5px]' : 'dl-tabular'}>
+                            {countdown.label}
+                          </span>
+                        )}
                       </div>
                     </button>
                   );
@@ -1301,7 +1272,7 @@ export const PaperStudio: React.FC<Props> = ({
           </div>
         ) : tab === 'figures' ? (
           /* ===================== TAB 2: FIGURE ASSET MANAGER ===================== */
-          <div className="max-w-7xl mx-auto px-6 py-6 space-y-5">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 space-y-4">
             {/* Batch Dropzone */}
             <div
               onDragOver={(e) => {
@@ -1314,34 +1285,31 @@ export const PaperStudio: React.FC<Props> = ({
                 setDragOverFig(false);
                 if (e.dataTransfer.files?.length) void handleUploadFigures(e.dataTransfer.files);
               }}
-              className="rounded-xl border-2 border-dashed px-5 py-4 flex flex-wrap items-center justify-between gap-4 transition"
+              className="rounded-xl border px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 transition"
               style={{
-                borderColor: dragOverFig ? 'var(--dl-accent)' : 'var(--dl-border-strong)',
-                background: dragOverFig ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
+                borderColor: dragOverFig ? 'var(--dl-accent-border)' : 'var(--dl-border)',
+                background: dragOverFig ? 'var(--dl-accent-soft)' : 'var(--dl-wash-bg)',
               }}
             >
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 min-w-0">
                 <div
-                  className="h-10 w-10 rounded-xl flex items-center justify-center shrink-0"
+                  className="h-9 w-9 rounded-lg flex items-center justify-center shrink-0"
                   style={{ background: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
                 >
-                  {uploadingFig ? <Loader2 className="h-5 w-5 animate-spin" /> : <Upload className="h-5 w-5" />}
+                  {uploadingFig ? <Loader2 className="h-4.5 w-4.5 animate-spin" /> : <Upload className="h-4.5 w-4.5" />}
                 </div>
-                <div>
-                  <div className="text-[14.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                     批量上传科研数据图（拖拽或点击选择）
                   </div>
-                  <div className="text-[12.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                  <div className="text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
                     支持 PNG / JPG / WEBP / SVG / PDF / TIFF（自动生成浏览器预览、DPI 检查与 Fig 1..N 编号）
                   </div>
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <label
-                  className="inline-flex items-center gap-1.5 cursor-pointer rounded-xl px-4 py-2 text-[13.5px] font-medium transition hover:opacity-90"
-                  style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
-                >
-                  <Plus className="h-4 w-4" /> 选择科研图件
+                <label className="dl-btn dl-btn-sm dl-btn-primary cursor-pointer">
+                  <Plus className="h-3.5 w-3.5" /> 选择科研图件
                   <input
                     type="file"
                     multiple
@@ -1358,10 +1326,9 @@ export const PaperStudio: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setTab('write')}
-                    className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-[13.5px] font-medium hover:bg-[var(--dl-hover)]"
-                    style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+                    className="dl-btn dl-btn-sm dl-btn-outline"
                   >
-                    <FileText className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+                    <FileText className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
                     前往图文联合起草 →
                   </button>
                 )}
@@ -1369,19 +1336,20 @@ export const PaperStudio: React.FC<Props> = ({
             </div>
 
             {activeFigures.length === 0 ? (
-              <div className="dl-card rounded-xl py-16 px-6 text-center space-y-2.5">
-                <ImageIcon className="h-10 w-10 mx-auto opacity-35" style={{ color: 'var(--dl-text-muted)' }} />
-                <div className="text-[16px] font-medium" style={{ color: 'var(--dl-text)' }}>
-                  尚未上传实验数据图
-                </div>
-                <p className="text-[13.5px] max-w-md mx-auto" style={{ color: 'var(--dl-text-secondary)' }}>
-                  上传实验结果图与原始 CSV 表格后，可自动管理 Fig 1..N 顺序、标注子图 (a/b/c)、执行视觉读图（FDV），并一键生成严谨对齐数据的 Results & Discussion。
-                </p>
+              <div className="rounded-xl px-4 py-8" style={{ background: 'var(--dl-wash-bg)' }}>
+                <EmptyState
+                  icon={<ImageIcon className="h-6 w-6" />}
+                  title="尚未上传实验数据图"
+                  description="上传实验结果图与原始 CSV 表格后，可自动管理 Fig 1..N 顺序、标注子图 (a/b/c)、执行视觉读图（FDV），并一键生成严谨对齐数据的 Results & Discussion。"
+                />
               </div>
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                {/* Left Column: Ordered Fig 1..N List */}
-                <div className="lg:col-span-4 space-y-2.5">
+                {/* Left Column: Ordered Fig 1..N Hairline List */}
+                <div
+                  className="lg:col-span-4 dl-hairline-list rounded-xl px-2.5 py-1"
+                  style={{ background: 'var(--dl-wash-bg)' }}
+                >
                   {activeFigures.map((fig, idx) => {
                     const active = selectedFigure?.id === fig.id;
                     const isPdf = fig.file_kind === 'pdf';
@@ -1393,22 +1361,21 @@ export const PaperStudio: React.FC<Props> = ({
                       <div
                         key={fig.id}
                         onClick={() => setSelectedFigId(fig.id)}
-                        className="rounded-xl border p-3 cursor-pointer transition space-y-2"
+                        className="rounded-lg px-2 py-2.5 cursor-pointer transition hover:bg-[var(--dl-hover)]"
                         style={{
-                          background: active ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
-                          borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
+                          background: active ? 'var(--dl-accent-soft)' : 'transparent',
                         }}
                       >
                         <div className="flex items-start gap-3">
                           {/* Thumbnail */}
                           <div
-                            className="h-16 w-20 rounded-xl border overflow-hidden shrink-0 flex items-center justify-center"
-                            style={{ background: 'var(--dl-bg)', borderColor: 'var(--dl-border)' }}
+                            className="h-14 w-18 rounded-lg overflow-hidden shrink-0 flex items-center justify-center"
+                            style={{ background: 'var(--dl-card)' }}
                           >
                             {isPdf ? (
                               <div className="text-center">
-                                <FileText className="h-5 w-5 mx-auto" style={{ color: 'var(--dl-accent)' }} />
-                                <span className="text-[10px] font-mono">PDF</span>
+                                <FileText className="h-4.5 w-4.5 mx-auto" style={{ color: 'var(--dl-accent)' }} />
+                                <span className="text-[11.5px] font-mono">PDF</span>
                               </div>
                             ) : (
                               <img
@@ -1422,8 +1389,8 @@ export const PaperStudio: React.FC<Props> = ({
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex items-center justify-between gap-1">
                               <span
-                                className="text-[12px] font-semibold px-2 py-0.5 rounded-md"
-                                style={{ background: 'var(--dl-subtle)', color: 'var(--dl-accent)' }}
+                                className="text-[11.5px] font-semibold px-1.5 py-0.5 rounded-[5px]"
+                                style={{ background: 'var(--dl-card)', color: 'var(--dl-accent)' }}
                               >
                                 Fig. {fig.order_index}
                               </span>
@@ -1449,17 +1416,17 @@ export const PaperStudio: React.FC<Props> = ({
                                 <button
                                   type="button"
                                   onClick={() => void handleDeleteFigure(fig.id)}
-                                  className="h-6 w-6 rounded-md flex items-center justify-center hover:bg-rose-500/15 hover:text-rose-600"
+                                  className="h-6 w-6 rounded-md flex items-center justify-center hover:bg-[var(--dl-status-err-bg)] hover:text-[var(--dl-status-err)]"
                                   title="删除图件"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
                               </div>
                             </div>
-                            <div className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                            <div className="text-[13px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
                               {fig.title}
                             </div>
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                               <span className="font-mono">{fig.label}</span>
                               <span>·</span>
                               <span>{fig.file_kind.toUpperCase()}</span>
@@ -1469,9 +1436,9 @@ export const PaperStudio: React.FC<Props> = ({
                                 </span>
                               )}
                               {fig.data_file_path && (
-                                <span className="text-emerald-600 dark:text-emerald-400 font-medium">CSV 已绑定</span>
+                                <span className="font-medium" style={{ color: 'var(--dl-status-ok)' }}>CSV 已绑定</span>
                               )}
-                              {lowRes && <span className="text-amber-600">低分辨率</span>}
+                              {lowRes && <span style={{ color: 'var(--dl-status-warn)' }}>低分辨率</span>}
                             </div>
                           </div>
                         </div>
@@ -1486,13 +1453,13 @@ export const PaperStudio: React.FC<Props> = ({
                     {/* Preview & Vision Reading Bar */}
                     <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
                       <div
-                        className="md:col-span-5 rounded-xl border p-3 flex flex-col items-center justify-center min-h-[210px] relative"
-                        style={{ background: 'var(--dl-bg)', borderColor: 'var(--dl-border)' }}
+                        className="md:col-span-5 rounded-lg p-3 flex flex-col items-center justify-center min-h-[210px] relative"
+                        style={{ background: 'var(--dl-wash-bg)' }}
                       >
                         {selectedFigure.file_kind === 'pdf' ? (
                           <div className="text-center space-y-2 py-8">
                             <FileText className="h-10 w-10 mx-auto" style={{ color: 'var(--dl-accent)' }} />
-                            <div className="text-[13px] font-mono">{selectedFigure.file_path}</div>
+                            <div className="text-[12.5px] font-mono break-all">{selectedFigure.file_path}</div>
                             <a
                               href={api.paperFigureAssetUrl(activePaper.id, selectedFigure.id, false)}
                               target="_blank"
@@ -1507,7 +1474,7 @@ export const PaperStudio: React.FC<Props> = ({
                           <img
                             src={api.paperFigureAssetUrl(activePaper.id, selectedFigure.id, true)}
                             alt={selectedFigure.title}
-                            className="max-h-[230px] w-full object-contain rounded-lg"
+                            className="max-h-[230px] w-full object-contain rounded-md"
                           />
                         )}
                         <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
@@ -1523,18 +1490,16 @@ export const PaperStudio: React.FC<Props> = ({
 
                       {/* Vision Reading + Raw CSV Panel */}
                       <div className="md:col-span-7 space-y-3">
-                        <div className="rounded-xl border p-3.5 space-y-2.5" style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}>
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="text-[13.5px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-                              <Eye className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
-                              视觉读图与图注提取（FDV · 隐私护盾保护）
-                            </div>
+                        <div className="rounded-lg p-3.5 space-y-2.5" style={{ background: 'var(--dl-wash-bg)' }}>
+                          <div className="text-[13px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
+                            <Eye className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+                            视觉读图与图注提取（FDV · 隐私护盾保护）
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
                             <select
                               value={visionModelId}
                               onChange={(e) => setVisionModelId(e.target.value)}
-                              className="flex-1 min-w-[160px] rounded-xl border px-2.5 py-1.5 text-[12.5px] outline-none"
+                              className="flex-1 min-w-[160px] rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none"
                               style={{ background: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                             >
                               {modelChoices.map((m) => (
@@ -1547,8 +1512,7 @@ export const PaperStudio: React.FC<Props> = ({
                               type="button"
                               disabled={analyzingFigId === selectedFigure.id}
                               onClick={() => void handleAnalyzeFigure(selectedFigure)}
-                              className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[13px] font-medium transition hover:opacity-90 disabled:opacity-50"
-                              style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                              className="dl-btn dl-btn-sm dl-btn-primary disabled:opacity-50"
                             >
                               {analyzingFigId === selectedFigure.id ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1562,11 +1526,11 @@ export const PaperStudio: React.FC<Props> = ({
                             value={visionPrompt}
                             onChange={(e) => setVisionPrompt(e.target.value)}
                             placeholder="可选补充关注点（如：请对比红蓝曲线峰值与 p 值显著性）"
-                            className="w-full rounded-xl border px-3 py-1.5 text-[12.5px] outline-none"
+                            className="w-full rounded-lg border px-3 py-1.5 text-[12.5px] outline-none"
                             style={{ background: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                           />
                           {selectedFigure.vision_analysis?.chart_type && (
-                            <div className="text-[12px] space-y-1.5 pt-1.5 border-t" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}>
+                            <div className="text-[12px] space-y-1.5 pt-2 border-t" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}>
                               <div className="flex items-center justify-between gap-2">
                                 <div>
                                   <strong>识别类型：</strong>
@@ -1576,19 +1540,18 @@ export const PaperStudio: React.FC<Props> = ({
                                 <button
                                   type="button"
                                   onClick={applyVisionToDraft}
-                                  className="text-[11.5px] px-2 py-0.5 rounded-md border hover:bg-[var(--dl-hover)] shrink-0"
-                                  style={{ borderColor: 'var(--dl-border-strong)', background: 'var(--dl-card)', color: 'var(--dl-accent)' }}
+                                  className="dl-btn dl-btn-sm dl-btn-outline text-[11.5px] px-2 py-0.5 shrink-0"
                                 >
                                   应用 FDV 建议
                                 </button>
                               </div>
                               {selectedFigure.vision_analysis.note && (
-                                <div className="text-[11.5px] text-amber-700 dark:text-amber-300">
+                                <div className="text-[11.5px]" style={{ color: 'var(--dl-status-warn)' }}>
                                   {selectedFigure.vision_analysis.note}
                                 </div>
                               )}
                               {(selectedFigure.vision_analysis.quality_warnings || []).length > 0 && (
-                                <div className="text-amber-600 dark:text-amber-400">
+                                <div style={{ color: 'var(--dl-status-warn)' }}>
                                   <strong>排版提醒：</strong>
                                   {selectedFigure.vision_analysis.quality_warnings?.join('；')}
                                 </div>
@@ -1598,16 +1561,13 @@ export const PaperStudio: React.FC<Props> = ({
                         </div>
 
                         {/* Raw CSV Attachment */}
-                        <div className="rounded-xl border p-3.5 space-y-2" style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}>
+                        <div className="rounded-lg p-3.5 space-y-2" style={{ background: 'var(--dl-wash-bg)' }}>
                           <div className="flex items-center justify-between gap-2">
                             <div className="text-[13px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-                              <FileSpreadsheet className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                              <FileSpreadsheet className="h-4 w-4" style={{ color: 'var(--dl-status-ok)' }} />
                               绑定原始实验数据表（CSV / TSV 真相源）
                             </div>
-                            <label
-                              className="inline-flex items-center gap-1 cursor-pointer rounded-lg border px-2.5 py-1 text-[12px] font-medium hover:bg-[var(--dl-hover)]"
-                              style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)', background: 'var(--dl-card)' }}
-                            >
+                            <label className="dl-btn dl-btn-sm dl-btn-outline cursor-pointer shrink-0">
                               {uploadingData ? <Loader2 className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3" />}
                               {selectedFigure.data_file_path ? '替换 CSV' : '上传 CSV'}
                               <input
@@ -1624,7 +1584,7 @@ export const PaperStudio: React.FC<Props> = ({
                             </label>
                           </div>
                           {selectedFigure.data_summary?.columns && selectedFigure.data_summary.columns.length > 0 ? (
-                            <div className="space-y-1">
+                            <div className="space-y-1.5">
                               <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                                 {selectedFigure.data_summary.file_name} · {selectedFigure.data_summary.row_count} 行 · 已提取{' '}
                                 <strong>{selectedFigure.data_summary.ground_truth_numbers?.length || 0}</strong> 个核验数值
@@ -1633,8 +1593,7 @@ export const PaperStudio: React.FC<Props> = ({
                                 {selectedFigure.data_summary.columns.slice(0, 6).map((c) => (
                                   <span
                                     key={c.name}
-                                    className="text-[11px] font-mono px-2 py-0.5 rounded-md border"
-                                    style={{ background: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                                    className="dl-pill-quiet text-[11.5px] font-mono px-2 py-0.5 rounded-[5px]"
                                   >
                                     {c.name}: {c.numeric ? `${c.mean}±${c.std} [${c.min}..${c.max}]` : `${c.categories?.length || 0} 类`}
                                   </span>
@@ -1659,7 +1618,7 @@ export const PaperStudio: React.FC<Props> = ({
                         <input
                           value={figDraft.label}
                           onChange={(e) => setFigDraft({ ...figDraft, label: e.target.value })}
-                          className="w-full rounded-xl border px-3 py-1.5 text-[13px] font-mono outline-none"
+                          className="w-full rounded-lg border px-3 py-1.5 text-[13px] font-mono outline-none"
                           style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                         />
                       </div>
@@ -1670,7 +1629,7 @@ export const PaperStudio: React.FC<Props> = ({
                         <input
                           value={figDraft.title}
                           onChange={(e) => setFigDraft({ ...figDraft, title: e.target.value })}
-                          className="w-full rounded-xl border px-3 py-1.5 text-[13px] outline-none"
+                          className="w-full rounded-lg border px-3 py-1.5 text-[13px] outline-none"
                           style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                         />
                       </div>
@@ -1678,32 +1637,24 @@ export const PaperStudio: React.FC<Props> = ({
                         <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
                           双栏排版跨度
                         </label>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setFigDraft({ ...figDraft, layout_span: 'single', width_spec: '0.96\\linewidth' })}
-                            className="py-1.5 rounded-xl border text-[12px] transition"
-                            style={{
-                              background: figDraft.layout_span === 'single' ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
-                              borderColor: figDraft.layout_span === 'single' ? 'var(--dl-accent)' : 'var(--dl-border)',
-                              color: 'var(--dl-text)',
-                            }}
-                          >
-                            单栏 figure
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setFigDraft({ ...figDraft, layout_span: 'double', width_spec: '0.92\\textwidth' })}
-                            className="py-1.5 rounded-xl border text-[12px] transition"
-                            style={{
-                              background: figDraft.layout_span === 'double' ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
-                              borderColor: figDraft.layout_span === 'double' ? 'var(--dl-accent)' : 'var(--dl-border)',
-                              color: 'var(--dl-text)',
-                            }}
-                          >
-                            跨双栏 figure*
-                          </button>
-                        </div>
+                        <SegmentedControl<'single' | 'double'>
+                          size="sm"
+                          fullWidth
+                          mode="radiogroup"
+                          ariaLabel="双栏排版跨度"
+                          value={figDraft.layout_span}
+                          onChange={(span) =>
+                            setFigDraft({
+                              ...figDraft,
+                              layout_span: span,
+                              width_spec: span === 'single' ? '0.96\\linewidth' : '0.92\\textwidth',
+                            })
+                          }
+                          options={[
+                            { value: 'single', label: '单栏 figure' },
+                            { value: 'double', label: '跨双栏 figure*' },
+                          ]}
+                        />
                       </div>
                     </div>
 
@@ -1774,7 +1725,7 @@ export const PaperStudio: React.FC<Props> = ({
                                     subfigures: figDraft.subfigures.filter((_, j) => j !== i),
                                   })
                                 }
-                                className="col-span-1 h-7 rounded-lg flex items-center justify-center hover:bg-rose-500/15 hover:text-rose-600"
+                                className="col-span-1 h-7 rounded-lg flex items-center justify-center hover:bg-[var(--dl-status-err-bg)] hover:text-[var(--dl-status-err)]"
                               >
                                 <X className="h-3.5 w-3.5" />
                               </button>
@@ -1814,7 +1765,7 @@ export const PaperStudio: React.FC<Props> = ({
                     </div>
 
                     {/* Live LaTeX Preview + Save */}
-                    <div className="rounded-xl border p-3.5 space-y-2" style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}>
+                    <div className="rounded-lg p-3.5 space-y-2" style={{ background: 'var(--dl-wash-bg)' }}>
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[12px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text-secondary)' }}>
                           <Code2 className="h-3.5 w-3.5" /> 自动生成 LaTeX 图件代码
@@ -1915,16 +1866,21 @@ export const PaperStudio: React.FC<Props> = ({
                     type="button"
                     disabled={savingPaper}
                     onClick={() => void handleSaveTexAndBib()}
-                    className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[12.5px] font-medium hover:bg-[var(--dl-hover)]"
+                    className="dl-btn dl-btn-sm dl-btn-outline"
                     style={{
-                      borderColor: texDirty ? '#f59e0b' : 'var(--dl-border)',
-                      color: 'var(--dl-text)',
+                      borderColor: texDirty ? 'var(--dl-status-warn-border)' : 'var(--dl-border)',
                     }}
                     title="保存手稿（支持 Ctrl+S）"
                   >
                     <Save className="h-3.5 w-3.5" />
                     <span>保存</span>
-                    {texDirty && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" title="有未保存更改" />}
+                    {texDirty && (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full"
+                        style={{ backgroundColor: 'var(--dl-status-warn)' }}
+                        title="有未保存更改"
+                      />
+                    )}
                   </button>
                   <button
                     type="button"
@@ -1963,7 +1919,7 @@ export const PaperStudio: React.FC<Props> = ({
               />
 
               {draftNotice && (
-                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-[12px] text-amber-700 dark:text-amber-300 flex items-center justify-between gap-2">
+                <div className="dl-status-warn rounded-lg border px-3.5 py-2 text-[12px] flex items-center justify-between gap-2">
                   <span>{draftNotice}</span>
                   <button type="button" onClick={() => setDraftNotice('')} className="opacity-70 hover:opacity-100">
                     <X className="h-3.5 w-3.5" />
@@ -1973,16 +1929,13 @@ export const PaperStudio: React.FC<Props> = ({
 
               {compileResult && (
                 <div
-                  className="rounded-xl border px-3.5 py-2.5 text-[12.5px] space-y-1"
-                  style={{
-                    borderColor: compileResult.compiled ? '#10b981' : '#f59e0b',
-                    background: compileResult.compiled ? 'rgba(16,185,129,0.08)' : 'rgba(245,158,11,0.08)',
-                    color: 'var(--dl-text)',
-                  }}
+                  className={`rounded-lg border px-3.5 py-2.5 text-[12.5px] space-y-1 ${
+                    compileResult.compiled ? 'dl-status-ok' : 'dl-status-warn'
+                  }`}
                 >
                   <div className="font-medium">{compileResult.message}</div>
                   {compileResult.errors.length > 0 && (
-                    <pre className="text-[11.5px] font-mono whitespace-pre-wrap text-rose-600 dark:text-rose-400">
+                    <pre className="text-[11.5px] font-mono whitespace-pre-wrap" style={{ color: 'var(--dl-status-err)' }}>
                       {compileResult.errors.join('\n')}
                     </pre>
                   )}
@@ -1997,32 +1950,16 @@ export const PaperStudio: React.FC<Props> = ({
                   className="px-3 py-2 border-b flex items-center justify-between"
                   style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-subtle)' }}
                 >
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setEditorDoc('tex')}
-                      className="px-3 py-1 rounded-lg text-[12.5px] font-mono transition"
-                      style={{
-                        background: editorDoc === 'tex' ? 'var(--dl-card)' : 'transparent',
-                        color: editorDoc === 'tex' ? 'var(--dl-text)' : 'var(--dl-text-muted)',
-                        fontWeight: editorDoc === 'tex' ? 600 : 400,
-                      }}
-                    >
-                      main.tex
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditorDoc('bib')}
-                      className="px-3 py-1 rounded-lg text-[12.5px] font-mono transition"
-                      style={{
-                        background: editorDoc === 'bib' ? 'var(--dl-card)' : 'transparent',
-                        color: editorDoc === 'bib' ? 'var(--dl-text)' : 'var(--dl-text-muted)',
-                        fontWeight: editorDoc === 'bib' ? 600 : 400,
-                      }}
-                    >
-                      references.bib ({bibKeysInDraft.length})
-                    </button>
-                  </div>
+                  <SegmentedControl<'tex' | 'bib'>
+                    size="sm"
+                    ariaLabel="编辑器文件"
+                    value={editorDoc}
+                    onChange={setEditorDoc}
+                    options={[
+                      { value: 'tex', label: 'main.tex' },
+                      { value: 'bib', label: `references.bib (${bibKeysInDraft.length})` },
+                    ]}
+                  />
                   <button
                     type="button"
                     onClick={() => setTab('audit')}
@@ -2069,13 +2006,9 @@ export const PaperStudio: React.FC<Props> = ({
                       请先在「科研图件库」上传实验图件。
                     </div>
                   ) : (
-                    <div className="space-y-2 max-h-[260px] overflow-y-auto pr-1">
+                    <div className="dl-hairline-list max-h-[260px] overflow-y-auto pr-1">
                       {activeFigures.map((fig) => (
-                        <div
-                          key={fig.id}
-                          className="rounded-xl border p-2.5 space-y-1.5"
-                          style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
-                        >
+                        <div key={fig.id} className="py-2.5 space-y-1.5">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[12.5px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
                               Fig. {fig.order_index} · {fig.title}
@@ -2085,16 +2018,16 @@ export const PaperStudio: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => insertAtTexCursor(`Figure~\\ref{${fig.label}}`)}
-                              className="flex-1 text-[11.5px] font-mono py-1 px-2 rounded-lg border hover:bg-[var(--dl-hover)] truncate"
-                              style={{ background: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-accent)' }}
+                              className="flex-1 text-[11.5px] font-mono py-1 px-2 rounded-md hover:bg-[var(--dl-hover)] truncate text-left"
+                              style={{ background: 'var(--dl-wash-bg)', color: 'var(--dl-accent)' }}
                             >
                               + \ref&#123;{fig.label}&#125;
                             </button>
                             <button
                               type="button"
                               onClick={() => insertAtTexCursor(`\n${fig.latex_snippet || ''}\n`)}
-                              className="text-[11.5px] py-1 px-2 rounded-lg border hover:bg-[var(--dl-hover)] shrink-0"
-                              style={{ background: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                              className="text-[11.5px] py-1 px-2 rounded-md hover:bg-[var(--dl-hover)] shrink-0"
+                              style={{ background: 'var(--dl-wash-bg)', color: 'var(--dl-text)' }}
                             >
                               + figure 块
                             </button>
@@ -2128,25 +2061,24 @@ export const PaperStudio: React.FC<Props> = ({
                     </button>
                   </form>
                   {bibHits.length > 0 && (
-                    <div className="space-y-2 max-h-[220px] overflow-y-auto pr-1">
+                    <div className="dl-hairline-list max-h-[220px] overflow-y-auto pr-1">
                       {bibHits.map((hit) => (
                         <div
                           key={hit.cite_key + hit.title}
-                          className="rounded-xl border p-2.5 space-y-1 text-[12px]"
-                          style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
+                          className="py-2.5 space-y-1 text-[12px]"
                         >
                           <div className="font-medium line-clamp-2" style={{ color: 'var(--dl-text)' }}>
                             {hit.title}
                           </div>
-                          <div className="text-[11px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                          <div className="text-[11.5px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
                             {(hit.authors || []).slice(0, 2).join(', ')} · {hit.year || ''} · {hit.venue || ''}
                           </div>
                           <div className="flex items-center gap-1.5 pt-0.5">
                             <button
                               type="button"
                               onClick={() => appendBibEntry(hit.bibtex, hit.cite_key)}
-                              className="text-[11px] px-2 py-0.5 rounded-md border hover:bg-[var(--dl-hover)]"
-                              style={{ background: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                              className="text-[11.5px] px-2 py-0.5 rounded-md hover:bg-[var(--dl-hover)]"
+                              style={{ background: 'var(--dl-wash-bg)', color: 'var(--dl-text)' }}
                             >
                               + 加入 .bib
                             </button>
@@ -2156,8 +2088,8 @@ export const PaperStudio: React.FC<Props> = ({
                                 appendBibEntry(hit.bibtex, hit.cite_key);
                                 insertAtTexCursor(`\\cite{${hit.cite_key}}`);
                               }}
-                              className="text-[11px] font-mono px-2 py-0.5 rounded-md border hover:bg-[var(--dl-hover)]"
-                              style={{ background: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-accent)' }}
+                              className="text-[11.5px] font-mono px-2 py-0.5 rounded-md hover:bg-[var(--dl-hover)]"
+                              style={{ background: 'var(--dl-wash-bg)', color: 'var(--dl-accent)' }}
                             >
                               + \cite&#123;{hit.cite_key}&#125;
                             </button>
@@ -2237,37 +2169,37 @@ export const PaperStudio: React.FC<Props> = ({
                 <div className="space-y-4">
                   {/* Scorecard */}
                   <div className="grid grid-cols-3 gap-2.5">
-                    <div className="rounded-xl border p-3 text-center" style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}>
+                    <div className="rounded-lg p-3 text-center" style={{ background: 'var(--dl-wash-bg)' }}>
                       <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                         投稿就绪度
                       </div>
                       <div
-                        className="text-[24px] font-bold mt-0.5"
+                        className="text-[22px] font-bold mt-0.5 dl-tabular"
                         style={{
                           color:
                             reviewDet.readiness_score >= 85
-                              ? '#10b981'
+                              ? 'var(--dl-status-ok)'
                               : reviewDet.readiness_score >= 65
-                                ? '#f59e0b'
-                                : '#ef4444',
+                                ? 'var(--dl-status-warn)'
+                                : 'var(--dl-status-err)',
                         }}
                       >
                         {reviewDet.readiness_score}
                         <span className="text-[12px] font-normal opacity-60">/100</span>
                       </div>
                     </div>
-                    <div className="rounded-xl border p-3 text-center" style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}>
+                    <div className="rounded-lg p-3 text-center" style={{ background: 'var(--dl-wash-bg)' }}>
                       <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                         无依据数值拦截
                       </div>
                       <div
-                        className="text-[24px] font-bold mt-0.5"
-                        style={{ color: reviewDet.ungrounded_numbers.length > 0 ? '#ef4444' : '#10b981' }}
+                        className="text-[22px] font-bold mt-0.5 dl-tabular"
+                        style={{ color: reviewDet.ungrounded_numbers.length > 0 ? 'var(--dl-status-err)' : 'var(--dl-status-ok)' }}
                       >
                         {reviewDet.ungrounded_numbers.length}
                       </div>
                     </div>
-                    <div className="rounded-xl border p-3 text-center" style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}>
+                    <div className="rounded-lg p-3 text-center" style={{ background: 'var(--dl-wash-bg)' }}>
                       <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                         审稿评级
                       </div>
@@ -2285,13 +2217,13 @@ export const PaperStudio: React.FC<Props> = ({
 
                   {/* Critical Stat Sanity Issues */}
                   {reviewDet.stat_sanity_issues.length > 0 && (
-                    <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 space-y-1.5">
-                      <div className="text-[13px] font-semibold text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
+                    <div className="dl-status-err rounded-lg border p-3.5 space-y-1.5">
+                      <div className="text-[13px] font-semibold flex items-center gap-1.5">
                         <ShieldAlert className="h-4 w-4" /> 统计学数学越界错误（必须修复）
                       </div>
                       {reviewDet.stat_sanity_issues.map((it, idx) => (
                         <div key={idx} className="text-[12.5px] space-y-0.5">
-                          <div className="font-medium text-rose-700 dark:text-rose-300">
+                          <div className="font-medium">
                             L{it.line} · {it.message}
                           </div>
                           <div className="font-mono text-[11.5px] opacity-80 truncate">{it.excerpt}</div>
@@ -2302,23 +2234,23 @@ export const PaperStudio: React.FC<Props> = ({
 
                   {/* Ungrounded Numbers Interceptor */}
                   {reviewDet.ungrounded_numbers.length > 0 ? (
-                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-2">
-                      <div className="text-[13px] font-semibold text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                    <div className="dl-status-warn rounded-lg border p-3.5 space-y-2">
+                      <div className="text-[13px] font-semibold flex items-center gap-1.5">
                         <AlertTriangle className="h-4 w-4" /> 拦截到无依据正文数值（共 {reviewDet.ungrounded_numbers.length} 处 · 已比对 {reviewDet.ground_truth_count} 项真相数值）
                       </div>
                       <div className="space-y-1.5 max-h-[200px] overflow-y-auto pr-1">
                         {reviewDet.ungrounded_numbers.map((item, idx) => (
                           <div
                             key={idx}
-                            className="rounded-xl px-3 py-2 text-[12px]"
+                            className="rounded-md px-3 py-2 text-[12px]"
                             style={{ background: 'var(--dl-card)' }}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-mono font-semibold text-amber-700 dark:text-amber-300">
+                              <span className="font-mono font-semibold" style={{ color: 'var(--dl-status-warn)' }}>
                                 L{item.line} · 数值「{item.value}」
                               </span>
                             </div>
-                            <div className="font-mono text-[11px] truncate mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
+                            <div className="font-mono text-[11.5px] truncate mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
                               {item.excerpt}
                             </div>
                           </div>
@@ -2326,7 +2258,7 @@ export const PaperStudio: React.FC<Props> = ({
                       </div>
                     </div>
                   ) : (
-                    <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-[12.5px] text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                    <div className="dl-status-ok rounded-lg border px-3.5 py-2.5 text-[12.5px] flex items-center gap-2">
                       <CheckCircle2 className="h-4 w-4 shrink-0" />
                       正文数值与已上传图表/CSV 真相池（{reviewDet.ground_truth_count} 项）一致，未发现明显无依据数值。
                     </div>
@@ -2337,22 +2269,22 @@ export const PaperStudio: React.FC<Props> = ({
                     reviewDet.unreferenced_figs.length > 0 ||
                     reviewDet.dangling_cites.length > 0 ||
                     reviewDet.layout_issues.length > 0) && (
-                    <div className="rounded-xl border p-3.5 space-y-2 text-[12.5px]" style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}>
+                    <div className="rounded-lg p-3.5 space-y-2 text-[12.5px]" style={{ background: 'var(--dl-wash-bg)' }}>
                       <div className="font-semibold" style={{ color: 'var(--dl-text)' }}>
                         图表引用与排版合规核查
                       </div>
                       {reviewDet.dangling_fig_refs.length > 0 && (
-                        <div className="text-rose-600 dark:text-rose-400">
+                        <div style={{ color: 'var(--dl-status-err)' }}>
                           • 悬空图引用（\ref 目标不存在）：{reviewDet.dangling_fig_refs.join(', ')}
                         </div>
                       )}
                       {reviewDet.unreferenced_figs.length > 0 && (
-                        <div className="text-amber-700 dark:text-amber-300">
+                        <div style={{ color: 'var(--dl-status-warn)' }}>
                           • 尚未在正文通过 \ref 讨论的图件：{reviewDet.unreferenced_figs.join(', ')}
                         </div>
                       )}
                       {reviewDet.dangling_cites.length > 0 && (
-                        <div className="text-rose-600 dark:text-rose-400">
+                        <div style={{ color: 'var(--dl-status-err)' }}>
                           • 正文 \cite 缺失于 references.bib：{reviewDet.dangling_cites.join(', ')}
                         </div>
                       )}
@@ -2366,7 +2298,7 @@ export const PaperStudio: React.FC<Props> = ({
 
                   {/* Independent Reviewer Summary & Issues */}
                   {peerReview && (
-                    <div className="rounded-xl border p-4 space-y-3" style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}>
+                    <div className="rounded-lg p-4 space-y-3" style={{ background: 'var(--dl-wash-bg)' }}>
                       <div className="flex items-center justify-between text-[13px]">
                         <span className="font-semibold" style={{ color: 'var(--dl-text)' }}>
                           独立审稿人意见
@@ -2380,13 +2312,13 @@ export const PaperStudio: React.FC<Props> = ({
                           {Object.entries(peerReview.scores).map(([k, v]) => (
                             <div
                               key={k}
-                              className="rounded-xl p-2 text-center border"
-                              style={{ background: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
+                              className="rounded-md p-2 text-center"
+                              style={{ background: 'var(--dl-card)' }}
                             >
-                              <div className="text-[10.5px] uppercase truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                              <div className="text-[11.5px] uppercase truncate" style={{ color: 'var(--dl-text-muted)' }}>
                                 {k}
                               </div>
-                              <div className="text-[15px] font-bold" style={{ color: 'var(--dl-accent)' }}>
+                              <div className="text-[15px] font-bold dl-tabular" style={{ color: 'var(--dl-accent)' }}>
                                 {v}
                               </div>
                             </div>
@@ -2400,7 +2332,7 @@ export const PaperStudio: React.FC<Props> = ({
                       )}
                       {peerReview.major_issues.length > 0 && (
                         <div className="space-y-1">
-                          <div className="text-[12px] font-semibold text-rose-600 dark:text-rose-400">Major Issues</div>
+                          <div className="text-[12px] font-semibold" style={{ color: 'var(--dl-status-err)' }}>Major Issues</div>
                           <ul className="list-disc pl-4 space-y-1 text-[12.5px]" style={{ color: 'var(--dl-text)' }}>
                             {peerReview.major_issues.map((m, i) => (
                               <li key={i}>{m}</li>
@@ -2410,7 +2342,7 @@ export const PaperStudio: React.FC<Props> = ({
                       )}
                       {peerReview.minor_issues.length > 0 && (
                         <div className="space-y-1">
-                          <div className="text-[12px] font-semibold text-amber-600 dark:text-amber-400">Minor Issues</div>
+                          <div className="text-[12px] font-semibold" style={{ color: 'var(--dl-status-warn)' }}>Minor Issues</div>
                           <ul className="list-disc pl-4 space-y-1 text-[12.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
                             {peerReview.minor_issues.map((m, i) => (
                               <li key={i}>{m}</li>
@@ -2422,8 +2354,12 @@ export const PaperStudio: React.FC<Props> = ({
                   )}
                 </div>
               ) : (
-                <div className="rounded-xl border border-dashed py-12 text-center text-[13.5px]" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}>
-                  点击上方「启动独立审稿核验」执行程序化数值比对 + 独立 Reviewer 模型评审。
+                <div className="rounded-lg px-4 py-6" style={{ background: 'var(--dl-wash-bg)' }}>
+                  <EmptyState
+                    compact
+                    title="尚未执行独立审稿核验"
+                    description="点击上方「启动独立审稿核验」执行程序化数值比对 + 独立 Reviewer 模型评审。"
+                  />
                 </div>
               )}
             </section>
@@ -2444,8 +2380,7 @@ export const PaperStudio: React.FC<Props> = ({
                   type="button"
                   disabled={verifyingBib}
                   onClick={() => void handleVerifyBib()}
-                  className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-[13.5px] font-medium transition hover:opacity-90 disabled:opacity-50"
-                  style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                  className="dl-btn dl-btn-primary disabled:opacity-50"
                 >
                   {verifyingBib ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
                   校验全部 BibTeX
@@ -2455,54 +2390,50 @@ export const PaperStudio: React.FC<Props> = ({
               {bibReport?.counts ? (
                 <div className="space-y-3.5">
                   <div className="grid grid-cols-4 gap-2">
-                    <div className="rounded-xl border p-2.5 text-center" style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}>
-                      <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>已核实</div>
-                      <div className="text-[20px] font-bold text-emerald-600 dark:text-emerald-400">{bibReport.counts.verified}</div>
+                    <div className="rounded-lg p-2.5 text-center" style={{ background: 'var(--dl-wash-bg)' }}>
+                      <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>已核实</div>
+                      <div className="text-[19px] font-bold dl-tabular" style={{ color: 'var(--dl-status-ok)' }}>{bibReport.counts.verified}</div>
                     </div>
-                    <div className="rounded-xl border p-2.5 text-center" style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}>
-                      <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>字段冲突</div>
-                      <div className="text-[20px] font-bold text-amber-600 dark:text-amber-400">{bibReport.counts.mismatch}</div>
+                    <div className="rounded-lg p-2.5 text-center" style={{ background: 'var(--dl-wash-bg)' }}>
+                      <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>字段冲突</div>
+                      <div className="text-[19px] font-bold dl-tabular" style={{ color: 'var(--dl-status-warn)' }}>{bibReport.counts.mismatch}</div>
                     </div>
-                    <div className="rounded-xl border p-2.5 text-center" style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}>
-                      <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>已撤稿</div>
-                      <div className="text-[20px] font-bold text-rose-600 dark:text-rose-400">{bibReport.counts.retracted}</div>
+                    <div className="rounded-lg p-2.5 text-center" style={{ background: 'var(--dl-wash-bg)' }}>
+                      <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>已撤稿</div>
+                      <div className="text-[19px] font-bold dl-tabular" style={{ color: 'var(--dl-status-err)' }}>{bibReport.counts.retracted}</div>
                     </div>
-                    <div className="rounded-xl border p-2.5 text-center" style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}>
-                      <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>疑似伪造</div>
-                      <div className="text-[20px] font-bold text-rose-600 dark:text-rose-400">{bibReport.counts.fabricated}</div>
+                    <div className="rounded-lg p-2.5 text-center" style={{ background: 'var(--dl-wash-bg)' }}>
+                      <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>疑似伪造</div>
+                      <div className="text-[19px] font-bold dl-tabular" style={{ color: 'var(--dl-status-err)' }}>{bibReport.counts.fabricated}</div>
                     </div>
                   </div>
 
                   {(bibReport.missing_in_bib || []).length > 0 && (
-                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-[12.5px] text-amber-700 dark:text-amber-300">
+                    <div className="dl-status-warn rounded-lg border px-3.5 py-2 text-[12.5px]">
                       正文引用了但 references.bib 缺失的键：{bibReport.missing_in_bib?.join(', ')}
                     </div>
                   )}
 
-                  <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
+                  <div className="dl-hairline-list rounded-lg max-h-[460px] overflow-y-auto px-3" style={{ background: 'var(--dl-wash-bg)' }}>
                     {(bibReport.entries || []).map((entry) => {
                       const badge =
                         entry.status === 'verified'
-                          ? { text: '已核实', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300', Icon: CheckCircle2 }
+                          ? { text: '已核实', cls: 'dl-status-ok', Icon: CheckCircle2 }
                           : entry.status === 'mismatch'
-                            ? { text: '字段冲突', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300', Icon: AlertTriangle }
+                            ? { text: '字段冲突', cls: 'dl-status-warn', Icon: AlertTriangle }
                             : entry.status === 'retracted'
-                              ? { text: '已撤稿', cls: 'bg-rose-500/15 text-rose-700 dark:text-rose-300', Icon: ShieldAlert }
-                              : { text: '疑似伪造', cls: 'bg-rose-500/15 text-rose-700 dark:text-rose-300', Icon: XCircle };
+                              ? { text: '已撤稿', cls: 'dl-status-err', Icon: ShieldAlert }
+                              : { text: '疑似伪造', cls: 'dl-status-err', Icon: XCircle };
                       const Icon = badge.Icon;
                       return (
-                        <div
-                          key={entry.key}
-                          className="rounded-xl border p-3.5 space-y-2"
-                          style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
-                        >
+                        <div key={entry.key} className="py-3 space-y-1.5">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-mono text-[12.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                                   {entry.key}
                                 </span>
-                                <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${badge.cls}`}>
+                                <span className={`inline-flex items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[11.5px] font-medium ${badge.cls}`}>
                                   <Icon className="h-3 w-3" /> {badge.text}
                                 </span>
                               </div>
@@ -2517,15 +2448,14 @@ export const PaperStudio: React.FC<Props> = ({
                               <button
                                 type="button"
                                 onClick={() => void handleApplyBibFix(entry)}
-                                className="rounded-lg px-2.5 py-1 text-[11.5px] font-medium shrink-0"
-                                style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                                className="dl-btn dl-btn-sm dl-btn-primary shrink-0"
                               >
                                 应用官方修复
                               </button>
                             )}
                           </div>
                           {entry.issues.length > 0 && (
-                            <ul className="list-disc pl-4 space-y-0.5 text-[12px] text-rose-600 dark:text-rose-400">
+                            <ul className="list-disc pl-4 space-y-0.5 text-[12px]" style={{ color: 'var(--dl-status-err)' }}>
                               {entry.issues.map((iss, i) => (
                                 <li key={i}>{iss}</li>
                               ))}
@@ -2542,8 +2472,12 @@ export const PaperStudio: React.FC<Props> = ({
                   </div>
                 </div>
               ) : (
-                <div className="rounded-xl border border-dashed py-12 text-center text-[13.5px]" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}>
-                  点击「校验全部 BibTeX」即可批量比对 CrossRef 与 OpenAlex 权威题录数据库。
+                <div className="rounded-lg px-4 py-6" style={{ background: 'var(--dl-wash-bg)' }}>
+                  <EmptyState
+                    compact
+                    title="尚未校验 BibTeX 文献"
+                    description="点击「校验全部 BibTeX」即可批量比对 CrossRef 与 OpenAlex 权威题录数据库。"
+                  />
                 </div>
               )}
             </section>
@@ -2560,15 +2494,15 @@ export const PaperStudio: React.FC<Props> = ({
           <form
             onSubmit={handleAddCustomVenue}
             onClick={(e) => e.stopPropagation()}
-            className="dl-popover dl-pop-in w-full max-w-md rounded-xl p-6 space-y-3.5"
+            className="dl-popover dl-pop-in w-full max-w-md rounded-xl p-5 space-y-3"
           >
-            <h3 className="text-[17px] font-semibold">添加自定义会议或期刊</h3>
+            <h3 className="text-[16px] font-semibold">添加自定义会议或期刊</h3>
             <input
               required
               placeholder="简称（如 Cell / Science Robotics）"
               value={customVenue.short_name}
               onChange={(e) => setCustomVenue({ ...customVenue, short_name: e.target.value })}
-              className="w-full rounded-xl border px-3.5 py-2.5 text-[14px] outline-none"
+              className="w-full rounded-lg border px-3 py-2 text-[13.5px] outline-none"
               style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border-strong)' }}
             />
             <input
@@ -2576,13 +2510,13 @@ export const PaperStudio: React.FC<Props> = ({
               placeholder="完整名称"
               value={customVenue.name}
               onChange={(e) => setCustomVenue({ ...customVenue, name: e.target.value })}
-              className="w-full rounded-xl border px-3.5 py-2.5 text-[14px] outline-none"
+              className="w-full rounded-lg border px-3 py-2 text-[13.5px] outline-none"
               style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border-strong)' }}
             />
             <select
               value={customVenue.discipline}
               onChange={(e) => setCustomVenue({ ...customVenue, discipline: e.target.value })}
-              className="w-full rounded-xl border px-3.5 py-2.5 text-[14px] outline-none"
+              className="w-full rounded-lg border px-3 py-2 text-[13.5px] outline-none"
               style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border-strong)' }}
             >
               {disciplines
@@ -2597,7 +2531,7 @@ export const PaperStudio: React.FC<Props> = ({
               placeholder="截稿说明（如 Rolling Submission / AoE）"
               value={customVenue.deadline_label}
               onChange={(e) => setCustomVenue({ ...customVenue, deadline_label: e.target.value })}
-              className="w-full rounded-xl border px-3.5 py-2.5 text-[14px] outline-none"
+              className="w-full rounded-lg border px-3 py-2 text-[13.5px] outline-none"
               style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border-strong)' }}
             />
             <textarea
@@ -2605,22 +2539,20 @@ export const PaperStudio: React.FC<Props> = ({
               placeholder="格式要求或单双栏备注（写 two-column 自动识别为双栏）"
               value={customVenue.notes}
               onChange={(e) => setCustomVenue({ ...customVenue, notes: e.target.value })}
-              className="w-full rounded-xl border px-3.5 py-2.5 text-[14px] outline-none"
+              className="w-full rounded-lg border px-3 py-2 text-[13.5px] outline-none"
               style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border-strong)' }}
             />
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setShowAddVenue(false)}
-                className="rounded-xl border px-4 py-2 text-[14px]"
-                style={{ borderColor: 'var(--dl-border-strong)' }}
+                className="dl-btn dl-btn-outline"
               >
                 取消
               </button>
               <button
                 type="submit"
-                className="rounded-xl px-4 py-2 text-[14px] font-medium"
-                style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                className="dl-btn dl-btn-primary"
               >
                 保存
               </button>

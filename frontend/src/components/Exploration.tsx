@@ -1,6 +1,7 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { ArrowRight, ChevronLeft, ChevronRight, GitFork, Orbit, Plus, RefreshCw, Upload, X } from 'lucide-react';
 import { api } from '../api';
+import { EmptyState } from './ui';
 import type { ExplorationBranch, ExplorationChangePayload, ExplorationProfile, ExplorationSpace } from '../types';
 import BackgroundWatch from './BackgroundWatch';
 
@@ -44,7 +45,7 @@ function Tree({ nodes, select, selected }: {nodes: Branch[]; select:(id:string)=
       }}
         className="absolute h-14 border text-left rounded-lg px-3 transition-colors">
         <span className="block truncate font-semibold">{node?.title || '研究背景'}</span>
-        <span className="block text-[11px] mt-1" style={{ color: 'var(--dl-text-secondary)' }}>{node ? label(node) : '根节点 · 编辑背景'}</span>
+        <span className="block text-[11.5px] mt-1" style={{ color: 'var(--dl-text-secondary)' }}>{node ? label(node) : '根节点 · 编辑背景'}</span>
       </button>)}
     </div>
   </div>;
@@ -121,16 +122,16 @@ export function Exploration({ project, cid, files, attach, choose, openConversat
     <p className="leading-5 text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>本地使用研究模板。模型生成将发送研究背景、所选附件摘录及父任务概要，单独调用一次。候选需审批后再发送执行。</p>
   </div>;
   return <div className="text-sm">
-    <button disabled={disabled} className="dl-card flex w-full items-center gap-3 rounded-2xl px-4 py-3.5 text-left hover:border-[var(--dl-border-strong)] transition"
+    <button disabled={disabled} className="dl-card flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left hover:border-[var(--dl-border-strong)] transition"
       onClick={()=>{setOpen(true);if(!space||space.nodes.length)void change();}}>
-      <Orbit size={19} style={{ color: 'var(--dl-accent)' }}/>
+      <Orbit size={18} style={{ color: 'var(--dl-accent)' }}/>
       <strong style={{ color: 'var(--dl-text)' }}>研究探索空间</strong>
-      <span className="hidden sm:inline text-[13.5px]" style={{ color: 'var(--dl-text-secondary)' }}>{active?'候选已填入，请核对后发送':nodes.length ? pending.length+' 个待审批 · '+nodes.length+' 个分支':'设置研究背景，发现候选任务'}</span>
-      <span className="ml-auto text-[13.5px] font-medium" style={{ color: 'var(--dl-accent)' }}>{nodes.length?'查看探索树':'开始探索'}</span><ArrowRight size={15} style={{ color: 'var(--dl-accent)' }}/>
+      <span className="hidden sm:inline text-[13px]" style={{ color: 'var(--dl-text-secondary)' }}>{active?'候选已填入，请核对后发送':nodes.length ? pending.length+' 个待审批 · '+nodes.length+' 个分支':'设置研究背景，发现候选任务'}</span>
+      <span className="ml-auto text-[13px] font-medium" style={{ color: 'var(--dl-accent)' }}>{nodes.length?'查看探索树':'开始探索'}</span><ArrowRight size={14} style={{ color: 'var(--dl-accent)' }}/>
     </button>
     {scheduling && <div className="mt-2.5"><BackgroundWatch project={project} hasModel={hasModel} go={openConversation} refreshTree={()=>change()}/></div>}
     {open && <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 dl-overlay-in" onClick={()=>setOpen(false)}>
-      <section role="dialog" aria-modal="true" aria-label="研究探索空间" onClick={e=>e.stopPropagation()} className="dl-popover dl-sheet-in w-full max-w-4xl max-h-[88vh] overflow-y-auto rounded-2xl p-6 space-y-4 text-sm">
+      <section role="dialog" aria-modal="true" aria-label="研究探索空间" onClick={e=>e.stopPropagation()} className="dl-popover dl-sheet-in w-full max-w-4xl max-h-[88vh] overflow-y-auto rounded-xl p-5 space-y-4 text-sm">
         <div className="flex flex-wrap items-center gap-3">
           <GitFork style={{ color: 'var(--dl-accent)' }} size={19}/><strong className="text-base" style={{ color: 'var(--dl-text)' }}>研究探索空间</strong>
           <span style={{ color: 'var(--dl-text-muted)' }}>{nodes.length+1} 个节点 · {nodes.length} 条连接 · {refs.size} 个来源 · {launched.reduce((a,n)=>a+(n.run?.evidence_count||0),0)} 条工具证据</span>
@@ -150,9 +151,9 @@ export function Exploration({ project, cid, files, attach, choose, openConversat
             </select>
             <span style={{ color: 'var(--dl-text-muted)' }}>每 12 秒更新 · 关闭面板后停止刷新记录</span>
           </div>
-          {!launched.some(n=>filter==='all'||n.run?.status===filter)&&<p className="p-6 text-center" style={{ color: 'var(--dl-text-muted)' }}>暂无符合条件的任务</p>}
+          {!launched.some(n=>filter==='all'||n.run?.status===filter)&&<EmptyState compact title="暂无符合条件的任务" />}
           {launched.filter(n=>filter==='all'||n.run?.status===filter).map(n=>
-            <article key={n.id} className="p-3 rounded-xl border space-y-2" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}>
+            <article key={n.id} className="p-3 rounded-lg space-y-1.5" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
               <div className="flex items-center gap-3"><span className="font-medium" style={{ color: 'var(--dl-status-ok)' }}>{label(n)}</span>
                 <strong className="flex-1 truncate" style={{ color: 'var(--dl-text)' }}>{n.title}</strong>
                 <button className="hover:underline" style={{ color: 'var(--dl-status-info)' }} onClick={()=>{setSelected(n.id);setView('tree')}}>树中定位</button>
@@ -177,7 +178,7 @@ export function Exploration({ project, cid, files, attach, choose, openConversat
           <div className="flex gap-3 items-start"><button className={base+' shrink-0'} onClick={()=>change('save')}>保存背景</button>{generate()}</div>
         </fieldset> : <>
           {view==='tree' && <Tree nodes={nodes} selected={node?.id||''} select={id=>id?setSelected(id):setView('背景')}/>}
-          {node && <article className="rounded-xl border p-4 space-y-3" style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-subtle)' }} key={node.id}>
+          {node && <article className="rounded-lg p-4 space-y-3" style={{ backgroundColor: 'var(--dl-wash-bg)' }} key={node.id}>
             <div className="flex items-center gap-2 font-medium" style={{ color: 'var(--dl-status-info)' }}>
               {label(node)} · {node.origin.startsWith('watch_')?'后台探索':node.origin==='model'?'模型建议':node.origin==='review'?'上轮复核建议':'本地模板'}
               {index>=0 && <div className="ml-auto flex items-center gap-2" style={{ color: 'var(--dl-text-secondary)' }}>
@@ -197,7 +198,7 @@ export function Exploration({ project, cid, files, attach, choose, openConversat
                   {!node.dismissed && <button className={primary} disabled={busy||disabled} onClick={()=>{choose(node,space!.revision);setOpen(false)}}>采用并编辑</button>}</>}
             </div>
           </article>}
-          {!node && <p style={{ color: 'var(--dl-text-muted)' }}>还没有候选任务，请先设置研究背景。</p>}
+          {!node && <EmptyState compact title="还没有候选任务" description="请先设置研究背景后生成候选。" />}
           {node && generate(node.id)}
           <button className="flex items-center gap-1 hover:underline" style={{ color: 'var(--dl-status-info)' }} onClick={()=>setView('背景')}><Plus size={14}/>从研究背景生成新分支</button>
         </>}

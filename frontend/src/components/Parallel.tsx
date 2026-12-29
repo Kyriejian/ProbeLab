@@ -41,9 +41,9 @@ export function Scheduling({value,change,master}:{value:Policy;change:(v:Partial
         </select></label>
         <span style={{ color: 'var(--dl-text-muted)' }}>就绪任务并发执行，前置失败的任务自动跳过。并行阶段禁用终端。</span>
       </div>
-      {rows.map((r,i)=><div key={r.id} className="rounded-lg border p-2 space-y-2" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}>
+      {rows.map((r,i)=><div key={r.id} className="rounded-lg p-2.5 space-y-2" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
         <div className="flex gap-2 items-center flex-wrap">
-          <b className="font-mono" style={{ color: 'var(--dl-accent)' }}>{r.id}</b>
+          <span className="dl-pill-quiet rounded-[5px] px-1.5 py-0.5 font-mono text-[11.5px] font-medium">{r.id}</span>
           <input className={field+' w-28'} aria-label={r.id+' 角色'} maxLength={100} value={r.name} onChange={e=>edit(r.id,{name:e.target.value})}/>
           <input className={field+' min-w-40 flex-1'} aria-label={r.id+' 任务'} placeholder="描述本任务的目标和产出" maxLength={1600} value={r.scope} onChange={e=>edit(r.id,{scope:e.target.value})}/>
           {rows.length>1&&<button type="button" aria-label={'移除 '+r.id} onClick={()=>remove(r.id)}><X size={14}/></button>}
@@ -75,9 +75,9 @@ export function TaskTimeline({parts,now,round,count,graph}:{parts:MessagePart[];
         const status=t?.status||'';
         const result:unknown=t?.result;
         const elapsed=t?.seconds??(status==='running'&&t?.started?Math.max(0,Math.floor(now/1000-t.started)):undefined);
-        return <details key={g.task_id} className="mt-2 rounded-lg border p-2" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}>
+        return <details key={g.task_id} className="mt-2 rounded-lg p-2.5" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
           <summary className="cursor-pointer flex items-center gap-2 flex-wrap">
-            <span className="font-mono font-medium" style={{ color: 'var(--dl-accent)' }}>{g.task_id}</span>
+            <span className="dl-pill-quiet rounded-[5px] px-1.5 py-0.5 font-mono text-[11.5px] font-medium">{g.task_id}</span>
             <b>{g.name}</b>
             <span style={{ color: 'var(--dl-text-muted)' }}>{g.depends_on.length?'依赖 '+g.depends_on.join('、'):'独立'}</span>
             <span className="ml-auto font-medium" style={{ color: status==='done' ? 'var(--dl-status-ok)' : status==='running' ? 'var(--dl-status-info)' : 'var(--dl-status-warn)' }}>

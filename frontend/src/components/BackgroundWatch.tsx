@@ -80,7 +80,7 @@ export default function BackgroundWatch({project,hasModel,go,refreshTree,externa
       </button>
     )}
     {open&&<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 dl-overlay-in" onClick={closeModal}>
-      <section role="dialog" aria-modal="true" aria-label="定时任务与后台持续探索" onClick={e=>e.stopPropagation()} className="dl-popover dl-sheet-in rounded-2xl w-full max-w-2xl max-h-[88vh] overflow-y-auto p-6 space-y-4 text-sm">
+      <section role="dialog" aria-modal="true" aria-label="定时任务与后台持续探索" onClick={e=>e.stopPropagation()} className="dl-popover dl-sheet-in rounded-xl w-full max-w-2xl max-h-[88vh] overflow-y-auto p-5 space-y-4 text-sm">
         <header className="flex items-center gap-2.5"><Clock3 style={{ color: 'var(--dl-accent)' }} size={19}/>
           <h2 className="text-[17px] font-semibold" style={{ color: 'var(--dl-text)' }}>定时任务 · 后台持续探索</h2><button className="ml-auto p-1 rounded-lg hover:bg-[var(--dl-hover)]" aria-label="关闭计划设置" onClick={closeModal}><X size={18}/></button></header>
         <p style={{ color: 'var(--dl-text-secondary)' }} className="leading-6">按当前项目定时运行。关闭页面后本机服务仍会按时刷新文献或候选课题；关机期间自动暂停。</p>
@@ -88,7 +88,7 @@ export default function BackgroundWatch({project,hasModel,go,refreshTree,externa
           {timestamp(status.wake.utc)} · {status.wake.kind==='sleep'?'系统已唤醒，休眠约 '+Math.round(status.wake.suspended)+' 秒':'调度检查间隔 '+Math.round(status.wake.interval)+' 秒，原因未确认'}。
           {status.wake.checked?'已检查到期计划。':'正在核对此次间隔内的到期计划。'}同一项目不重复补跑错过的周期。
         </p>}
-        {dayTest&&dayTest.status!=='stopped'&&<section aria-label="独立测试状态" className="rounded-xl border p-3 space-y-2" style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-subtle)' }}>
+        {dayTest&&dayTest.status!=='stopped'&&<section aria-label="独立测试状态" className="rounded-lg p-3 space-y-2" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
           <div className="flex flex-wrap gap-2"><b>24 小时独立测试</b>
             <span style={{ color: ['stale','failed'].includes(dayTest.status) ? 'var(--dl-status-warn)' : 'var(--dl-status-ok)' }}>
               {({running:'运行中',stale:'心跳已中断',failed:'未通过',passed:'已通过'})[dayTest.status]}</span>
@@ -148,7 +148,7 @@ export default function BackgroundWatch({project,hasModel,go,refreshTree,externa
                   onChange={e=>update({recover:e.target.checked})}/>限流冷却后自动恢复一次，沿用原调用上限</label>}
               </div>}
             </div>}
-            <div className="border rounded-xl p-3 leading-5 dl-status-info">
+            <div className="rounded-lg p-3 leading-5 dl-status-info">
               {draft.autostart?'仅用公开文献工具，禁止终端、读取已有工作区文件和自动装载技能。':'新增候选等待审批，不自动开始研究。'}
               {draft.autostart&&!draft.compact_doi&&!draft.auto_fulltext&&status.resume_at!==undefined&&<p>频繁收到 429 时可先选 65 秒。服务商要求更久时会继续等待。</p>}
               {' '}每天新计划最多 {cost*draft.daily} 次云端模型请求。手动刷新也计入上限，每天按 UTC 重置。连续 3 次刷新失败将暂停。

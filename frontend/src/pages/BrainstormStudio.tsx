@@ -30,7 +30,7 @@ import {
 import { api } from '../api';
 import { CouncilView } from '../components/CouncilView';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
-import { useDialog } from '../components/ui';
+import { useDialog, SegmentedControl } from '../components/ui';
 import type {
   BrainstormDirection,
   BrainstormLens,
@@ -576,8 +576,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                   setCreatingNew(false);
                   setActiveSession(sessions[0]);
                 }}
-                className="inline-flex items-center gap-1.5 text-[13.5px] px-3 py-1.5 rounded-full border transition hover:bg-[var(--dl-hover)]"
-                style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                className="dl-btn dl-btn-outline dl-btn-sm"
               >
                 <ChevronRight className="h-3.5 w-3.5 rotate-180" />
                 返回最近头脑风暴（{sessions.length}）
@@ -589,23 +588,11 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
           )}
 
           {/* Serene Headline */}
-          <div className="inline-flex items-center gap-2 rounded-full px-3.5 py-1 mb-4 text-[13px] border"
-            style={{
-              backgroundColor: 'var(--dl-accent-soft)',
-              borderColor: 'var(--dl-accent-border)',
-              color: 'var(--dl-text)',
-            }}
-          >
-            <Lightbulb className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
-            <span>科研选题与假说孵化器</span>
-          </div>
-
-          <h1 className="text-[24px] sm:text-[28px] tracking-[-0.02em] leading-tight text-center mb-3 font-semibold">
-            <span style={{ color: 'var(--dl-text-muted)' }}>头脑风暴</span>{' '}
-            <span style={{ color: 'var(--dl-text)' }}>从模糊灵感到可证伪假说</span>
+          <h1 className="dl-page-title text-[20px] font-semibold text-center mb-2">
+            从模糊灵感到可证伪假说
           </h1>
-          <p className="text-[14.5px] text-center max-w-xl mb-8" style={{ color: 'var(--dl-text-secondary)' }}>
-            输入一个初步想法，自动锚定公开文献、对比 4 个差异化研究方向、进行虚拟审稿与假说融合，并沉淀为实时可讨论的 <code className="font-mono text-[13px]">brainstorm.md</code>。
+          <p className="text-[13.5px] text-center max-w-xl mb-6" style={{ color: 'var(--dl-text-secondary)' }}>
+            输入初步想法，自动锚定公开文献、对比 4 个差异化研究方向、进行虚拟审稿与假说融合，并沉淀为实时可讨论的 <code className="font-mono text-[12.5px]">brainstorm.md</code>。
           </p>
 
           {/* Main Floating Seed Composer */}
@@ -621,32 +608,23 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                 }
               }}
               placeholder="描述你的初步研究灵感、想攻克的实验难题，或觉得现有方法不对劲的地方…"
-              className="w-full bg-transparent text-[15.5px] leading-[1.65] outline-none resize-none placeholder:text-[var(--dl-text-muted)]"
-              style={{ color: 'var(--dl-text)', minHeight: 86 }}
+              className="w-full bg-transparent text-[15px] leading-[1.6] outline-none resize-none placeholder:text-[var(--dl-text-muted)]"
+              style={{ color: 'var(--dl-text)', minHeight: 82 }}
             />
 
-            {/* Lens pills */}
-            <div className="flex flex-wrap items-center gap-1.5 pt-1">
-              {LENS_OPTIONS.map((opt) => {
-                const active = lens === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    title={opt.desc}
-                    onClick={() => setLens(opt.id)}
-                    className="rounded-full px-3 py-1 text-[13px] border transition"
-                    style={{
-                      backgroundColor: active ? 'var(--dl-accent)' : 'var(--dl-subtle)',
-                      color: active ? 'var(--dl-accent-fg)' : 'var(--dl-text-secondary)',
-                      borderColor: active ? 'var(--dl-accent)' : 'transparent',
-                      fontWeight: active ? 500 : 400,
-                    }}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
+            {/* Lens Switcher */}
+            <div className="overflow-x-auto no-scrollbar pt-1">
+              <SegmentedControl
+                mode="radiogroup"
+                ariaLabel="思考视角"
+                value={lens}
+                onChange={setLens}
+                options={LENS_OPTIONS.map((opt) => ({
+                  value: opt.id,
+                  label: opt.label,
+                  title: opt.desc,
+                }))}
+              />
             </div>
 
             {/* Bottom controls inside card */}
@@ -656,11 +634,12 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
             >
               <div className="flex flex-wrap items-center gap-3">
                 <select
+                  aria-label="学科领域"
                   value={discipline}
                   onChange={(e) => setDiscipline(e.target.value)}
-                  className="rounded-xl px-3 py-1.5 text-[13.5px] border outline-none cursor-pointer"
+                  className="rounded-md px-3 py-1.5 text-[13px] border outline-none cursor-pointer"
                   style={{
-                    backgroundColor: 'var(--dl-subtle)',
+                    backgroundColor: 'var(--dl-wash-bg)',
                     borderColor: 'var(--dl-border)',
                     color: 'var(--dl-text)',
                   }}
@@ -672,7 +651,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                   ))}
                 </select>
 
-                <label className="inline-flex items-center gap-2 text-[13.5px] cursor-pointer select-none" style={{ color: 'var(--dl-text-secondary)' }}>
+                <label className="inline-flex items-center gap-2 text-[13px] cursor-pointer select-none" style={{ color: 'var(--dl-text-secondary)' }}>
                   <input
                     type="checkbox"
                     checked={groundLiterature}
@@ -686,20 +665,16 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
               <button
                 type="submit"
                 disabled={submittingSeed || topicInput.trim().length < 2}
-                className="inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-medium transition disabled:opacity-45"
-                style={{
-                  backgroundColor: 'var(--dl-accent)',
-                  color: 'var(--dl-accent-fg)',
-                }}
+                className="dl-btn dl-btn-primary rounded-md"
               >
                 {submittingSeed ? (
                   <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     正在发散方向…
                   </>
                 ) : (
                   <>
-                    <Lightbulb className="h-4 w-4" />
+                    <Lightbulb className="h-3.5 w-3.5" />
                     开始头脑风暴
                   </>
                 )}
@@ -709,7 +684,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
 
           {/* Starter Topic Pills */}
           <div className="w-full mt-6 space-y-2.5">
-            <div className="text-[12.5px] text-center" style={{ color: 'var(--dl-text-muted)' }}>
+            <div className="text-[12px] text-center" style={{ color: 'var(--dl-text-muted)' }}>
               或者从一个示范议题快速体验
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -721,12 +696,13 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                     setDiscipline(st.discipline);
                     setTopicInput(st.topic);
                   }}
-                  className="dl-card rounded-xl p-3.5 text-left transition hover:border-[var(--dl-border-strong)] space-y-1"
+                  className="rounded-lg p-3.5 text-left transition hover:bg-[var(--dl-hover)] space-y-1"
+                  style={{ backgroundColor: 'var(--dl-wash-bg)' }}
                 >
                   <div className="text-[13px] font-medium" style={{ color: 'var(--dl-text)' }}>
                     {st.label}
                   </div>
-                  <div className="text-[12.5px] line-clamp-2 leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
+                  <div className="text-[12px] line-clamp-2 leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
                     {st.topic}
                   </div>
                 </button>
@@ -816,7 +792,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                       <button
                         type="button"
                         onClick={(e) => void handleDeleteSession(s.id, e)}
-                        className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-rose-500 transition"
+                        className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-[var(--dl-status-err)] transition"
                         title="删除记录"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -853,7 +829,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
             return (
               <React.Fragment key={st.id}>
                 <div
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12.5px] transition"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] text-[12px] transition"
                   style={{
                     backgroundColor: current ? 'var(--dl-accent)' : passed ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
                     color: current ? 'var(--dl-accent-fg)' : passed ? 'var(--dl-text)' : 'var(--dl-text-muted)',
@@ -978,8 +954,8 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
               {/* Inline Evolve Fusion Bar */}
               {evolvePanelOpen && checkedIds.length >= 2 && (
                 <div
-                  className="rounded-xl p-3 border flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 dl-fade-up"
-                  style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-accent-border)' }}
+                  className="rounded-lg p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 dl-fade-up"
+                  style={{ backgroundColor: 'var(--dl-wash-bg)' }}
                 >
                   <input
                     value={evolveFocus}
@@ -1014,8 +990,8 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
               {/* Inline Multi-Model Roundtable Drawer */}
               {roundtableOpen && (
                 <div
-                  className="rounded-xl p-3.5 border space-y-3 dl-fade-up"
-                  style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-accent-border)' }}
+                  className="rounded-lg p-3.5 space-y-3 dl-fade-up"
+                  style={{ backgroundColor: 'var(--dl-wash-bg)' }}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[13.5px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
@@ -1057,7 +1033,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                                   prev.includes(m.id) ? prev.filter((x) => x !== m.id) : [...prev, m.id],
                                 )
                               }
-                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12.5px] border transition ${
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] text-[12px] border transition ${
                                 picked ? 'dl-btn-primary' : ''
                               }`}
                               style={{
@@ -1092,7 +1068,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                                     prev.includes(m.id) ? prev.filter((x) => x !== m.id) : [...prev, m.id],
                                   )
                                 }
-                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12.5px] border transition ${
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] text-[12px] border transition ${
                                   picked ? 'dl-btn-primary' : ''
                                 }`}
                                 style={{
@@ -1104,9 +1080,8 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                                 title={m.ready ? `${m.role} (${m.version || '已探测'})` : '未检测到本机安装'}
                               >
                                 <span
-                                  className={`h-1.5 w-1.5 rounded-full ${
-                                    m.ready ? 'bg-emerald-500' : 'bg-amber-500'
-                                  }`}
+                                  className="h-1.5 w-1.5 rounded-full"
+                                  style={{ backgroundColor: m.ready ? 'var(--dl-status-ok)' : 'var(--dl-status-warn)' }}
                                 />
                                 <Terminal className="h-3 w-3" />
                                 <span>{m.name}</span>
@@ -1191,8 +1166,8 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                     activeSession.literature.map((paper) => (
                       <div
                         key={`${paper.number}-${paper.title}`}
-                        className="rounded-xl p-3 border text-[13px] space-y-1"
-                        style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
+                        className="rounded-lg p-3 text-[13px] space-y-1"
+                        style={{ backgroundColor: 'var(--dl-wash-bg)' }}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="font-medium leading-snug" style={{ color: 'var(--dl-text)' }}>
@@ -1338,14 +1313,13 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                         </div>
                         {dir.critique && (
                           <div
-                            className="rounded-xl px-3 py-2 text-[13px] border"
+                            className="rounded-lg px-3 py-2 text-[12.5px]"
                             style={{
-                              backgroundColor: 'var(--dl-subtle)',
-                              borderColor: 'var(--dl-border)',
+                              backgroundColor: 'var(--dl-wash-bg)',
                               color: 'var(--dl-text-secondary)',
                             }}
                           >
-                            <span className="font-medium text-amber-600 dark:text-amber-400">审稿视角：</span>
+                            <span className="font-medium" style={{ color: 'var(--dl-status-warn)' }}>审稿视角：</span>
                             {dir.critique}
                           </div>
                         )}
@@ -1495,7 +1469,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                           <span>{msg.role === 'user' ? '研究者' : 'ProbeLab 顾问'}</span>
                           {msg.section && (
                             <span
-                              className="px-2 py-0.5 rounded-full"
+                              className="px-2 py-0.5 rounded-[5px] text-[11.5px]"
                               style={{ backgroundColor: 'var(--dl-card)', color: 'var(--dl-text-secondary)' }}
                             >
                               {msg.section}
@@ -1526,7 +1500,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
             {discussSection && (
               <div className="mb-2 flex items-center gap-2">
                 <span
-                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 text-[12.5px] border"
+                  className="inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-0.5 text-[12px] border"
                   style={{
                     backgroundColor: 'var(--dl-accent-soft)',
                     borderColor: 'var(--dl-accent-border)',
@@ -1684,7 +1658,8 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                   parsedDoc.sections.map((sec) => (
                     <section
                       key={sec.heading}
-                      className="dl-card rounded-xl p-4 space-y-2.5"
+                      className="rounded-lg p-3.5 space-y-2"
+                      style={{ backgroundColor: 'var(--dl-card)' }}
                     >
                       <div className="flex items-center justify-between gap-2 pb-1.5 border-b" style={{ borderColor: 'var(--dl-border)' }}>
                         <h2 className="text-[14.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
@@ -1693,7 +1668,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                         <button
                           type="button"
                           onClick={() => triggerSectionDiscuss(sec.heading)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12px] border transition hover:bg-[var(--dl-hover)] shrink-0"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] text-[12px] border transition hover:bg-[var(--dl-hover)] shrink-0"
                           style={{
                             borderColor: discussSection === sec.heading ? 'var(--dl-accent)' : 'var(--dl-border)',
                             backgroundColor: discussSection === sec.heading ? 'var(--dl-accent-soft)' : undefined,

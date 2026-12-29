@@ -14,7 +14,7 @@ export function Sources({ result, cid, onUse, onRead }: {
     [p.title, p.venue, p.authors.join(' '), p.doi, p.year, ...p.sources].join(' ').toLowerCase().includes(filter.toLowerCase()));
   const selection = result.papers.filter(p => chosen.includes(p.number));
   return (
-    <section className="dl-card rounded-2xl text-[13.5px] overflow-hidden">
+    <section className="dl-card rounded-lg text-[13.5px] overflow-hidden">
       <header className="p-3 space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <BookOpen size={15} style={{ color: 'var(--dl-accent)' }}/>
@@ -83,7 +83,7 @@ export function CommandDecision({ cid, part }: { cid: string; part: MessagePart 
     <section className="rounded-xl border p-3.5 space-y-2 text-[12.5px] dl-status-warn">
       <strong className="flex items-center gap-2"><ShieldAlert size={16}/>等待确认 · {part.name} {String(part.input?.script_path || '')}</strong>
       <p style={{ color: 'var(--dl-text-secondary)' }}>代码将以当前系统用户权限运行，可访问本机文件和网络。请检查内容，10 分钟内未确认将跳过。</p>
-      <pre className="max-h-60 overflow-auto rounded-lg border p-3 whitespace-pre-wrap break-all font-mono text-[12px]" style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}>{part.preview}</pre>
+      <pre className="max-h-60 overflow-auto rounded-md p-3 whitespace-pre-wrap break-all font-mono text-[12px]" style={{ backgroundColor: 'var(--dl-card)', color: 'var(--dl-text)' }}>{part.preview}</pre>
       <div className="flex gap-2 items-center">
         <button disabled={busy} className="border rounded-lg px-3 py-1.5 hover:bg-[var(--dl-hover)]" style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)', backgroundColor: 'var(--dl-card)' }} onClick={() => decide(false)}>拒绝</button>
         <button disabled={busy} className="rounded-lg px-3 py-1.5 font-medium dl-btn-primary" onClick={() => decide(true)}>仅运行这一次</button>

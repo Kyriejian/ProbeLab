@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import { useDialog } from '../components/ui';
+import { EmptyState, SegmentedControl, useDialog } from '../components/ui';
 import type { CliAgentPublic, PlanAnnotation, PlanBlock, PublicConfig, ResearchPlan } from '../types';
 
 interface Props {
@@ -36,19 +36,19 @@ interface Props {
 }
 
 const SEVERITY_META = {
-  must_fix: { label: '必须修改', color: '#e11d48', bg: 'rgba(225,29,72,0.12)', icon: <AlertCircle className="h-3.5 w-3.5" /> },
-  suggestion: { label: '建议优化', color: '#d97706', bg: 'rgba(217,119,6,0.13)', icon: <Lightbulb className="h-3.5 w-3.5" /> },
-  question: { label: '待澄清', color: '#2563eb', bg: 'rgba(37,99,235,0.12)', icon: <HelpCircle className="h-3.5 w-3.5" /> },
+  must_fix: { label: '必须修改', color: 'var(--dl-status-err)', bg: 'var(--dl-status-err-bg)', icon: <AlertCircle className="h-3.5 w-3.5" /> },
+  suggestion: { label: '建议优化', color: 'var(--dl-status-warn)', bg: 'var(--dl-status-warn-bg)', icon: <Lightbulb className="h-3.5 w-3.5" /> },
+  question: { label: '待澄清', color: 'var(--dl-status-info)', bg: 'var(--dl-status-info-bg)', icon: <HelpCircle className="h-3.5 w-3.5" /> },
 };
 
 const BLOCK_STATUS_META: Record<string, { label: string; color: string; bg: string }> = {
-  pending: { label: '等待前置依赖', color: '#71717a', bg: 'rgba(113,113,122,0.12)' },
-  ready: { label: '就绪可认领', color: '#0284c7', bg: 'rgba(2,132,199,0.12)' },
-  running: { label: '执行中', color: '#2563eb', bg: 'rgba(37,99,235,0.14)' },
-  in_review: { label: '待审阅门控', color: '#d97706', bg: 'rgba(217,119,6,0.14)' },
-  rework: { label: '审阅打回返工', color: '#e11d48', bg: 'rgba(225,29,72,0.13)' },
-  blocked: { label: '超轮次阻塞', color: '#be123c', bg: 'rgba(190,18,60,0.16)' },
-  passed: { label: '已通过 ✓', color: '#059669', bg: 'rgba(5,150,105,0.14)' },
+  pending: { label: '等待前置依赖', color: 'var(--dl-text-muted)', bg: 'var(--dl-wash-bg)' },
+  ready: { label: '就绪可认领', color: 'var(--dl-status-info)', bg: 'var(--dl-status-info-bg)' },
+  running: { label: '执行中', color: 'var(--dl-status-info)', bg: 'var(--dl-status-info-bg)' },
+  in_review: { label: '待审阅门控', color: 'var(--dl-status-warn)', bg: 'var(--dl-status-warn-bg)' },
+  rework: { label: '审阅打回返工', color: 'var(--dl-status-err)', bg: 'var(--dl-status-err-bg)' },
+  blocked: { label: '超轮次阻塞', color: 'var(--dl-status-err)', bg: 'var(--dl-status-err-bg)' },
+  passed: { label: '已通过', color: 'var(--dl-status-ok)', bg: 'var(--dl-status-ok-bg)' },
 };
 
 type PlanBlockView = PlanBlock & {
@@ -533,13 +533,15 @@ export const PlanWeaveStudio: React.FC<Props> = ({
             <FileCheck2 className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
             <span>方案编排</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setCreating((v) => !v)}
-            className="dl-interactive dl-btn-primary inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[12.5px] font-medium"
-          >
-            <Plus className="h-3.5 w-3.5" /> 新建
-          </button>
+          {plans.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setCreating((v) => !v)}
+              className="dl-btn dl-btn-primary dl-btn-sm"
+            >
+              <Plus className="h-3.5 w-3.5" /> 新建
+            </button>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
@@ -548,19 +550,8 @@ export const PlanWeaveStudio: React.FC<Props> = ({
               <Loader2 className="h-4 w-4 animate-spin" /> 加载中…
             </div>
           ) : plans.length === 0 ? (
-            <div
-              className="rounded-xl border border-dashed p-4 text-center space-y-2 text-[12.5px]"
-              style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
-            >
-              <div>尚未创建实验方案</div>
-              <button
-                type="button"
-                onClick={() => setCreating(true)}
-                className="text-[12.5px] font-medium hover:underline"
-                style={{ color: 'var(--dl-accent)' }}
-              >
-                + 新建可批注实验方案
-              </button>
+            <div className="px-3 py-8 text-center text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+              暂无实验方案
             </div>
           ) : (
             plans.map((p) => {
@@ -588,7 +579,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                         e.stopPropagation();
                         void handleDeletePlan(p.id);
                       }}
-                      className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-rose-500 transition shrink-0"
+                      className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-[var(--dl-status-err)] transition shrink-0"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -600,7 +591,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                       DAG {p.stats.passed_blocks}/{p.stats.total_blocks}
                     </span>
                     {p.stats.open_annotations > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                      <span className="dl-status-warn px-1.5 py-0.5 rounded-[5px] border text-[11.5px]">
                         {p.stats.open_annotations} 批注
                       </span>
                     )}
@@ -619,7 +610,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
             <form onSubmit={handleCreatePlan} className="max-w-xl mx-auto dl-card rounded-xl p-6 space-y-4 dl-fade-up">
               <div>
                 <h2 className="text-[18px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                  新建科研实验方案 (Plan Weave)
+                  新建科研实验方案
                 </h2>
                 <p className="text-[13px] mt-1" style={{ color: 'var(--dl-text-muted)' }}>
                   生成可逐行批注修订的结构化实验方案与文件落盘 DAG 任务图（支持依赖门控与独立盲审块）。
@@ -668,21 +659,23 @@ export const PlanWeaveStudio: React.FC<Props> = ({
             </form>
           </div>
         ) : !activePlan ? (
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
-            <FileCheck2 className="h-10 w-10 opacity-30" />
-            <div className="text-[16px] font-medium" style={{ color: 'var(--dl-text)' }}>
-              实验方案行内审阅与 DAG 编排 (Plan Weave)
-            </div>
-            <p className="text-[13.5px] max-w-md" style={{ color: 'var(--dl-text-muted)' }}>
-              像代码 PR Review 一样点击实验方案任意行留下批注，一键按批注自动修订版本，并通过带依赖门控的 DAG 块驱动多 Agent 执行与独立盲审。
-            </p>
-            <button
-              type="button"
-              onClick={() => setCreating(true)}
-              className="dl-interactive dl-btn-primary rounded-xl px-4 py-2 text-[13.5px] font-medium"
-            >
-              + 创建首个实验方案
-            </button>
+          <div className="flex-1 flex items-center justify-center p-8">
+            <EmptyState
+              variant="stage"
+              icon={<FileCheck2 className="h-8 w-8 opacity-40" />}
+              title="实验方案行内审阅与 DAG 编排"
+              description="像代码 PR Review 一样点击实验方案任意行留下批注，一键按批注自动修订版本，并通过带依赖门控的 DAG 块驱动多 Agent 执行与独立盲审。"
+              action={
+                <button
+                  type="button"
+                  onClick={() => setCreating(true)}
+                  className="dl-btn dl-btn-primary"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>创建首个实验方案</span>
+                </button>
+              }
+            />
           </div>
         ) : (
           <>
@@ -696,16 +689,13 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                   <h1 className="dl-page-title truncate">
                     {activePlan.title}
                   </h1>
-                  <span
-                    className="font-mono text-[11.5px] px-2 py-0.5 rounded-full"
-                    style={{ backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
-                  >
+                  <span className="dl-pill-quiet dl-tabular font-mono text-[11.5px] px-2 py-0.5 rounded-[5px] border border-[var(--dl-border)]">
                     v{activePlan.version}
                   </span>
                   {activePlan.disk_dir && (
                     <span
-                      className="hidden xl:inline text-[11px] font-mono px-2 py-0.5 rounded-md truncate max-w-[260px]"
-                      style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-muted)' }}
+                      className="hidden xl:inline text-[11.5px] font-mono px-2 py-0.5 rounded-[5px] truncate max-w-[260px]"
+                      style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-muted)' }}
                       title={activePlan.disk_dir}
                     >
                       .probelab/plans/{activePlan.id}
@@ -715,32 +705,16 @@ export const PlanWeaveStudio: React.FC<Props> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {/* Mode Segmented Switcher */}
-                <div
-                  className="inline-flex rounded-xl p-0.5 border text-[12.5px]"
-                  style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
-                >
-                  {(
-                    [
-                      ['review', '逐行行内审阅'],
-                      ['edit', '源码编辑'],
-                      ['dag', `DAG 任务图 (${activePlan.stats.passed_blocks}/${activePlan.stats.total_blocks})`],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setMode(id)}
-                      className="px-2.5 py-1 rounded-lg transition font-medium"
-                      style={{
-                        backgroundColor: mode === id ? 'var(--dl-card)' : 'transparent',
-                        color: mode === id ? 'var(--dl-text)' : 'var(--dl-text-muted)',
-                      }}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                <SegmentedControl
+                  value={mode}
+                  onChange={setMode}
+                  ariaLabel="方案视图模式"
+                  options={[
+                    { value: 'review', label: '逐行行内审阅' },
+                    { value: 'edit', label: '源码编辑' },
+                    { value: 'dag', label: `DAG 任务图 (${activePlan.stats.passed_blocks}/${activePlan.stats.total_blocks})` },
+                  ]}
+                />
 
                 {activePlan.stats.open_annotations > 0 && (
                   <button
@@ -804,7 +778,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                             }}
                             className="group flex items-start gap-2 px-3 py-1.5 cursor-pointer transition hover:bg-[var(--dl-hover)]"
                             style={{
-                              backgroundColor: hasOpen ? 'rgba(245, 158, 11, 0.07)' : undefined,
+                              backgroundColor: hasOpen ? 'var(--dl-status-warn-bg)' : undefined,
                             }}
                           >
                             <span
@@ -851,13 +825,13 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                                     <div className="space-y-1 min-w-0">
                                       <div className="flex items-center gap-1.5 text-[11.5px]">
                                         <span
-                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium"
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] font-medium"
                                           style={{ color: sm.color, backgroundColor: sm.bg }}
                                         >
                                           {sm.icon} {sm.label}
                                         </span>
                                         {resolved && (
-                                          <span className="inline-flex items-center gap-0.5 text-emerald-600 font-medium">
+                                          <span className="inline-flex items-center gap-0.5 font-medium" style={{ color: 'var(--dl-status-ok)' }}>
                                             <Check className="h-3 w-3" /> 已落实
                                           </span>
                                         )}
@@ -878,7 +852,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                                       <button
                                         type="button"
                                         onClick={() => void handleDeleteAnnotation(ann.id)}
-                                        className="p-1 rounded hover:text-rose-500 opacity-60 hover:opacity-100"
+                                        className="p-1 rounded hover:text-[var(--dl-status-err)] opacity-60 hover:opacity-100"
                                       >
                                         <Trash2 className="h-3.5 w-3.5" />
                                       </button>
@@ -902,7 +876,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                                       key={sev}
                                       type="button"
                                       onClick={() => setAnnSeverity(sev)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[5px] text-[11.5px] font-medium border transition"
                                       style={{
                                         borderColor: annSeverity === sev ? SEVERITY_META[sev].color : 'var(--dl-border)',
                                         backgroundColor: annSeverity === sev ? SEVERITY_META[sev].bg : 'var(--dl-card)',
@@ -968,7 +942,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                             <span>
                               <strong className="font-mono">v{r.version}</strong> · {r.summary}
                             </span>
-                            <span className="font-mono text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+                            <span className="font-mono dl-tabular text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                               {new Date(r.ts * 1000).toLocaleTimeString()}
                             </span>
                           </div>
@@ -1106,8 +1080,8 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
                               <span
-                                className="h-6 w-6 rounded-full flex items-center justify-center text-[11.5px] font-mono font-semibold shrink-0"
-                                style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+                                className="h-6 w-6 rounded-md flex items-center justify-center text-[11.5px] font-mono dl-tabular font-semibold shrink-0"
+                                style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-secondary)' }}
                               >
                                 {idx + 1}
                               </span>
@@ -1115,19 +1089,18 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                                 {blk.title}
                               </span>
                               {blk.kind === 'review' ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-violet-500/14 text-violet-700 dark:text-violet-300">
+                                <span className="dl-pill-quiet inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border border-[var(--dl-border-strong)] text-[11.5px]">
                                   <EyeOff className="h-3 w-3" /> 盲审门控
                                 </span>
                               ) : (
                                 <span
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px]"
-                                  style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+                                  className="dl-pill-quiet inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] text-[11.5px]"
                                 >
                                   <Play className="h-3 w-3" /> 执行块
                                 </span>
                               )}
                               <span
-                                className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                                className="px-2 py-0.5 rounded-[5px] text-[11.5px] font-medium"
                                 style={{ color: sm.color, backgroundColor: sm.bg }}
                               >
                                 {sm.label}
@@ -1136,11 +1109,14 @@ export const PlanWeaveStudio: React.FC<Props> = ({
 
                             <div className="flex items-center gap-1.5 text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                               {blk.depends_on.length > 0 && (
-                                <span className="inline-flex items-center gap-1 font-mono px-2 py-0.5 rounded bg-black/5 dark:bg-white/5">
+                                <span
+                                  className="inline-flex items-center gap-1 font-mono px-2 py-0.5 rounded-[5px]"
+                                  style={{ backgroundColor: 'var(--dl-wash-bg)' }}
+                                >
                                   <GitBranch className="h-3 w-3" /> 依赖 {blk.depends_on.join(', ')}
                                 </span>
                               )}
-                              <span className="font-mono">
+                              <span className="font-mono dl-tabular">
                                 返工 {blk.review_cycles}/{blk.max_review_cycles}
                               </span>
                             </div>
@@ -1153,14 +1129,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                           )}
 
                           {blk.last_run_error && (
-                            <div
-                              className="rounded-xl p-2.5 text-[12px] border flex items-start gap-2"
-                              style={{
-                                borderColor: 'rgba(225,29,72,0.35)',
-                                backgroundColor: 'rgba(225,29,72,0.08)',
-                                color: '#e11d48',
-                              }}
-                            >
+                            <div className="dl-status-err rounded-lg p-2.5 text-[12px] border flex items-start gap-2">
                               <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                               <span>{blk.last_run_error}</span>
                             </div>
@@ -1168,8 +1137,8 @@ export const PlanWeaveStudio: React.FC<Props> = ({
 
                           {blk.result_summary && (
                             <div
-                              className="rounded-xl p-2.5 text-[12.5px] border"
-                              style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+                              className="rounded-lg p-2.5 text-[12.5px]"
+                              style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-secondary)' }}
                             >
                               本轮产出摘要：{blk.result_summary}
                             </div>
@@ -1178,7 +1147,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                           {blk.review_notes && (
                             <div
                               className="text-[12px]"
-                              style={{ color: blk.status === 'passed' ? '#059669' : '#e11d48' }}
+                              style={{ color: blk.status === 'passed' ? 'var(--dl-status-ok)' : 'var(--dl-status-err)' }}
                             >
                               审阅门控记录：{blk.review_notes}
                             </div>
@@ -1191,7 +1160,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                                 disabled={!actionState.canExecute || isBusy}
                                 title={actionState.executeReason || undefined}
                                 onClick={() => void handleExecuteBlock(blk)}
-                                className="dl-interactive dl-btn-primary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-40 disabled:cursor-not-allowed"
+                                className="dl-btn dl-btn-primary dl-btn-sm"
                               >
                                 {isBusy || actionState.isRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                                 <span>{blk.status === 'rework' ? '返工重新执行' : '启动块执行'}</span>
@@ -1201,8 +1170,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                                 <button
                                   type="button"
                                   onClick={() => onOpenConversation(blk.conversation_id)}
-                                  className="inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-[12.5px] hover:bg-[var(--dl-hover)]"
-                                  style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                                  className="dl-btn dl-btn-outline dl-btn-sm"
                                 >
                                   <ExternalLink className="h-3.5 w-3.5" /> 打开线程
                                 </button>
@@ -1213,7 +1181,8 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                                 disabled={!actionState.canReview || isBusy}
                                 title={actionState.reviewReason || undefined}
                                 onClick={() => void handleReviewBlock(blk, true)}
-                                className="inline-flex items-center gap-1 rounded-xl border border-emerald-500/40 px-3 py-1.5 text-[12.5px] text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-40 disabled:cursor-not-allowed"
+                                className="dl-btn dl-btn-outline dl-btn-sm"
+                                style={{ color: 'var(--dl-status-ok)', borderColor: 'var(--dl-status-ok-border)' }}
                               >
                                 <CheckCircle2 className="h-3.5 w-3.5" /> 审阅通过
                               </button>
@@ -1222,7 +1191,8 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                                 disabled={!actionState.canReview || isBusy}
                                 title={actionState.reviewReason || undefined}
                                 onClick={() => void handleReviewBlock(blk, false)}
-                                className="inline-flex items-center gap-1 rounded-xl border border-rose-500/40 px-3 py-1.5 text-[12.5px] text-rose-600 dark:text-rose-300 hover:bg-rose-500/10 disabled:opacity-40 disabled:cursor-not-allowed"
+                                className="dl-btn dl-btn-danger-ghost dl-btn-sm border"
+                                style={{ borderColor: 'var(--dl-status-err-border)' }}
                               >
                                 <RotateCcw className="h-3.5 w-3.5" /> 打回返工
                               </button>

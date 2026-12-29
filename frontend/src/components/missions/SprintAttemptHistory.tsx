@@ -69,23 +69,20 @@ export const SprintAttemptHistory: React.FC<Props> = ({
           : '启动本轮执行';
 
   return (
-    <section className="dl-card rounded-2xl p-4 sm:p-5 space-y-4 min-w-0">
+    <section className="dl-card rounded-lg p-4 sm:p-5 space-y-4 min-w-0">
       {/* Header + Primary Run Action */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <Activity className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
-            <h2 className="text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+            <h2 className="dl-section-title">
               执行与尝试记录
             </h2>
-            <span
-              className="text-[11.5px] font-mono px-2 py-0.5 rounded-full border"
-              style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
-            >
+            <span className="dl-pill-quiet dl-tabular rounded-[5px] border border-[var(--dl-border)] px-2 py-0.5 text-[11.5px] font-mono">
               共 {Math.max(attempts.length, sprint.attempt_count)} 轮
             </span>
             {sprint.passed_attempt_number && (
-              <span className="inline-flex items-center gap-1 text-[11.5px] px-2 py-0.5 rounded-full border bg-emerald-500/14 text-emerald-300 border-emerald-500/35">
+              <span className="dl-status-ok inline-flex items-center gap-1 rounded-[5px] border px-2 py-0.5 text-[11.5px]">
                 <CheckCircle2 className="h-3 w-3 shrink-0" />
                 <span>通过于第 {sprint.passed_attempt_number} 次尝试</span>
               </span>
@@ -102,8 +99,7 @@ export const SprintAttemptHistory: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => onOpenConversation(selectedAttempt?.conversation_id || sprint.generator_conversation_id)}
-              className="inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-[12.5px] hover:bg-[var(--dl-hover)] transition"
-              style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+              className="dl-btn dl-btn-outline dl-btn-sm"
             >
               <ExternalLink className="h-3.5 w-3.5 shrink-0" />
               <span>查看会话</span>
@@ -113,7 +109,7 @@ export const SprintAttemptHistory: React.FC<Props> = ({
             type="button"
             disabled={runningSprint || isRunning}
             onClick={onRunSprint}
-            className="dl-interactive dl-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-[13px] font-medium disabled:opacity-50"
+            className="dl-btn dl-btn-primary dl-btn-sm"
           >
             {runningSprint || isRunning ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
@@ -132,14 +128,14 @@ export const SprintAttemptHistory: React.FC<Props> = ({
         value={extraNote}
         onChange={(e) => onExtraNoteChange(e.target.value)}
         placeholder="补充本轮执行要求（可选，会随当前签署契约一并交给执行线程）"
-        className="w-full rounded-xl border px-3 py-2 text-[13px] outline-none focus:border-[var(--dl-accent)]"
-        style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+        className="w-full rounded-lg border px-3 py-2 text-[13px] outline-none focus:border-[var(--dl-accent)]"
+        style={{ backgroundColor: 'var(--dl-wash-bg)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
       />
 
       {/* Legacy unbound notice */}
       {sprint.legacy_unbound && (
         <div
-          className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-[12.5px] flex items-start gap-2 text-amber-300"
+          className="dl-status-warn rounded-lg border px-3.5 py-2.5 text-[12.5px] flex items-start gap-2"
         >
           <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
           <span>
@@ -174,16 +170,16 @@ export const SprintAttemptHistory: React.FC<Props> = ({
                   role="tab"
                   aria-selected={isSelected}
                   onClick={() => setSelectedAttemptId(att.id)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[12px] transition focus-visible:outline-none focus-visible:ring-2"
+                  className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] transition focus-visible:outline-none focus-visible:ring-2"
                   style={{
-                    backgroundColor: isSelected ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
-                    borderColor: isSelected ? 'var(--dl-accent)' : 'var(--dl-border)',
+                    backgroundColor: isSelected ? 'var(--dl-accent-soft)' : 'var(--dl-wash-bg)',
+                    borderColor: isSelected ? 'var(--dl-accent-border)' : 'var(--dl-border)',
                     color: isSelected ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
                     fontWeight: isSelected ? 600 : 400,
                   }}
                 >
                   <span>{isLatest ? `本次 · #${att.attempt_number}` : `历史 · #${att.attempt_number}`}</span>
-                  <span className={`px-1.5 py-0.2 rounded-full text-[10.5px] border ${st.badgeClass}`}>
+                  <span className={`px-1.5 py-0.5 rounded-[5px] text-[11.5px] ${st.badgeClass}`}>
                     {st.label}
                   </span>
                 </button>
@@ -202,14 +198,14 @@ export const SprintAttemptHistory: React.FC<Props> = ({
               <div
                 data-testid="selected-attempt-card"
                 data-attempt-id={selectedAttempt.id}
-                className="rounded-xl border p-3.5 space-y-2.5 min-w-0"
+                className="rounded-lg p-3.5 space-y-2.5 min-w-0 border"
                 style={{
                   borderColor: isFailed
-                    ? 'rgba(225,29,72,0.35)'
+                    ? 'var(--dl-status-err-border)'
                     : selectedAttempt.is_passed_attempt
-                      ? 'rgba(16,185,129,0.35)'
-                      : 'var(--dl-border)',
-                  backgroundColor: 'var(--dl-subtle)',
+                      ? 'var(--dl-status-ok-border)'
+                      : 'var(--dl-border-soft)',
+                  backgroundColor: 'var(--dl-wash-bg)',
                 }}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
@@ -217,28 +213,25 @@ export const SprintAttemptHistory: React.FC<Props> = ({
                     <span className="font-semibold" style={{ color: 'var(--dl-text)' }}>
                       {isViewingLatest ? `本次执行（第 ${selectedAttempt.attempt_number} 次）` : `历史记录（第 ${selectedAttempt.attempt_number} 次）`}
                     </span>
-                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${st.badgeClass}`}>
+                    <span className={`px-2 py-0.5 rounded-[5px] text-[11.5px] font-medium ${st.badgeClass}`}>
                       {st.label}
                     </span>
-                    <span
-                      className="px-2 py-0.5 rounded-full text-[11px] border"
-                      style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
-                    >
+                    <span className="dl-pill-quiet dl-tabular rounded-[5px] border border-[var(--dl-border)] px-2 py-0.5 text-[11.5px]">
                       契约 v{selectedAttempt.contract_version}
                     </span>
                     {!selectedAttempt.contract_matches_current && (
-                      <span className="px-2 py-0.5 rounded-full text-[11px] border bg-amber-500/14 text-amber-300 border-amber-500/35">
+                      <span className="dl-status-warn px-2 py-0.5 rounded-[5px] text-[11.5px] border">
                         契约已更新
                       </span>
                     )}
                     {evSrc && (
-                      <span className={`px-2 py-0.5 rounded-full text-[11px] border ${evSrc.badgeClass}`}>
+                      <span className={`px-2 py-0.5 rounded-[5px] text-[11.5px] ${evSrc.badgeClass}`}>
                         {evSrc.badge}
                         {selectedAttempt.latest_evaluation_score != null ? ` ${selectedAttempt.latest_evaluation_score}/10` : ''}
                       </span>
                     )}
                   </div>
-                  <span className="inline-flex items-center gap-1 font-mono text-[11px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+                  <span className="inline-flex items-center gap-1 font-mono dl-tabular text-[11.5px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
                     <Clock className="h-3 w-3" />
                     {formatShortTime(selectedAttempt.finished_at || selectedAttempt.started_at)}
                   </span>
@@ -246,7 +239,7 @@ export const SprintAttemptHistory: React.FC<Props> = ({
 
                 {/* Failure / interruption explanation */}
                 {selectedAttempt.error_detail && (
-                  <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12.5px] text-rose-300 break-words">
+                  <div className="dl-status-err rounded-lg border px-3 py-2 text-[12.5px] break-words">
                     失败原因：{selectedAttempt.error_detail}
                   </div>
                 )}
@@ -293,8 +286,8 @@ export const SprintAttemptHistory: React.FC<Props> = ({
       ) : (
         !sprint.legacy_unbound && (
           <div
-            className="rounded-xl border border-dashed py-5 px-4 text-center text-[12.5px]"
-            style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
+            className="rounded-lg py-5 px-4 text-center text-[12.5px]"
+            style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-muted)' }}
           >
             尚未启动本阶段执行。确认上方验收契约后，点击「启动本轮执行」开始首次尝试。
           </div>

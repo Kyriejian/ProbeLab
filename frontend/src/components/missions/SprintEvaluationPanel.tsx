@@ -65,19 +65,16 @@ export const SprintEvaluationPanel: React.FC<Props> = ({
   const latestSrc = latestEv ? describeEvaluationSource(latestEv.evaluator_mode) : null;
 
   return (
-    <section className="dl-card rounded-2xl p-4 sm:p-5 space-y-4 min-w-0">
+    <section className="dl-card rounded-lg p-4 sm:p-5 space-y-4 min-w-0">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-violet-300" />
-            <h2 className="text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+            <ShieldCheck className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+            <h2 className="dl-section-title">
               独立复核与裁定
             </h2>
             {latestAtt && (
-              <span
-                className="text-[11.5px] px-2 py-0.5 rounded-full border"
-                style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
-              >
+              <span className="dl-pill-quiet dl-tabular rounded-[5px] border border-[var(--dl-border)] px-2 py-0.5 text-[11.5px]">
                 当前对象：第 {latestAtt.attempt_number} 次尝试 · 契约 v{latestAtt.contract_version}
               </span>
             )}
@@ -95,8 +92,7 @@ export const SprintEvaluationPanel: React.FC<Props> = ({
                 disabled={!canAutoEval}
                 title={autoDisabledReason || undefined}
                 onClick={() => onEvaluate({ mode: 'auto' })}
-                className="dl-interactive inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-[12.5px] font-medium text-white disabled:opacity-40 disabled:cursor-not-allowed"
-                style={{ backgroundColor: '#7c3aed' }}
+                className="dl-btn dl-btn-primary dl-btn-sm whitespace-nowrap"
               >
                 {evaluatingSprint ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
@@ -110,7 +106,7 @@ export const SprintEvaluationPanel: React.FC<Props> = ({
                 disabled={!canAutoEval}
                 title={autoDisabledReason || '先做离线形式与证据预检（不会自动通过）'}
                 onClick={() => onEvaluate({ mode: 'offline_precheck' })}
-                className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[12.5px] text-amber-300 hover:bg-amber-500/18 disabled:opacity-40 disabled:cursor-not-allowed"
+                className="dl-btn dl-btn-outline dl-btn-sm whitespace-nowrap"
               >
                 <ClipboardCheck className="h-3.5 w-3.5 shrink-0" />
                 <span>离线预检</span>
@@ -122,8 +118,7 @@ export const SprintEvaluationPanel: React.FC<Props> = ({
               disabled={!canAutoEval}
               title={autoDisabledReason || undefined}
               onClick={() => onEvaluate({ mode: 'offline_precheck' })}
-              className="dl-interactive inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-[12.5px] font-medium text-white disabled:opacity-40 disabled:cursor-not-allowed"
-              style={{ backgroundColor: '#d97706' }}
+              className="dl-btn dl-btn-primary dl-btn-sm whitespace-nowrap"
             >
               {evaluatingSprint ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
@@ -145,7 +140,8 @@ export const SprintEvaluationPanel: React.FC<Props> = ({
                   : undefined
             }
             onClick={() => onEvaluate({ forceVerdict: 'pass' })}
-            className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-[12.5px] text-emerald-300 hover:bg-emerald-500/18 disabled:opacity-40 disabled:cursor-not-allowed"
+            className="dl-btn dl-btn-outline dl-btn-sm whitespace-nowrap"
+            style={{ color: 'var(--dl-status-ok)', borderColor: 'var(--dl-status-ok-border)' }}
           >
             <UserCheck className="h-3.5 w-3.5 shrink-0" />
             <span>人工裁定通过</span>
@@ -156,7 +152,8 @@ export const SprintEvaluationPanel: React.FC<Props> = ({
             disabled={!canManualRework}
             title={isRunning ? '执行完成后才可人工裁定。' : undefined}
             onClick={() => onEvaluate({ forceVerdict: 'rework' })}
-            className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-[12.5px] text-rose-300 hover:bg-rose-500/18 disabled:opacity-40 disabled:cursor-not-allowed"
+            className="dl-btn dl-btn-danger-ghost dl-btn-sm whitespace-nowrap border"
+            style={{ borderColor: 'var(--dl-status-err-border)' }}
           >
             <RotateCcw className="h-3.5 w-3.5 shrink-0" />
             <span>打回返工</span>
@@ -166,13 +163,7 @@ export const SprintEvaluationPanel: React.FC<Props> = ({
 
       {/* Contextual Notice (disabled reason or offline precheck reminder) */}
       {(autoDisabledReason || !evaluatorModelConfigured) && (
-        <div
-          className={`rounded-xl border px-3 py-2 text-[12px] flex items-start gap-2 ${
-            autoDisabledReason
-              ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
-              : 'border-amber-500/30 bg-amber-500/8 text-amber-300'
-          }`}
-        >
+        <div className="dl-status-warn rounded-lg border px-3 py-2 text-[12px] flex items-start gap-2">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
           <span className="break-words">
             {autoDisabledReason ||
@@ -187,35 +178,35 @@ export const SprintEvaluationPanel: React.FC<Props> = ({
         value={evalNote}
         onChange={(e) => onEvalNoteChange(e.target.value)}
         placeholder="填写复核重点或人工裁定理由（可选，例如：已核对 CSV 原始均值与 p 值）"
-        className="w-full rounded-xl border px-3 py-2 text-[13px] outline-none focus:border-[var(--dl-accent)]"
-        style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+        className="w-full rounded-lg border px-3 py-2 text-[13px] outline-none focus:border-[var(--dl-accent)]"
+        style={{ backgroundColor: 'var(--dl-wash-bg)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
       />
 
       {latestEv && latestSrc ? (
         <div className="space-y-3 min-w-0">
           <div
-            className="rounded-2xl border p-3.5 flex flex-wrap items-start justify-between gap-3"
+            className="rounded-lg border p-3.5 flex flex-wrap items-start justify-between gap-3"
             style={{
               borderColor: latestEv.overall_passed
-                ? 'rgba(16,185,129,0.35)'
+                ? 'var(--dl-status-ok-border)'
                 : latestSrc.kind === 'offline_precheck'
-                  ? 'rgba(217,119,6,0.35)'
-                  : 'rgba(244,63,94,0.35)',
+                  ? 'var(--dl-status-warn-border)'
+                  : 'var(--dl-status-err-border)',
               backgroundColor: latestEv.overall_passed
-                ? 'rgba(16,185,129,0.08)'
+                ? 'var(--dl-status-ok-bg)'
                 : latestSrc.kind === 'offline_precheck'
-                  ? 'rgba(217,119,6,0.08)'
-                  : 'rgba(244,63,94,0.08)',
+                  ? 'var(--dl-status-warn-bg)'
+                  : 'var(--dl-status-err-bg)',
             }}
           >
             <div className="space-y-1 min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                 {latestEv.overall_passed ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-300 shrink-0" />
+                  <CheckCircle2 className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-status-ok)' }} />
                 ) : latestSrc.kind === 'offline_precheck' ? (
-                  <AlertTriangle className="h-4 w-4 text-amber-300 shrink-0" />
+                  <AlertTriangle className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-status-warn)' }} />
                 ) : (
-                  <XCircle className="h-4 w-4 text-rose-300 shrink-0" />
+                  <XCircle className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-status-err)' }} />
                 )}
                 <span>
                   第 {latestEv.attempt_number} 次尝试 ·{' '}
@@ -225,11 +216,11 @@ export const SprintEvaluationPanel: React.FC<Props> = ({
                       ? '复核通过'
                       : '未通过，需返工'}
                 </span>
-                <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium border ${latestSrc.badgeClass}`}>
+                <span className={`text-[11.5px] px-2 py-0.5 rounded-[5px] font-medium ${latestSrc.badgeClass}`}>
                   {latestSrc.badge}
                 </span>
                 {latestEv.contract_version ? (
-                  <span className="text-[11px] font-mono" style={{ color: 'var(--dl-text-muted)' }}>
+                  <span className="text-[11.5px] font-mono dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
                     契约 v{latestEv.contract_version}
                   </span>
                 ) : null}
@@ -242,59 +233,60 @@ export const SprintEvaluationPanel: React.FC<Props> = ({
               </div>
             </div>
             <div
-              className={`text-[20px] font-bold font-mono shrink-0 ${
-                latestEv.overall_passed
-                  ? 'text-emerald-300'
+              className="text-[20px] font-bold font-mono dl-tabular shrink-0"
+              style={{
+                color: latestEv.overall_passed
+                  ? 'var(--dl-status-ok)'
                   : latestSrc.kind === 'offline_precheck'
-                    ? 'text-amber-300'
-                    : 'text-rose-300'
-              }`}
+                    ? 'var(--dl-status-warn)'
+                    : 'var(--dl-status-err)',
+              }}
             >
               {latestEv.overall_score}/10
             </div>
           </div>
 
-          <div className="space-y-2">
+          <div className="dl-hairline-list">
             {latestEv.grades.map((g) => (
               <div
                 key={g.criterion_id}
-                className="rounded-xl border p-3 flex flex-col sm:flex-row sm:items-start justify-between gap-2"
-                style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                className="py-2.5 flex flex-col sm:flex-row sm:items-start justify-between gap-2"
               >
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium" style={{ color: 'var(--dl-text)' }}>
                     {g.passed ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-ok)' }} />
                     ) : (
-                      <XCircle className="h-3.5 w-3.5 text-rose-300 shrink-0" />
+                      <XCircle className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-err)' }} />
                     )}
                     <span className="break-words">{g.label}</span>
                     {g.required && (
-                      <span className="text-[10.5px] px-1.5 py-0.5 rounded-md border bg-rose-500/10 text-rose-300 border-rose-500/25">
+                      <span className="dl-status-err rounded-[5px] border px-1.5 py-0.5 text-[11.5px]">
                         必选
                       </span>
                     )}
                   </div>
                   <div
-                    className={`text-[12px] break-words ${g.evidence ? '' : 'text-rose-300'}`}
-                    style={g.evidence ? { color: 'var(--dl-text-secondary)' } : undefined}
+                    className="text-[12px] break-words"
+                    style={{ color: g.evidence ? 'var(--dl-text-secondary)' : 'var(--dl-status-err)' }}
                   >
                     证据：{g.evidence || '未提供可核验证据'}
                   </div>
                   {g.critique && (
                     <div
-                      className={`text-[12px] break-words ${g.passed ? '' : 'text-rose-300'}`}
-                      style={g.passed ? { color: 'var(--dl-text-muted)' } : undefined}
+                      className="text-[12px] break-words"
+                      style={{ color: g.passed ? 'var(--dl-text-muted)' : 'var(--dl-status-err)' }}
                     >
                       意见：{g.critique}
                     </div>
                   )}
                 </div>
                 <span
-                  className={`font-mono text-[13px] font-semibold px-2.5 py-1 rounded-lg shrink-0 self-start ${
-                    g.passed ? 'text-emerald-300' : 'text-rose-300'
-                  }`}
-                  style={{ backgroundColor: 'var(--dl-card)' }}
+                  className="font-mono dl-tabular text-[13px] font-semibold px-2.5 py-1 rounded-md shrink-0 self-start"
+                  style={{
+                    backgroundColor: 'var(--dl-wash-bg)',
+                    color: g.passed ? 'var(--dl-status-ok)' : 'var(--dl-status-err)',
+                  }}
                 >
                   {g.score}/10
                 </span>
@@ -313,24 +305,25 @@ export const SprintEvaluationPanel: React.FC<Props> = ({
                   return (
                     <div
                       key={item.id}
-                      className="flex flex-wrap items-center justify-between gap-2 text-[12px] rounded-lg px-2.5 py-1.5"
-                      style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+                      className="flex flex-wrap items-center justify-between gap-2 text-[12px] rounded-md px-2.5 py-1.5"
+                      style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-secondary)' }}
                     >
                       <div className="flex flex-wrap items-center gap-2 min-w-0">
-                        <span className="font-mono shrink-0">第 {item.attempt_number} 次</span>
-                        <span className={`text-[10.5px] px-1.5 py-0.2 rounded-full border font-medium ${src.badgeClass}`}>
+                        <span className="font-mono dl-tabular shrink-0">第 {item.attempt_number} 次</span>
+                        <span className={`text-[11.5px] px-1.5 py-0.5 rounded-[5px] font-medium ${src.badgeClass}`}>
                           {src.badge}
                         </span>
                         <span className="truncate max-w-[260px] sm:max-w-[420px]">{item.feedback_summary}</span>
                       </div>
                       <span
-                        className={`font-mono shrink-0 ${
-                          item.overall_passed
-                            ? 'text-emerald-300'
+                        className="font-mono dl-tabular shrink-0"
+                        style={{
+                          color: item.overall_passed
+                            ? 'var(--dl-status-ok)'
                             : src.kind === 'offline_precheck'
-                              ? 'text-amber-300'
-                              : 'text-rose-300'
-                        }`}
+                              ? 'var(--dl-status-warn)'
+                              : 'var(--dl-status-err)',
+                        }}
                       >
                         {item.overall_score}/10 · {src.kind === 'offline_precheck' ? '预检' : item.overall_passed ? '通过' : '未通过'} ·{' '}
                         {formatShortTime(item.created_at)}
@@ -344,8 +337,8 @@ export const SprintEvaluationPanel: React.FC<Props> = ({
         </div>
       ) : (
         <div
-          className="rounded-xl border border-dashed py-5 px-4 text-center text-[12.5px]"
-          style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
+          className="rounded-lg py-5 px-4 text-center text-[12.5px]"
+          style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-muted)' }}
         >
           尚未产生复核记录。完成一次有效执行后，可在此运行离线预检、独立模型复核或人工裁定。
         </div>

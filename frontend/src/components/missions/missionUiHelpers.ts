@@ -3,31 +3,31 @@ import type { MissionSprint, SprintAttempt, SprintAttemptStatus, SprintCriterion
 export const SPRINT_STATUS_META: Record<string, { label: string; badgeClass: string }> = {
   pending: {
     label: '待启动',
-    badgeClass: 'bg-zinc-500/12 text-[var(--dl-text-secondary)] border-zinc-500/25',
+    badgeClass: 'dl-pill-quiet border border-[var(--dl-border)]',
   },
   contract_draft: {
     label: '契约待签',
-    badgeClass: 'bg-indigo-500/12 text-indigo-300 border-indigo-500/30',
+    badgeClass: 'dl-status-info border',
   },
   running: {
     label: '执行中',
-    badgeClass: 'bg-indigo-500/14 text-indigo-300 border-indigo-500/35',
+    badgeClass: 'dl-status-info border',
   },
   evaluating: {
     label: '待复核',
-    badgeClass: 'bg-amber-500/14 text-amber-300 border-amber-500/35',
+    badgeClass: 'dl-status-warn border',
   },
   needs_rework: {
     label: '需返工',
-    badgeClass: 'bg-rose-500/14 text-rose-300 border-rose-500/35',
+    badgeClass: 'dl-status-err border',
   },
   failed: {
     label: '执行失败',
-    badgeClass: 'bg-rose-500/14 text-rose-300 border-rose-500/35',
+    badgeClass: 'dl-status-err border',
   },
   passed: {
     label: '已通过',
-    badgeClass: 'bg-emerald-500/14 text-emerald-300 border-emerald-500/35',
+    badgeClass: 'dl-status-ok border',
   },
 };
 
@@ -37,47 +37,47 @@ export const ATTEMPT_STATUS_META: Record<
 > = {
   launching: {
     label: '启动中',
-    badgeClass: 'bg-indigo-500/14 text-indigo-300 border-indigo-500/35',
+    badgeClass: 'dl-status-info border',
     isFailure: false,
   },
   running: {
     label: '执行中',
-    badgeClass: 'bg-indigo-500/14 text-indigo-300 border-indigo-500/35',
+    badgeClass: 'dl-status-info border',
     isFailure: false,
   },
   completed: {
     label: '产出就绪',
-    badgeClass: 'bg-emerald-500/12 text-emerald-300 border-emerald-500/30',
+    badgeClass: 'dl-status-ok border',
     isFailure: false,
   },
   failed: {
     label: '执行失败',
-    badgeClass: 'bg-rose-500/14 text-rose-300 border-rose-500/35',
+    badgeClass: 'dl-status-err border',
     isFailure: true,
   },
   stopped: {
     label: '已中止',
-    badgeClass: 'bg-amber-500/14 text-amber-300 border-amber-500/35',
+    badgeClass: 'dl-status-warn border',
     isFailure: true,
   },
   needs_api_key: {
     label: '缺少密钥',
-    badgeClass: 'bg-amber-500/14 text-amber-300 border-amber-500/35',
+    badgeClass: 'dl-status-warn border',
     isFailure: true,
   },
   interrupted: {
     label: '重启中断',
-    badgeClass: 'bg-rose-500/14 text-rose-300 border-rose-500/35',
+    badgeClass: 'dl-status-err border',
     isFailure: true,
   },
   missing_record: {
     label: '记录缺失',
-    badgeClass: 'bg-rose-500/14 text-rose-300 border-rose-500/35',
+    badgeClass: 'dl-status-err border',
     isFailure: true,
   },
   launch_failed: {
     label: '启动异常',
-    badgeClass: 'bg-rose-500/14 text-rose-300 border-rose-500/35',
+    badgeClass: 'dl-status-err border',
     isFailure: true,
   },
 };
@@ -114,7 +114,7 @@ export function describeEvaluationSource(mode: string): {
       kind: 'manual_verdict',
       badge: '人工裁定',
       detail: '研究者核验后显式裁定',
-      badgeClass: 'bg-indigo-500/14 text-indigo-300 border-indigo-500/35',
+      badgeClass: 'dl-status-info border',
     };
   }
   if (mode.startsWith('llm_blind_error:')) {
@@ -123,7 +123,7 @@ export function describeEvaluationSource(mode: string): {
       kind: 'llm_blind_error',
       badge: '模型复核异常',
       detail: `复核模型 ${model} 调用异常或输出未通过校验，已拒绝自动通过`,
-      badgeClass: 'bg-rose-500/14 text-rose-300 border-rose-500/35',
+      badgeClass: 'dl-status-err border',
     };
   }
   if (mode.startsWith('llm_blind:')) {
@@ -132,14 +132,14 @@ export function describeEvaluationSource(mode: string): {
       kind: 'llm_blind',
       badge: '独立模型复核',
       detail: `由独立复核模型（${model}）对照本轮契约与产物评分`,
-      badgeClass: 'bg-violet-500/14 text-violet-300 border-violet-500/35',
+      badgeClass: 'dl-pill-quiet border border-[var(--dl-border-strong)]',
     };
   }
   return {
     kind: 'offline_precheck',
     badge: '离线预检',
     detail: '仅检查基本证据形式，不计入正式通过，也不写入已确认结论',
-    badgeClass: 'bg-amber-500/14 text-amber-300 border-amber-500/35',
+    badgeClass: 'dl-status-warn border',
   };
 }
 
@@ -161,19 +161,19 @@ export function getAttemptDisplayStatus(attempt: SprintAttempt): { label: string
   if (attempt.is_passed_attempt) {
     return {
       label: '已通过',
-      badgeClass: 'bg-emerald-500/14 text-emerald-300 border-emerald-500/35',
+      badgeClass: 'dl-status-ok border',
     };
   }
   if (attempt.status === 'completed') {
     if (attempt.evaluation_count && !attempt.latest_evaluation_passed && attempt.latest_evaluator_mode !== 'offline_precheck') {
       return {
         label: '需返工',
-        badgeClass: 'bg-rose-500/14 text-rose-300 border-rose-500/35',
+        badgeClass: 'dl-status-err border',
       };
     }
     return {
       label: '待复核',
-      badgeClass: 'bg-amber-500/14 text-amber-300 border-amber-500/35',
+      badgeClass: 'dl-status-warn border',
     };
   }
   const meta = ATTEMPT_STATUS_META[attempt.status] || ATTEMPT_STATUS_META.failed;
