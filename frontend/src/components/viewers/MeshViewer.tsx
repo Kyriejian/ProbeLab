@@ -6,6 +6,7 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { Box, Camera, Grid, Loader2, RotateCw } from 'lucide-react';
+import { Badge, IconButton, SegmentedControl } from '../ui';
 
 type ShadingMode = 'solid' | 'wireframe' | 'normals' | 'xray';
 
@@ -231,98 +232,81 @@ export const MeshViewer: React.FC<Props> = ({ url, filename }) => {
   };
 
   return (
-    <div className="flex flex-col h-full min-h-[520px] space-y-3 text-[13px]">
-      <div className="dl-card flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5">
+    <div className="flex flex-col h-full min-h-[520px] space-y-2.5 text-[12.5px]">
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2"
+        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+      >
         <div className="flex items-center gap-2 flex-wrap">
-          <span
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 font-mono text-[12px] font-medium"
-            style={{ backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
-          >
-            <Box className="h-3.5 w-3.5" /> 3D Mesh
-          </span>
+          <Badge mono size="sm" icon={<Box className="h-3 w-3" />}>
+            3D Mesh
+          </Badge>
           {stats && (
-            <span className="font-mono text-[12.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
+            <span className="font-mono text-[12px] dl-tabular" style={{ color: 'var(--dl-text-secondary)' }}>
               {stats.triangles.toLocaleString()} 面 · {stats.vertices.toLocaleString()} 顶点 · {stats.dims}
             </span>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          {(['solid', 'wireframe', 'normals', 'xray'] as ShadingMode[]).map((m) => (
-            <button
-              key={m}
-              type="button"
-              onClick={() => setShading(m)}
-              className="rounded-lg border px-2.5 py-1 text-[12.5px] capitalize"
-              style={{
-                borderColor: shading === m ? 'var(--dl-accent)' : 'var(--dl-border-strong)',
-                backgroundColor: shading === m ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
-                color: 'var(--dl-text)',
-                fontWeight: shading === m ? 500 : 400,
-              }}
-            >
-              {m}
-            </button>
-          ))}
+          <SegmentedControl
+            size="sm"
+            appearance="quiet"
+            ariaLabel="网格着色模式"
+            value={shading}
+            onChange={(v) => setShading(v as ShadingMode)}
+            options={[
+              { value: 'solid', label: 'Solid' },
+              { value: 'wireframe', label: 'Wire' },
+              { value: 'normals', label: 'Normals' },
+              { value: 'xray', label: 'X-Ray' },
+            ]}
+          />
           <button
             type="button"
             onClick={() => setCameraPreset('iso')}
-            className="rounded-lg border px-2.5 py-1 text-[12.5px] hover:bg-[var(--dl-hover)]"
-            style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text-secondary)' }}
+            className="dl-btn dl-btn-sm dl-btn-outline"
           >
             Iso
           </button>
           <button
             type="button"
             onClick={() => setCameraPreset('top')}
-            className="rounded-lg border px-2.5 py-1 text-[12.5px] hover:bg-[var(--dl-hover)]"
-            style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text-secondary)' }}
+            className="dl-btn dl-btn-sm dl-btn-outline"
           >
             Top
           </button>
-          <button
-            type="button"
+          <IconButton
+            size="sm"
+            variant="outline"
+            active={autoRotate}
+            label="自动旋转"
+            icon={<RotateCw className="h-3.5 w-3.5" />}
             onClick={() => setAutoRotate((v) => !v)}
-            className="p-1.5 rounded-lg border"
-            style={{
-              borderColor: autoRotate ? 'var(--dl-accent)' : 'var(--dl-border-strong)',
-              backgroundColor: autoRotate ? 'var(--dl-accent-soft)' : 'transparent',
-              color: autoRotate ? 'var(--dl-accent)' : 'var(--dl-text-muted)',
-            }}
-            title="自动旋转"
-          >
-            <RotateCw className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
+          />
+          <IconButton
+            size="sm"
+            variant="outline"
+            active={showGrid}
+            label="切换网格"
+            icon={<Grid className="h-3.5 w-3.5" />}
             onClick={() => setShowGrid((v) => !v)}
-            className="p-1.5 rounded-lg border"
-            style={{
-              borderColor: showGrid ? 'var(--dl-accent)' : 'var(--dl-border-strong)',
-              backgroundColor: showGrid ? 'var(--dl-accent-soft)' : 'transparent',
-              color: showGrid ? 'var(--dl-accent)' : 'var(--dl-text-muted)',
-            }}
-            title="切换网格"
-          >
-            <Grid className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
+          />
+          <IconButton
+            size="sm"
+            variant="outline"
+            label="导出 PNG 渲染图"
+            icon={<Camera className="h-3.5 w-3.5" />}
             onClick={handleSnapshot}
-            className="p-1.5 rounded-lg border hover:bg-[var(--dl-hover)]"
-            style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text-secondary)' }}
-            title="导出 PNG 渲染图"
-          >
-            <Camera className="h-3.5 w-3.5" />
-          </button>
+          />
         </div>
       </div>
 
       <div
-        className="relative flex-1 min-h-[460px] rounded-2xl overflow-hidden border bg-[#0b1220]"
-        style={{ borderColor: 'var(--dl-border-strong)' }}
+        className="relative flex-1 min-h-[460px] rounded-xl overflow-hidden border bg-[#0b1220]"
+        style={{ borderColor: 'var(--dl-border)' }}
       >
         {loading && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#0b1220]/90 text-sky-300 gap-2">
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#0b1220]/90 text-zinc-200 gap-2">
             <Loader2 className="h-5 w-5 animate-spin" />
             <span>正在加载 3D 几何网格…</span>
           </div>

@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import type { AppView, ConversationItem, WorkflowMode } from '../types';
 import type { SettingsTab } from './SettingsModal';
+import { EmptyState } from './ui';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -58,10 +59,15 @@ interface PaletteEntry {
   section: '快捷功能' | '瞬时操作' | '科研工作流模式' | '会话记录';
   label: string;
   hint?: string;
+  keywords?: string;
   shortcut?: string;
   icon: React.ReactNode;
   run: () => void;
 }
+
+const renderShortcut = (shortcut: string) => (
+  <kbd className="dl-kbd shrink-0">{shortcut}</kbd>
+);
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
@@ -87,6 +93,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [rendered, setRendered] = useState(open);
   const [closing, setClosing] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
   useEffect(() => {
     if (open) {
@@ -114,56 +121,63 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         key: 'act:chat',
         section: '快捷功能',
         label: '返回研究对话',
-        hint: '回到当前项目的对话与未提交草稿',
-        icon: <MessageSquare className="h-4 w-4" />,
+        hint: '当前对话',
+        keywords: 'chat conversation 草稿 项目',
+        icon: <MessageSquare className="h-3.5 w-3.5" />,
         run: () => onNavigate('focused'),
       },
       {
         key: 'act:new',
         section: '快捷功能',
         label: '新建科研会话',
-        hint: '开启空白新会话（不带入旧草稿）',
-        icon: <Plus className="h-4 w-4" />,
+        hint: '空白会话',
+        keywords: 'new session chat 新建',
+        icon: <Plus className="h-3.5 w-3.5" />,
         run: () => onNewSession('focused', 'auto_pilot'),
       },
       {
         key: 'act:boards',
         section: '快捷功能',
         label: '科研看板',
-        hint: '多 Agent 并发任务看板：待办 / 进行中 / 审阅 / 完成',
-        icon: <KanbanSquare className="h-4 w-4" />,
+        hint: '任务流转',
+        keywords: 'board kanban multi agent 看板 待办',
+        icon: <KanbanSquare className="h-3.5 w-3.5" />,
         run: () => onNavigate('boards'),
       },
       {
         key: 'act:missions',
         section: '快捷功能',
         label: '科研冲刺',
-        hint: '版本化验收契约、执行器推进与独立 --isolated 逐条打分',
-        icon: <Target className="h-4 w-4" />,
+        hint: '契约验收',
+        keywords: 'mission sprint isolated 冲刺 验收',
+        icon: <Target className="h-3.5 w-3.5" />,
         run: () => onNavigate('missions'),
       },
       {
         key: 'act:plans',
         section: '快捷功能',
         label: '方案编排',
-        hint: '逐行实验方案审阅批注、一键修订与文件落盘 DAG 门控',
-        icon: <FileCheck2 className="h-4 w-4" />,
+        hint: '审阅批注',
+        keywords: 'plan dag 方案 编排 修订',
+        icon: <FileCheck2 className="h-3.5 w-3.5" />,
         run: () => onNavigate('plans'),
       },
       {
         key: 'act:projects',
         section: '快捷功能',
         label: '项目总控',
-        hint: '6 阶段科研进度看板、投稿合规清单与持续知识代谢',
-        icon: <FolderKanban className="h-4 w-4" />,
+        hint: '进度总控',
+        keywords: 'project hub 项目 阶段 投稿',
+        icon: <FolderKanban className="h-3.5 w-3.5" />,
         run: () => onNavigate('projects'),
       },
       {
         key: 'act:brainstorm',
         section: '快捷功能',
         label: '头脑风暴',
-        hint: '多维假说发散、多模型圆桌与审稿对抗 Elo',
-        icon: <Lightbulb className="h-4 w-4" />,
+        hint: '圆桌发散',
+        keywords: 'brainstorm elo 假说 圆桌',
+        icon: <Lightbulb className="h-3.5 w-3.5" />,
         run: () => onNavigate('brainstorm'),
       },
       ...(supportsSchedule
@@ -171,9 +185,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             {
               key: 'act:watch',
               section: '快捷功能' as const,
-              label: '定时任务与后台文献监测',
-              hint: '按计划持续监测公开文献与候选方向',
-              icon: <Clock className="h-4 w-4" />,
+              label: '定时任务与文献监测',
+              hint: '后台监测',
+              keywords: 'schedule watch cron 定时 文献',
+              icon: <Clock className="h-3.5 w-3.5" />,
               run: () => onOpenWatch(),
             },
           ]
@@ -182,8 +197,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         key: 'act:discovery',
         section: '快捷功能',
         label: '自主探索',
-        hint: '五智能体闭环与研究方向探索树',
-        icon: <Compass className="h-4 w-4" />,
+        hint: '方向探索',
+        keywords: 'discovery explore tree 探索',
+        icon: <Compass className="h-3.5 w-3.5" />,
         run: () => onNavigate('auto_discovery'),
       },
       ...(supportsReplication
@@ -192,8 +208,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               key: 'act:replication',
               section: '快捷功能' as const,
               label: '全文阅读与实验复现实验室',
-              hint: 'PDF/OCR 提取、PCA/相关系数复算与监督训练',
-              icon: <FlaskConical className="h-4 w-4" />,
+              hint: 'PDF 复算',
+              keywords: 'replication pdf ocr pca 复现 复算',
+              icon: <FlaskConical className="h-3.5 w-3.5" />,
               run: () => onOpenReplication(),
             },
           ]
@@ -202,24 +219,27 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         key: 'act:paper',
         section: '快捷功能',
         label: '论文工坊',
-        hint: '数据图资产管理、视觉读图起草与审稿/BibTeX 核验',
-        icon: <BookOpen className="h-4 w-4" />,
+        hint: '起草审稿',
+        keywords: 'paper bibtex writing 论文 审稿',
+        icon: <BookOpen className="h-3.5 w-3.5" />,
         run: () => onNavigate('paper'),
       },
       {
         key: 'act:images',
         section: '快捷功能',
-        label: '科研绘图与离线 SVG 矢量化',
-        hint: '学术机制图生成与免密钥本地光栅转矢量',
-        icon: <ImageIcon className="h-4 w-4" />,
+        label: '科研绘图与离线 SVG',
+        hint: '机制图',
+        keywords: 'image svg vector 绘图 矢量',
+        icon: <ImageIcon className="h-3.5 w-3.5" />,
         run: () => onNavigate('images'),
       },
       {
         key: 'act:skills',
         section: '快捷功能',
         label: '技能中心',
-        hint: '管理与挂载本地 SKILL.md 科研技能包',
-        icon: <Blocks className="h-4 w-4" />,
+        hint: 'SKILL.md',
+        keywords: 'skills 技能 挂载',
+        icon: <Blocks className="h-3.5 w-3.5" />,
         run: () => onNavigate('skills'),
       },
     ];
@@ -231,8 +251,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               key: 'quick:theme',
               section: '瞬时操作' as const,
               label: isDark ? '切换为浅色外观模式' : '切换为深色外观模式',
-              hint: '立即切换全局明暗配色',
-              icon: isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />,
+              hint: '明暗切换',
+              keywords: 'theme dark light 主题 浅色 深色',
+              icon: isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />,
               run: () => onToggleTheme(),
             },
           ]
@@ -243,9 +264,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               key: 'quick:sidebar',
               section: '瞬时操作' as const,
               label: sidebarMode === 'dispatch' ? '侧边栏切回：科研目录' : '侧边栏切至：多 Agent 调度台',
-              hint: '一键监控待审批 / 运行中 / 本机 CLI',
+              hint: '调度台',
+              keywords: 'sidebar dispatch 调度 侧边栏',
               shortcut: 'Ctrl+Shift+A',
-              icon: <Radio className="h-4 w-4" />,
+              icon: <Radio className="h-3.5 w-3.5" />,
               run: () => onToggleSidebarMode(),
             },
           ]
@@ -256,9 +278,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               key: 'quick:sidechat',
               section: '瞬时操作' as const,
               label: '切换旁白追问抽屉',
-              hint: '携带主线程上下文追问而不污染主对话',
+              hint: '旁白问答',
+              keywords: 'sidechat 旁白 追问',
               shortcut: 'Ctrl+Alt+S',
-              icon: <MessageSquareDashed className="h-4 w-4" />,
+              icon: <MessageSquareDashed className="h-3.5 w-3.5" />,
               run: () => onToggleSideChat(),
             },
           ]
@@ -266,76 +289,84 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         key: 'quick:set-privacy',
         section: '瞬时操作',
-        label: '设置 › 数据隐私护盾与脱敏演练',
-        hint: '零训练头、纯本地隔离与敏感词脱敏',
-        icon: <ShieldCheck className="h-4 w-4" />,
+        label: '设置 › 密钥与隐私护盾',
+        hint: '脱敏演练',
+        keywords: 'privacy shield 隐私 脱敏',
+        icon: <ShieldCheck className="h-3.5 w-3.5" />,
         run: () => onOpenSettings('privacy'),
       },
       {
         key: 'quick:set-cli',
         section: '瞬时操作',
-        label: '设置 › 本机 CLI 智能体配置',
-        hint: 'Claude Code / Codex / OpenCode / Pi 探测与密钥',
-        icon: <Terminal className="h-4 w-4" />,
+        label: '设置 › 本机 CLI 智能体',
+        hint: 'CLI 探测',
+        keywords: 'cli claude codex opencode pi',
+        icon: <Terminal className="h-3.5 w-3.5" />,
         run: () => onOpenSettings('cli'),
       },
       {
         key: 'quick:set-mcp',
         section: '瞬时操作',
-        label: '设置 › MCP 工具服务管理器',
-        hint: 'stdio / HTTP·SSE 工具发现与原生 Agent 注入',
-        icon: <Server className="h-4 w-4" />,
+        label: '设置 › MCP 工具服务',
+        hint: '工具接入',
+        keywords: 'mcp stdio sse jsonrpc',
+        icon: <Server className="h-3.5 w-3.5" />,
         run: () => onOpenSettings('mcp'),
       },
       {
         key: 'quick:set-usage',
         section: '瞬时操作',
-        label: '设置 › 轻量分流与 Token 用量仪表盘',
-        hint: 'Tool Model 低成本分流与费用统计',
-        icon: <Activity className="h-4 w-4" />,
+        label: '设置 › 分流与 Token 用量',
+        hint: '用量统计',
+        keywords: 'usage token cost 费用 用量 分流',
+        icon: <Activity className="h-3.5 w-3.5" />,
         run: () => onOpenSettings('usage'),
       },
       {
         key: 'quick:set-secrets',
         section: '瞬时操作',
-        label: '设置 › Secrets 只写凭据保险箱',
-        hint: '本地加密凭据托管与防输出泄露',
-        icon: <KeyRound className="h-4 w-4" />,
+        label: '设置 › 凭据保险箱',
+        hint: '只写凭据',
+        keywords: 'secret vault 保险箱 密钥',
+        icon: <KeyRound className="h-3.5 w-3.5" />,
         run: () => onOpenSettings('secrets'),
       },
       {
         key: 'quick:set-hooks',
         section: '瞬时操作',
         label: '设置 › 生命周期 Hooks',
-        hint: '任务与工具执行前后科研脚本及门控拦截',
-        icon: <Webhook className="h-4 w-4" />,
+        hint: '脚本门控',
+        keywords: 'hooks lifecycle 钩子 拦截',
+        icon: <Webhook className="h-3.5 w-3.5" />,
         run: () => onOpenSettings('hooks'),
       },
       {
         key: 'quick:set-appearance',
         section: '瞬时操作',
-        label: '设置 › 外观配色与主模型',
-        hint: '自定义主题色、字号与双轨 API',
+        label: '设置 › 外观与配色',
+        hint: '主题外观',
+        keywords: 'appearance theme 外观 配色',
         shortcut: 'Ctrl+,',
-        icon: <Settings className="h-4 w-4" />,
+        icon: <Settings className="h-3.5 w-3.5" />,
         run: () => onOpenSettings('appearance'),
       },
       {
         key: 'quick:set-shortcuts',
         section: '瞬时操作',
         label: '设置 › 快捷键总览',
-        hint: '查看全部单手效率快捷键',
-        icon: <Keyboard className="h-4 w-4" />,
+        hint: '键盘映射',
+        keywords: 'shortcuts hotkey 快捷键',
+        icon: <Keyboard className="h-3.5 w-3.5" />,
         run: () => onOpenSettings('shortcuts'),
       },
     ];
 
     const match = (s: string) => !q || s.toLowerCase().includes(q);
     for (const a of navActions) {
-      if (match(`${a.label} ${a.hint || ''}`)) list.push(a);
+      if (match(`${a.label} ${a.hint || ''} ${a.keywords || ''}`)) list.push(a);
     }
     for (const t of quickToggles) {
-      if (match(`${t.label} ${t.hint || ''}`)) list.push(t);
+      if (match(`${t.label} ${t.hint || ''} ${t.keywords || ''}`)) list.push(t);
     }
     if (q) {
       for (const m of workflowModes) {
@@ -344,8 +375,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             key: `mode:${m.id}`,
             section: '科研工作流模式',
             label: `${m.label_zh} (${m.name})`,
-            hint: m.heading,
-            icon: <SlidersHorizontal className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />,
+            hint: m.name,
+            icon: <SlidersHorizontal className="h-3.5 w-3.5" />,
             run: () => onNewSession('focused', m.id),
           });
         }
@@ -359,8 +390,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         key: `conv:${c.id}`,
         section: '会话记录',
         label: c.title,
-        hint: c.metadata?.isolated ? '盲审隔离' : c.metadata?.is_lead ? '统帅线程' : c.workflow_mode,
-        icon: <FileText className="h-4 w-4" />,
+        hint: c.metadata?.isolated ? '盲审隔离' : c.metadata?.is_lead ? '主从线程' : c.workflow_mode,
+        icon: <FileText className="h-3.5 w-3.5" />,
         run: () => onSelectConversation(c.id),
       });
     }
@@ -387,6 +418,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   useEffect(() => {
     setActiveIdx(0);
   }, [query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const node = itemRefs.current.get(activeIdx);
+    node?.scrollIntoView({ block: 'nearest' });
+  }, [activeIdx, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -432,7 +469,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         }`}
       >
         <div
-          className="flex items-center gap-3 px-4 py-3.5 border-b"
+          className="flex items-center gap-2.5 h-[44px] px-3.5 border-b"
           style={{ borderColor: 'var(--dl-border)' }}
         >
           <Search className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
@@ -440,95 +477,95 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索会话、科研看板、切换主题、或直接跳到设置项…"
-            className="flex-1 bg-transparent text-[15px] outline-none"
+            placeholder="搜索会话、功能或设置…"
+            aria-label="搜索命令与会话"
+            className="dl-input-bare flex-1 min-w-0 bg-transparent text-[14px] outline-none"
             style={{ color: 'var(--dl-text)' }}
           />
           {query ? (
             <button
               type="button"
+              aria-label="清空搜索"
               onClick={() => setQuery('')}
-              className="p-1 rounded-md hover:opacity-80"
+              className="p-1 rounded-md hover:bg-[var(--dl-hover)]"
               style={{ color: 'var(--dl-text-muted)' }}
             >
-              <X className="h-4 w-4" />
+              <X className="h-3.5 w-3.5" />
             </button>
           ) : (
-            <kbd
-              className="px-2 py-0.5 text-[11.5px] rounded-md border font-mono"
-              style={{
-                borderColor: 'var(--dl-border)',
-                color: 'var(--dl-text-muted)',
-                background: 'var(--dl-subtle)',
-              }}
-            >
-              ESC
-            </kbd>
+            <kbd className="dl-kbd">ESC</kbd>
           )}
         </div>
 
-        <div className="max-h-[58vh] overflow-y-auto p-2 space-y-2.5">
+        <div className="max-h-[380px] overflow-y-auto p-1.5 space-y-2">
           {entries.length === 0 ? (
-            <div className="py-10 text-center text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-              没有匹配到相关会话或命令
-            </div>
+            <EmptyState
+              compact
+              title="没有匹配的结果"
+              description="尝试搜索视图名称、设置项或会话标题。"
+            />
           ) : (
             sections.map((sec) => {
               const group = entries
                 .map((item, idx) => ({ item, idx }))
                 .filter(({ item }) => item.section === sec);
               if (!group.length) return null;
+              const isConv = sec === '会话记录';
               return (
                 <div key={sec}>
-                  <div className="px-3 py-1 text-[11.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                  <div
+                    className="px-2.5 py-1 text-[11.5px] font-medium"
+                    style={{ color: 'var(--dl-text-muted)' }}
+                  >
                     {sec}
                   </div>
-                  <div className="space-y-0.5">
+                  <div className="space-y-px">
                     {group.map(({ item, idx }) => {
                       const active = idx === activeIdx;
                       return (
                         <button
                           key={item.key}
+                          ref={(el) => {
+                            if (el) itemRefs.current.set(idx, el);
+                            else itemRefs.current.delete(idx);
+                          }}
                           type="button"
                           onMouseEnter={() => setActiveIdx(idx)}
                           onClick={() => {
                             onClose();
                             item.run();
                           }}
-                          className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left transition"
+                          className={`w-full flex items-center justify-between gap-3 px-2.5 rounded-md text-left dl-interactive ${
+                            isConv ? 'h-[36px]' : 'h-[30px]'
+                          }`}
                           style={{
                             backgroundColor: active ? 'var(--dl-sel)' : 'transparent',
                           }}
                         >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span style={{ color: active ? 'var(--dl-accent)' : 'var(--dl-text-secondary)' }}>
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <span
+                              className="shrink-0 flex items-center"
+                              style={{ color: active ? 'var(--dl-text)' : 'var(--dl-text-muted)' }}
+                            >
                               {item.icon}
                             </span>
-                            <span className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                            <span
+                              className="text-[13px] font-medium truncate"
+                              style={{ color: 'var(--dl-text)' }}
+                            >
                               {item.label}
                             </span>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0 max-w-[46%]">
+                          <div className="flex items-center gap-2 shrink-0">
                             {item.hint && (
                               <span
-                                className="text-[12px] truncate hidden sm:inline"
+                                className="text-[11.5px] whitespace-nowrap hidden sm:inline"
                                 style={{ color: 'var(--dl-text-muted)' }}
                               >
                                 {item.hint}
                               </span>
                             )}
-                            {item.shortcut && (
-                              <kbd
-                                className="px-1.5 py-0.5 rounded border font-mono text-[10.5px] shrink-0"
-                                style={{
-                                  borderColor: 'var(--dl-border)',
-                                  backgroundColor: 'var(--dl-subtle)',
-                                  color: 'var(--dl-text-muted)',
-                                }}
-                              >
-                                {item.shortcut}
-                              </kbd>
-                            )}
+                            {item.shortcut && renderShortcut(item.shortcut)}
                           </div>
                         </button>
                       );
@@ -541,10 +578,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         </div>
 
         <div
-          className="px-4 py-2 border-t flex items-center justify-between text-[11.5px]"
+          className="px-3.5 py-2 border-t flex items-center justify-between text-[11.5px]"
           style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)', color: 'var(--dl-text-muted)' }}
         >
-          <span>↑↓ 选择 · Enter 执行 · Esc 关闭</span>
+          <span className="inline-flex items-center gap-1.5">
+            <kbd className="dl-kbd">↑↓</kbd>
+            <span>选择</span>
+            <kbd className="dl-kbd">Enter</kbd>
+            <span>执行</span>
+            <kbd className="dl-kbd">Esc</kbd>
+            <span>关闭</span>
+          </span>
           <span>ProbeLab 工作台</span>
         </div>
       </div>

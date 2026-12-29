@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRightLeft, Cpu, EyeOff, Loader2, Terminal, X } from 'lucide-react';
+import { ArrowRightLeft, Check, Cpu, Loader2, Terminal, X } from 'lucide-react';
 import { api } from '../api';
+import { Badge, IconButton, ToggleSwitch } from './ui';
 import type { CliAgentPublic, HandoffResponse, PublicConfig } from '../types';
 
 interface Props {
@@ -10,7 +11,10 @@ interface Props {
   config: PublicConfig | null;
   cliAgents: CliAgentPublic[];
   onClose: () => void;
-  onHandoffComplete: (res: HandoffResponse, opts: { runtimeKind: 'native' | 'cli'; engineId: string; autoRun: boolean }) => void;
+  onHandoffComplete: (
+    res: HandoffResponse,
+    opts: { runtimeKind: 'native' | 'cli'; engineId: string; autoRun: boolean },
+  ) => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -60,12 +64,13 @@ export const HandoffModal: React.FC<Props> = ({
   }, [open, onClose]);
 
   const engineOptions = useMemo(() => {
-    const opts: { key: string; label: string; kind: 'native' | 'cli'; badge: string }[] = [
+    const opts: { key: string; label: string; kind: 'native' | 'cli'; badge: string; ready?: boolean }[] = [
       {
         key: 'native:primary',
         label: `ProbeLab 主模型 (${config?.chat.model || '默认'})`,
         kind: 'native',
-        badge: '内置全工具',
+        badge: '内置工具',
+        ready: true,
       },
     ];
     for (const p of (config?.model_pool || []).filter((m) => m.enabled)) {
@@ -74,6 +79,7 @@ export const HandoffModal: React.FC<Props> = ({
         label: p.name,
         kind: 'native',
         badge: p.model,
+        ready: true,
       });
     }
     for (const a of cliAgents.filter((x) => x.enabled)) {
@@ -81,7 +87,8 @@ export const HandoffModal: React.FC<Props> = ({
         key: `cli:${a.id}`,
         label: a.name,
         kind: 'cli',
-        badge: a.detected ? '本机就绪' : '需安装',
+        badge: a.detected ? '就绪' : '需安装',
+        ready: a.detected,
       });
     }
     return opts;
@@ -126,39 +133,40 @@ export const HandoffModal: React.FC<Props> = ({
         role="dialog"
         aria-modal="true"
         aria-label="跨智能体任务交接"
-        className={`dl-popover w-full max-w-lg rounded-2xl overflow-hidden ${
+        className={`dl-popover w-full max-w-lg rounded-xl overflow-hidden ${
           closing ? 'dl-sheet-out' : 'dl-sheet-in'
         }`}
       >
         <div
-          className="px-5 py-4 border-b flex items-center justify-between gap-3"
+          className="px-5 py-3.5 border-b flex items-center justify-between gap-3"
           style={{ borderColor: 'var(--dl-border)' }}
         >
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-[15.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-              <ArrowRightLeft className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+            <div className="flex items-center gap-2 text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+              <ArrowRightLeft className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
               <span>跨智能体任务交接</span>
             </div>
-            <p className="text-[12.5px] truncate mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
-              把「{conversationTitle || '当前会话'}」的上下文精华移交给另一台 Agent / CLI 继续推进
+            <p className="text-[12px] truncate mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
+              将「{conversationTitle || '当前会话'}」上下文移交至另一引擎继续推进
             </p>
           </div>
-          <button
-            type="button"
+          <IconButton
+            size="md"
+            label="关闭"
+            icon={<X className="h-4 w-4" />}
             onClick={onClose}
-            className="h-8 w-8 rounded-full flex items-center justify-center hover:bg-[var(--dl-hover)]"
-            style={{ color: 'var(--dl-text-secondary)' }}
-          >
-            <X className="h-4 w-4" />
-          </button>
+          />
         </div>
 
         <div className="p-5 space-y-4">
-          <div className="space-y-2">
-            <label className="text-[13px] font-medium" style={{ color: 'var(--dl-text)' }}>
+          <div className="space-y-1.5">
+            <div className="text-[12px] font-medium pl-0.5" style={{ color: 'var(--dl-text-muted)' }}>
               选择接力目标引擎
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-0.5">
+            </div>
+            <div
+              className="rounded-xl border overflow-hidden max-h-52 overflow-y-auto dl-hairline-list"
+              style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+            >
               {engineOptions.map((opt) => {
                 const active = engineKey === opt.key;
                 return (
@@ -166,23 +174,29 @@ export const HandoffModal: React.FC<Props> = ({
                     key={opt.key}
                     type="button"
                     onClick={() => setEngineKey(opt.key)}
-                    className="dl-interactive rounded-xl border px-3 py-2.5 text-left flex items-center justify-between gap-2"
+                    className="w-full h-[38px] px-3 text-left flex items-center justify-between gap-2"
                     style={{
-                      backgroundColor: active ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
-                      borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
+                      backgroundColor: active ? 'var(--dl-sel)' : undefined,
                       color: 'var(--dl-text)',
                     }}
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       {opt.kind === 'cli' ? (
-                        <Terminal className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                        <Terminal className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
                       ) : (
-                        <Cpu className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+                        <Cpu className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
                       )}
                       <span className="text-[13px] font-medium truncate">{opt.label}</span>
                     </span>
-                    <span className="text-[11px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
-                      {opt.badge}
+                    <span className="flex items-center gap-2 shrink-0">
+                      <Badge
+                        variant={opt.kind === 'cli' ? (opt.ready ? 'ok' : 'warn') : 'neutral'}
+                        dot={opt.kind === 'cli'}
+                        size="sm"
+                      >
+                        {opt.badge}
+                      </Badge>
+                      {active && <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-text)' }} />}
                     </span>
                   </button>
                 );
@@ -191,65 +205,77 @@ export const HandoffModal: React.FC<Props> = ({
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[13px] font-medium" style={{ color: 'var(--dl-text)' }}>
+            <label className="text-[12px] font-medium pl-0.5 block" style={{ color: 'var(--dl-text-muted)' }}>
               交接说明（可选）
             </label>
             <textarea
               rows={3}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="告诉下一位智能体要接手做什么（如：基于已有模拟脚本在终端完成 5 组参数扫描并绘图）"
-              className="w-full rounded-xl border px-3 py-2 text-[13.5px] outline-none resize-none"
+              placeholder="告诉下一位智能体要接手做什么…"
+              className="w-full rounded-lg border px-3 py-2 text-[13px] outline-none resize-none dl-interactive focus:border-[var(--dl-border-strong)]"
               style={{
                 backgroundColor: 'var(--dl-subtle)',
-                borderColor: 'var(--dl-border-strong)',
+                borderColor: 'var(--dl-border)',
                 color: 'var(--dl-text)',
               }}
             />
           </div>
 
-          <div className="space-y-2 pt-0.5">
-            <label className="flex items-center gap-2 text-[13px] cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
-              <input
-                type="checkbox"
+          <div
+            className="rounded-xl border divide-y divide-[var(--dl-border-soft)]"
+            style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+          >
+            <div className="px-3.5 py-2.5 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium" style={{ color: 'var(--dl-text)' }}>
+                  独立盲审模式（--isolated）
+                </div>
+                <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                  不携带历史聊天偏见与项目记忆
+                </div>
+              </div>
+              <ToggleSwitch
                 checked={isolated}
-                onChange={(e) => setIsolated(e.target.checked)}
-                className="accent-violet-600"
+                onChange={setIsolated}
+                ariaLabel="启用独立盲审模式"
               />
-              <EyeOff className="h-3.5 w-3.5 text-violet-500" />
-              <span>以独立盲审模式 (--isolated) 交接（不携带历史聊天偏见与项目记忆）</span>
-            </label>
-
-            <label className="flex items-center gap-2 text-[13px] cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
-              <input
-                type="checkbox"
+            </div>
+            <div className="px-3.5 py-2.5 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium" style={{ color: 'var(--dl-text)' }}>
+                  创建后立即自动执行
+                </div>
+                <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                  关闭则仅带入输入框供核对
+                </div>
+              </div>
+              <ToggleSwitch
                 checked={autoRun}
-                onChange={(e) => setAutoRun(e.target.checked)}
-                className="accent-sky-600"
+                onChange={setAutoRun}
+                ariaLabel="创建后立即自动执行"
               />
-              <span>创建接力线程后立即自动执行（取消勾选则带入输入框供核对）</span>
-            </label>
+            </div>
           </div>
         </div>
 
         <div
-          className="px-5 py-3.5 border-t flex items-center justify-end gap-2.5"
+          className="px-5 py-3 border-t flex items-center justify-end gap-2"
           style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
         >
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl border px-4 py-2 text-[13.5px] hover:bg-[var(--dl-hover)]"
-            style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+            className="dl-btn dl-btn-outline h-[30px]"
           >
             取消
           </button>
           <button
             type="submit"
             disabled={submitting || !conversationId}
-            className="dl-interactive dl-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-[13.5px] font-medium disabled:opacity-50"
+            className="dl-btn dl-btn-primary h-[30px] px-4"
           >
-            {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowRightLeft className="h-4 w-4" />}
+            {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowRightLeft className="h-3.5 w-3.5" />}
             <span>{autoRun ? '立即交接并启动' : '生成交接线程'}</span>
           </button>
         </div>

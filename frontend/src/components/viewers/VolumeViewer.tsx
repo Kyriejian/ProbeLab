@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Layers } from 'lucide-react';
 import { api } from '../../api';
+import { Badge, StatusBanner } from '../ui';
 import type { VolumeMetadata } from '../../types';
 
 type ColormapName = 'grayscale' | 'viridis' | 'bone' | 'hot' | 'jet';
@@ -218,7 +219,7 @@ export const VolumeViewer: React.FC<Props> = ({ conversationId, path }) => {
 
   if (loading) {
     return (
-      <div className="h-[460px] flex flex-col items-center justify-center text-xs text-sky-300 gap-2">
+      <div className="h-[460px] flex flex-col items-center justify-center text-[12.5px] gap-2" style={{ color: 'var(--dl-text-muted)' }}>
         <Loader2 className="h-5 w-5 animate-spin" />
         <span>正在解析 3D 医学体数据 (DICOM / NIfTI)…</span>
       </div>
@@ -227,9 +228,9 @@ export const VolumeViewer: React.FC<Props> = ({ conversationId, path }) => {
 
   if (error || !meta || !physAt) {
     return (
-      <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-4 text-xs text-rose-300">
-        {error || '体数据加载失败'}
-      </div>
+      <StatusBanner variant="error" title="体数据加载失败">
+        {error || '无法解析当前体数据文件'}
+      </StatusBanner>
     );
   }
 
@@ -266,34 +267,34 @@ export const VolumeViewer: React.FC<Props> = ({ conversationId, path }) => {
   };
 
   return (
-    <div className="space-y-3.5 text-[13px]">
+    <div className="space-y-3 text-[12.5px]">
       {/* Top Metadata & W/L Controls */}
-      <div className="dl-card rounded-2xl p-3.5 space-y-3">
+      <div
+        className="rounded-xl border p-3.5 space-y-3"
+        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span
-              className="rounded-lg px-2 py-0.5 font-mono text-[12px] font-medium"
-              style={{ backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
-            >
+            <Badge mono size="sm">
               {meta.format} MPR
-            </span>
-            <span className="font-mono" style={{ color: 'var(--dl-text)' }}>
+            </Badge>
+            <span className="font-mono dl-tabular" style={{ color: 'var(--dl-text)' }}>
               {meta.shape.join(' × ')}
             </span>
-            <span style={{ color: 'var(--dl-text-muted)' }}>
+            <span className="dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
               体素 {meta.voxel_spacing.map((v) => v.toFixed(2)).join('×')} mm
             </span>
-            <span className="font-mono font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+            <span className="font-mono dl-tabular font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
               ({hoverInfo?.x ?? sliceX}, {hoverInfo?.y ?? sliceY}, {hoverInfo?.z ?? sliceZ}) ={' '}
               {currentVal.toFixed(1)} {meta.units}
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <select
               value={colormap}
               onChange={(e) => setColormap(e.target.value as ColormapName)}
-              className="rounded-lg border px-2.5 py-1 text-[13px] outline-none"
-              style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+              className="h-[28px] rounded-lg border px-2 text-[12px] outline-none"
+              style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
             >
               <option value="grayscale">Grayscale</option>
               <option value="bone">Bone</option>
@@ -304,20 +305,24 @@ export const VolumeViewer: React.FC<Props> = ({ conversationId, path }) => {
             <button
               type="button"
               onClick={() => setMipMode((m) => !m)}
-              className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[13px]"
-              style={{
-                borderColor: mipMode ? 'var(--dl-accent)' : 'var(--dl-border-strong)',
-                backgroundColor: mipMode ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
-                color: 'var(--dl-text)',
-              }}
+              className="dl-btn dl-btn-sm dl-btn-outline"
+              style={
+                mipMode
+                  ? {
+                      borderColor: 'var(--dl-border-strong)',
+                      backgroundColor: 'var(--dl-sel)',
+                    }
+                  : undefined
+              }
             >
-              <Layers className="h-3.5 w-3.5" /> {mipMode ? 'MIP 开启' : 'MIP'}
+              <Layers className="h-3.5 w-3.5" />
+              <span>{mipMode ? 'MIP 开启' : 'MIP'}</span>
             </button>
           </div>
         </div>
 
         {/* Window / Level sliders + Clinical Presets */}
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-3 pt-1">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-3 pt-0.5">
           <label className="flex items-center gap-2.5 min-w-0">
             <span className="w-16 shrink-0" style={{ color: 'var(--dl-text-secondary)' }}>
               窗宽 (W)
@@ -329,9 +334,8 @@ export const VolumeViewer: React.FC<Props> = ({ conversationId, path }) => {
               value={winWidth}
               onChange={(e) => setWinWidth(Number(e.target.value))}
               className="flex-1 min-w-0"
-              style={{ accentColor: 'var(--dl-accent)' }}
             />
-            <span className="w-12 shrink-0 text-right font-mono" style={{ color: 'var(--dl-text)' }}>
+            <span className="w-12 shrink-0 text-right font-mono dl-tabular" style={{ color: 'var(--dl-text)' }}>
               {winWidth}
             </span>
           </label>
@@ -346,9 +350,8 @@ export const VolumeViewer: React.FC<Props> = ({ conversationId, path }) => {
               value={winLevel}
               onChange={(e) => setWinLevel(Number(e.target.value))}
               className="flex-1 min-w-0"
-              style={{ accentColor: 'var(--dl-accent)' }}
             />
-            <span className="w-12 shrink-0 text-right font-mono" style={{ color: 'var(--dl-text)' }}>
+            <span className="w-12 shrink-0 text-right font-mono dl-tabular" style={{ color: 'var(--dl-text)' }}>
               {winLevel}
             </span>
           </label>
@@ -368,8 +371,7 @@ export const VolumeViewer: React.FC<Props> = ({ conversationId, path }) => {
                   setWinLevel(p.l);
                 }
               }}
-              className="rounded-lg border px-2.5 py-1 text-[12.5px] hover:bg-[var(--dl-hover)]"
-              style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+              className="dl-btn dl-btn-sm dl-btn-outline"
             >
               {p.label}
             </button>
@@ -407,11 +409,11 @@ export const VolumeViewer: React.FC<Props> = ({ conversationId, path }) => {
         ].map((plane) => (
           <div
             key={plane.key}
-            className="rounded-2xl border overflow-hidden flex flex-col"
-            style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: '#000000' }}
+            className="rounded-xl border overflow-hidden flex flex-col"
+            style={{ borderColor: 'var(--dl-border)', backgroundColor: '#000000' }}
           >
             <div
-              className="px-3 py-2 border-b flex items-center justify-between text-[12.5px]"
+              className="px-3 py-1.5 border-b flex items-center justify-between text-[12px]"
               style={{
                 backgroundColor: 'var(--dl-card)',
                 borderColor: 'var(--dl-border)',
@@ -419,7 +421,7 @@ export const VolumeViewer: React.FC<Props> = ({ conversationId, path }) => {
               }}
             >
               <span className="font-medium">{plane.label}</span>
-              <span className="font-mono" style={{ color: 'var(--dl-text-muted)' }}>
+              <span className="font-mono dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
                 {plane.val + 1} / {plane.max + 1}
               </span>
             </div>
@@ -438,7 +440,7 @@ export const VolumeViewer: React.FC<Props> = ({ conversationId, path }) => {
               />
             </div>
             <div
-              className="px-3 py-2 border-t"
+              className="px-3 py-1.5 border-t"
               style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
             >
               <input
@@ -448,7 +450,6 @@ export const VolumeViewer: React.FC<Props> = ({ conversationId, path }) => {
                 value={plane.val}
                 onChange={(e) => plane.setter(Number(e.target.value))}
                 className="w-full"
-                style={{ accentColor: 'var(--dl-accent)' }}
               />
             </div>
           </div>

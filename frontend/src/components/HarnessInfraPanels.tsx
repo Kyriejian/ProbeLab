@@ -1,22 +1,27 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Activity,
-  CheckCircle2,
   KeyRound,
   Loader2,
   Play,
   Plus,
   RefreshCw,
   Server,
-  ShieldCheck,
   Trash2,
   Webhook,
   Wrench,
-  XCircle,
-  Zap,
 } from 'lucide-react';
 import { api } from '../api';
-import { useDialog } from './ui';
+import {
+  Badge,
+  EmptyState,
+  IconButton,
+  SegmentedControl,
+  SettingsGroup,
+  SettingsRow,
+  StatusBanner,
+  ToggleSwitch,
+  useDialog,
+} from './ui';
 import type {
   HookEventMeta,
   LifecycleHookItem,
@@ -28,8 +33,8 @@ import type {
   UsageDashboardData,
 } from '../types';
 
-const inputCls =
-  'w-full rounded-xl border px-3 py-2 text-[13px] outline-none transition bg-[var(--dl-subtle)] border-[var(--dl-border-strong)] text-[var(--dl-text)] focus:border-[var(--dl-accent)]';
+const fieldCls =
+  'h-[32px] w-full rounded-lg border px-2.5 text-[13px] outline-none dl-interactive bg-[var(--dl-subtle)] border-[var(--dl-border)] text-[var(--dl-text)] focus:border-[var(--dl-border-strong)]';
 
 // ---- 1. Lightweight Tool Model Routing & Token/Cost Usage Dashboard ----
 
@@ -41,7 +46,7 @@ export const ToolModelUsagePanel: React.FC<{
   onFeedback: (fb: { ok: boolean; text: string }) => void;
 }> = ({ toolModel, onChangeToolModel, modelPool, primaryModel, onFeedback }) => {
   const { confirm } = useDialog();
-  const [days, setDays] = useState<7 | 30>(30);
+  const [days, setDays] = useState<'7' | '30'>('30');
   const [data, setData] = useState<UsageDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -50,7 +55,7 @@ export const ToolModelUsagePanel: React.FC<{
     setLoading(true);
     setLoadError('');
     try {
-      const res = await api.getUsageDashboard(days);
+      const res = await api.getUsageDashboard(Number(days) as 7 | 30);
       setData(res);
     } catch (e: any) {
       setLoadError(e?.message || '用量数据加载失败');
@@ -83,56 +88,47 @@ export const ToolModelUsagePanel: React.FC<{
   const maxModelTokens = Math.max(1, ...(data?.by_model || []).map((m) => m.total_tokens));
 
   return (
-    <div className="space-y-6">
-      {/* Lightweight Tool Model Routing */}
-      <section className="rounded-2xl border p-4 space-y-4" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}>
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2 text-[14.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-              <Zap className="h-4 w-4 text-amber-500" />
-              <span>轻量 Tool Model 成本分流</span>
-            </div>
-            <p className="text-[12.5px] mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
-              为知识代谢提炼、旁白问答、实验方案修订等轻任务指定低成本/本机高速模型（仍严格受隐私护盾监管），修改后点击右下角「保存设置」生效。
-            </p>
-          </div>
-          <label className="inline-flex items-center gap-2 text-[13px] cursor-pointer shrink-0">
-            <input
-              type="checkbox"
+    <div className="space-y-5 pb-6">
+      <SettingsGroup
+        title="轻量 Tool Model 成本分流"
+        note={toolModel.enabled ? '已启用' : '未启用'}
+        description="为轻任务指定低成本或本机模型（仍受隐私护盾监管），修改后点击右下角「保存设置」生效。"
+      >
+        <SettingsRow
+          title="启用成本分流"
+          description="将知识提炼、旁白追问与自动摘要路由到轻量模型"
+          control={
+            <ToggleSwitch
               checked={toolModel.enabled}
-              onChange={(e) => onChangeToolModel({ ...toolModel, enabled: e.target.checked })}
-              className="accent-[var(--dl-accent)] h-4 w-4"
+              onChange={(checked) => onChangeToolModel({ ...toolModel, enabled: checked })}
+              ariaLabel="启用轻量 Tool Model 成本分流"
             />
-            <span className="font-medium">{toolModel.enabled ? '已启用分流' : '未启用'}</span>
-          </label>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1">
-            <label className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-              轻量任务专用模型（来自多模型池）
-            </label>
+          }
+        />
+        <SettingsRow
+          title="轻量任务专用模型"
+          description="从已启用的多模型池中选择"
+          control={
             <select
               value={toolModel.profile_id}
               onChange={(e) => onChangeToolModel({ ...toolModel, profile_id: e.target.value })}
-              className={inputCls}
+              className={`${fieldCls} w-[220px] sm:w-[260px]`}
             >
               <option value="primary">跟随主对话模型 ({primaryModel})</option>
               {modelPool
                 .filter((m) => m.enabled)
                 .map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name} ({m.model}){m.is_local ? ' · 本机零费用' : ''}
+                    {m.name} ({m.model}){m.is_local ? ' · 本机' : ''}
                   </option>
                 ))}
             </select>
-          </div>
-
-          <div className="space-y-1.5 pt-1">
-            <div className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-              启用分流的科研场景
-            </div>
-            <div className="grid grid-cols-2 gap-2 text-[12.5px]">
+          }
+        />
+        <SettingsRow
+          title="启用分流的科研场景"
+          below={
+            <div className="flex flex-wrap gap-x-5 gap-y-2 pt-0.5">
               {(
                 [
                   ['use_for_knowledge_distill', '知识代谢提炼'],
@@ -141,141 +137,153 @@ export const ToolModelUsagePanel: React.FC<{
                   ['use_for_titles', '会话自动摘要'],
                 ] as const
               ).map(([key, label]) => (
-                <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
+                <label
+                  key={key}
+                  className="inline-flex items-center gap-2 text-[12.5px] cursor-pointer select-none"
+                  style={{ color: 'var(--dl-text-secondary)' }}
+                >
                   <input
                     type="checkbox"
                     checked={Boolean(toolModel[key])}
                     onChange={(e) => onChangeToolModel({ ...toolModel, [key]: e.target.checked })}
-                    className="accent-[var(--dl-accent)]"
+                    className="h-3.5 w-3.5"
                   />
                   <span>{label}</span>
                 </label>
               ))}
             </div>
-          </div>
-        </div>
-      </section>
+          }
+        />
+      </SettingsGroup>
 
-      {/* Usage Telemetry Dashboard */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-[14.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-            <Activity className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
-            <span>本机 Token 与估算费用仪表盘</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <div
-              className="inline-flex rounded-xl p-0.5 border text-[12px]"
-              style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
-            >
-              {([7, 30] as const).map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => setDays(d)}
-                  className="px-2.5 py-0.5 rounded-lg transition"
-                  style={{
-                    backgroundColor: days === d ? 'var(--dl-card)' : 'transparent',
-                    color: days === d ? 'var(--dl-text)' : 'var(--dl-text-muted)',
-                  }}
-                >
-                  近 {d} 天
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
+      <SettingsGroup
+        title="Token 与估算费用"
+        note={`近 ${days} 天`}
+        actions={
+          <div className="flex items-center gap-1.5">
+            <SegmentedControl
+              size="sm"
+              ariaLabel="统计时间范围"
+              value={days}
+              onChange={(v) => setDays(v as '7' | '30')}
+              options={[
+                { value: '7', label: '7 天' },
+                { value: '30', label: '30 天' },
+              ]}
+            />
+            <IconButton
+              size="sm"
+              label="刷新统计"
+              icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
               onClick={() => void loadUsage()}
-              className="p-1.5 rounded-lg border hover:bg-[var(--dl-hover)]"
-              style={{ borderColor: 'var(--dl-border)' }}
-              title="刷新统计"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            </button>
+            />
             <button
               type="button"
               onClick={() => void handleClear()}
-              className="px-2.5 py-1 rounded-lg border text-[12px] hover:text-rose-500"
-              style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
+              className="dl-btn dl-btn-sm dl-btn-danger-ghost"
             >
               清空
             </button>
           </div>
-        </div>
-
-        {/* 4 KPI Cards */}
+        }
+      >
         {loadError && (
-          <div className="rounded-lg border px-3 py-2 text-[12.5px] dl-status-warn flex items-center justify-between gap-2" role="status">
-            <span>{loadError}</span>
-            <button type="button" onClick={() => void loadUsage()} className="underline text-[12px] shrink-0">重试</button>
+          <div className="px-3.5 py-2.5">
+            <StatusBanner
+              appearance="inline"
+              variant="warning"
+              onRetry={() => void loadUsage()}
+            >
+              {loadError}
+            </StatusBanner>
           </div>
         )}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--dl-border-soft)]">
           {[
-            ['总调用次数', String(data?.summary.calls ?? 0), `本机零外发 ${data?.summary.local_calls ?? 0} 次`],
-            ['总 Token 消耗', (data?.summary.total_tokens ?? 0).toLocaleString(), `入 ${(data?.summary.prompt_tokens ?? 0).toLocaleString()}`],
-            ['估算费用 (USD)', `$${(data?.summary.estimated_cost_usd ?? 0).toFixed(4)}`, '本地模型按 $0 计'],
-            ['隐私护盾脱敏', `${data?.summary.shield_masked_total ?? 0} 处`, '全链路本地脱敏'],
+            ['总调用次数', String(data?.summary.calls ?? 0), `本机 ${data?.summary.local_calls ?? 0} 次`],
+            ['总 Token', (data?.summary.total_tokens ?? 0).toLocaleString(), `入 ${(data?.summary.prompt_tokens ?? 0).toLocaleString()}`],
+            ['估算费用', `$${(data?.summary.estimated_cost_usd ?? 0).toFixed(4)}`, '本机按 $0 计'],
+            ['护盾脱敏', `${data?.summary.shield_masked_total ?? 0}`, '本地脱敏处数'],
           ].map(([title, big, sub]) => (
-            <div
-              key={title}
-              className="rounded-2xl border p-3.5 space-y-1"
-              style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
-            >
+            <div key={title} className="px-4 py-3 space-y-0.5">
               <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                 {title}
               </div>
-              <div className="text-[18px] font-semibold font-mono" style={{ color: 'var(--dl-text)' }}>
+              <div className="text-[17px] font-semibold font-mono dl-tabular" style={{ color: 'var(--dl-text)' }}>
                 {big}
               </div>
-              <div className="text-[11px]" style={{ color: 'var(--dl-text-secondary)' }}>
+              <div className="text-[11.5px] dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
                 {sub}
               </div>
             </div>
           ))}
         </div>
+      </SettingsGroup>
 
-        {/* Model Breakdown Bars */}
-        <div className="rounded-2xl border p-4 space-y-2.5" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}>
-          <div className="text-[13px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-            按模型 / CLI 引擎分布
-          </div>
-          {!data?.by_model.length ? (
-            <div className="py-5 text-center text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-              暂无调用记录。进行对话、知识提炼或 CLI 调度后将自动在此实时统计。
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {data.by_model.map((m) => (
-                <div key={m.model} className="space-y-1">
-                  <div className="flex items-center justify-between text-[12.5px]">
-                    <span className="font-mono font-medium truncate" style={{ color: 'var(--dl-text)' }}>
-                      {m.model}
-                      {m.is_local && (
-                        <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/14 text-emerald-700 dark:text-emerald-300">
-                          本机
+      <SettingsGroup
+        title="按模型 / CLI 引擎分布"
+        note={data?.by_model.length ? `${data.by_model.length} 项` : undefined}
+      >
+        {!data?.by_model.length ? (
+          <EmptyState
+            compact
+            title="暂无调用记录"
+            description="进行对话、知识提炼或 CLI 调度后将自动在此统计。"
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="dl-table">
+              <thead>
+                <tr>
+                  <th>模型</th>
+                  <th className="text-right">调用</th>
+                  <th className="text-right">Tokens</th>
+                  <th className="text-right">费用</th>
+                  <th className="w-28">占比</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.by_model.map((m) => (
+                  <tr key={m.model}>
+                    <td>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-mono text-[12.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                          {m.model}
                         </span>
-                      )}
-                    </span>
-                    <span className="font-mono text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                      {m.calls} 次 · {m.total_tokens.toLocaleString()} tok · ${m.estimated_cost_usd.toFixed(4)}
-                    </span>
-                  </div>
-                  <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--dl-subtle)' }}>
-                    <div
-                      className="h-full rounded-full"
-                      style={{
-                        width: `${Math.max(4, Math.round((m.total_tokens / maxModelTokens) * 100))}%`,
-                        backgroundColor: m.is_local ? '#10b981' : 'var(--dl-accent)',
-                      }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </section>
+                        {m.is_local && (
+                          <Badge variant="ok" size="sm">
+                            本机
+                          </Badge>
+                        )}
+                      </div>
+                    </td>
+                    <td className="text-right font-mono text-[12.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                      {m.calls}
+                    </td>
+                    <td className="text-right font-mono text-[12.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                      {m.total_tokens.toLocaleString()}
+                    </td>
+                    <td className="text-right font-mono text-[12.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                      ${m.estimated_cost_usd.toFixed(4)}
+                    </td>
+                    <td>
+                      <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--dl-subtle)' }}>
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${Math.max(4, Math.round((m.total_tokens / maxModelTokens) * 100))}%`,
+                            backgroundColor: m.is_local ? 'var(--dl-status-ok)' : 'var(--dl-accent)',
+                          }}
+                        />
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </SettingsGroup>
     </div>
   );
 };
@@ -334,7 +342,7 @@ export const McpServersPanel: React.FC<{
       setDesc('');
       setArgsText('');
       setUrl('');
-      onFeedback({ ok: true, text: `已添加 MCP 服务「${res.server.name}」，点击「探测工具」即可自动注入原生科研智能体。` });
+      onFeedback({ ok: true, text: `已添加 MCP 服务「${res.server.name}」，点击「探测工具」即可注入原生智能体。` });
     } catch (err: any) {
       onFeedback({ ok: false, text: err.message || '添加 MCP 服务失败' });
     }
@@ -346,7 +354,7 @@ export const McpServersPanel: React.FC<{
       const res = await api.discoverMcpTools(srv.id);
       setServers((prev) => prev.map((s) => (s.id === srv.id ? res.server : s)));
       if (res.ok) {
-        onFeedback({ ok: true, text: `MCP「${srv.name}」连接成功，已发现并注入 ${res.tool_count} 个工具！` });
+        onFeedback({ ok: true, text: `MCP「${srv.name}」连接成功，已发现并注入 ${res.tool_count} 个工具。` });
       } else {
         onFeedback({ ok: false, text: `MCP「${srv.name}」探测失败：${res.error || '请检查命令或地址'}` });
       }
@@ -377,183 +385,259 @@ export const McpServersPanel: React.FC<{
   };
 
   return (
-    <div className="space-y-4">
-      <div
-        className="rounded-2xl border p-3.5 flex items-start gap-2.5 text-[12.5px]"
-        style={{ borderColor: 'rgba(16,185,129,0.3)', backgroundColor: 'rgba(16,185,129,0.08)', color: 'var(--dl-text-secondary)' }}
-      >
-        <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
-        <div>
-          标准 <strong>MCP (JSON-RPC 2.0 `stdio` / `HTTP·SSE`)</strong> 管理器：发现的工具自动以 <code>mcp__服务名__工具名</code> 注入 ProbeLab 原生智能体。支持 <code>{'${SECRET:NAME}'}</code> 占位符引用保险箱密钥；所有非本机 HTTP/SSE 地址严格受「科研数据隐私护盾」监管。
-        </div>
-      </div>
+    <div className="space-y-5 pb-6">
+      <p className="px-[15px] text-[12.5px] leading-relaxed" style={{ color: 'var(--dl-text-muted)' }}>
+        支持 JSON-RPC 2.0 <code className="font-mono text-[12px]">stdio</code> 与 <code className="font-mono text-[12px]">HTTP/SSE</code>。发现的工具自动以 <code className="font-mono text-[12px]">mcp__服务名__工具名</code> 注入原生智能体；支持 <code className="font-mono text-[12px]">{'${SECRET:NAME}'}</code> 引用保险箱密钥，非本机地址受隐私护盾监管。
+      </p>
 
-      {/* Presets + Add Trigger */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {presets.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => {
-                setName(p.name);
-                setDesc(p.description);
-                setTransport(p.transport);
-                setCommand(p.command);
-                setArgsText((p.args || []).join(' '));
-                setUrl(p.url);
-                setAdding(true);
-              }}
-              className="text-[12px] px-2.5 py-1 rounded-full border hover:bg-[var(--dl-hover)] transition"
-              style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
-            >
-              + 预设：{p.name}
-            </button>
-          ))}
-        </div>
-        <button
-          type="button"
-          onClick={() => setAdding((v) => !v)}
-          className="dl-interactive dl-btn-primary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[12.5px] font-medium"
-        >
-          <Plus className="h-3.5 w-3.5" /> 新增 MCP 服务
-        </button>
-      </div>
+      {presets.length > 0 && (
+        <SettingsGroup title="快捷预设">
+          <SettingsRow
+            title="从预设模板添加"
+            below={
+              <div className="flex flex-wrap gap-1.5">
+                {presets.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      setName(p.name);
+                      setDesc(p.description);
+                      setTransport(p.transport);
+                      setCommand(p.command);
+                      setArgsText((p.args || []).join(' '));
+                      setUrl(p.url);
+                      setAdding(true);
+                    }}
+                    className="dl-btn dl-btn-sm dl-btn-outline"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>{p.name}</span>
+                  </button>
+                ))}
+              </div>
+            }
+          />
+        </SettingsGroup>
+      )}
 
       {adding && (
-        <form onSubmit={handleCreate} className="rounded-2xl border p-4 space-y-3 dl-fade-up" style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)' }}>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="服务名称（如：Lab SQLite MCP）" className={inputCls} />
-            <select value={transport} onChange={(e) => setTransport(e.target.value as 'stdio' | 'http' | 'sse')} className={inputCls}>
-              <option value="stdio">stdio（本机进程，零外发推荐）</option>
-              <option value="http">Streamable HTTP（支持 JSON/SSE）</option>
-              <option value="sse">SSE 远程端点</option>
-            </select>
-          </div>
-          {transport === 'stdio' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <input value={command} onChange={(e) => setCommand(e.target.value)} placeholder="命令（python / npx / uvx）" className={`${inputCls} font-mono`} />
-              <input
-                value={argsText}
-                onChange={(e) => setArgsText(e.target.value)}
-                placeholder="参数（空格分隔，如 -u my_mcp.py）"
-                className={`${inputCls} sm:col-span-2 font-mono`}
+        <form onSubmit={handleCreate} className="dl-fade-up">
+          <SettingsGroup
+            title="新增 MCP 服务"
+            actions={
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setAdding(false)}
+                  className="dl-btn dl-btn-sm dl-btn-ghost"
+                >
+                  取消
+                </button>
+                <button type="submit" className="dl-btn dl-btn-sm dl-btn-primary">
+                  保存服务
+                </button>
+              </div>
+            }
+          >
+            <SettingsRow
+              title="服务名称"
+              control={
+                <input
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="如 Lab SQLite MCP"
+                  className={`${fieldCls} w-[220px] sm:w-[280px]`}
+                />
+              }
+            />
+            <SettingsRow
+              title="传输协议"
+              control={
+                <SegmentedControl
+                  size="sm"
+                  ariaLabel="传输协议"
+                  value={transport}
+                  onChange={(v) => setTransport(v as 'stdio' | 'http' | 'sse')}
+                  options={[
+                    { value: 'stdio', label: 'stdio' },
+                    { value: 'http', label: 'HTTP' },
+                    { value: 'sse', label: 'SSE' },
+                  ]}
+                />
+              }
+            />
+            {transport === 'stdio' ? (
+              <>
+                <SettingsRow
+                  title="启动命令"
+                  control={
+                    <input
+                      value={command}
+                      onChange={(e) => setCommand(e.target.value)}
+                      placeholder="python / npx / uvx"
+                      className={`${fieldCls} font-mono w-[220px] sm:w-[280px]`}
+                    />
+                  }
+                />
+                <SettingsRow
+                  title="命令参数"
+                  description="多个参数以空格分隔"
+                  control={
+                    <input
+                      value={argsText}
+                      onChange={(e) => setArgsText(e.target.value)}
+                      placeholder="-u my_mcp.py"
+                      className={`${fieldCls} font-mono w-[220px] sm:w-[280px]`}
+                    />
+                  }
+                />
+              </>
+            ) : (
+              <SettingsRow
+                title="服务地址"
+                control={
+                  <input
+                    value={url}
+                    onChange={(e) => setUrl(e.target.value)}
+                    placeholder="http://127.0.0.1:8080/mcp"
+                    className={`${fieldCls} font-mono w-[220px] sm:w-[320px]`}
+                  />
+                }
               />
-            </div>
-          ) : (
-            <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="服务地址（如 http://127.0.0.1:8080/mcp）" className={`${inputCls} font-mono`} />
-          )}
-          <input value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="科研用途简介（可选）" className={inputCls} />
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setAdding(false)} className="px-3 py-1.5 text-[12.5px]">
-              取消
-            </button>
-            <button type="submit" className="dl-btn-primary rounded-xl px-4 py-1.5 text-[12.5px] font-medium">
-              保存 MCP 服务
-            </button>
-          </div>
+            )}
+            <SettingsRow
+              title="用途说明"
+              description="可选"
+              control={
+                <input
+                  value={desc}
+                  onChange={(e) => setDesc(e.target.value)}
+                  placeholder="简要描述提供的科研工具"
+                  className={`${fieldCls} w-[220px] sm:w-[280px]`}
+                />
+              }
+            />
+          </SettingsGroup>
         </form>
       )}
 
-      {/* Server Cards */}
-      <div className="space-y-2.5">
+      <SettingsGroup
+        title="已配置服务"
+        note={servers.length > 0 ? `${servers.length} 个` : undefined}
+        actions={
+          <button
+            type="button"
+            onClick={() => setAdding((v) => !v)}
+            className="dl-btn dl-btn-sm dl-btn-outline"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>新增服务</span>
+          </button>
+        }
+      >
         {loading ? (
-          <div className="py-6 flex items-center justify-center gap-2 text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
+          <div className="py-6 flex items-center justify-center gap-2 text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
             <Loader2 className="h-4 w-4 animate-spin" /> 加载 MCP 服务…
           </div>
         ) : servers.length === 0 ? (
-          <div className="rounded-2xl border border-dashed py-8 text-center text-[13px]" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}>
-            尚未挂载 MCP 科研工具服务。点击上方预设模板或「新增 MCP 服务」即可接入外部数据库/计算工具。
-          </div>
+          <EmptyState
+            compact
+            icon={<Server className="h-5 w-5" />}
+            title="尚未挂载 MCP 服务"
+            description="点击上方预设模板或「新增服务」接入外部数据库与计算工具。"
+          />
         ) : (
-          servers.map((srv) => (
-            <div key={srv.id} className="rounded-2xl border p-4 space-y-2.5" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Server className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
-                  <span className="text-[14px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
-                    {srv.name}
-                  </span>
-                  <span className="font-mono text-[11px] px-2 py-0.5 rounded-full" style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}>
-                    {srv.transport}
-                  </span>
-                  <span
-                    className="text-[11px] px-2 py-0.5 rounded-full font-medium"
-                    style={{
-                      backgroundColor:
-                        srv.status === 'connected'
-                          ? 'rgba(16,185,129,0.14)'
-                          : srv.status === 'blocked' || srv.status === 'error'
-                            ? 'rgba(244,63,94,0.14)'
-                            : 'var(--dl-subtle)',
-                      color:
-                        srv.status === 'connected'
-                          ? '#059669'
-                          : srv.status === 'blocked' || srv.status === 'error'
-                            ? '#e11d48'
-                            : 'var(--dl-text-muted)',
-                    }}
-                  >
-                    {srv.status === 'connected'
-                      ? `已连接 · ${srv.tools.length} 工具`
-                      : srv.status === 'blocked'
-                        ? '隐私拦截'
-                        : srv.status === 'error'
-                          ? '连接异常'
-                          : '未探测'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={probingId === srv.id}
-                    onClick={() => void handleDiscover(srv)}
-                    className="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[12px] hover:bg-[var(--dl-hover)]"
-                    style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
-                  >
-                    {probingId === srv.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wrench className="h-3 w-3" />}
-                    <span>探测工具</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleToggle(srv)}
-                    className="rounded-xl border px-2.5 py-1 text-[12px]"
-                    style={{ borderColor: 'var(--dl-border)', color: srv.enabled ? '#059669' : 'var(--dl-text-muted)' }}
-                  >
-                    {srv.enabled ? '启用中' : '已停用'}
-                  </button>
-                  <button type="button" onClick={() => void handleDelete(srv)} className="p-1.5 rounded hover:text-rose-500">
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
+          <div className="dl-hairline-list">
+            {servers.map((srv) => {
+              const statusVariant =
+                srv.status === 'connected'
+                  ? 'ok'
+                  : srv.status === 'blocked' || srv.status === 'error'
+                    ? 'err'
+                    : 'neutral';
+              const statusText =
+                srv.status === 'connected'
+                  ? `已连接 · ${srv.tools.length}`
+                  : srv.status === 'blocked'
+                    ? '隐私拦截'
+                    : srv.status === 'error'
+                      ? '异常'
+                      : '未探测';
 
-              <div className="font-mono text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
-                {srv.transport === 'stdio' ? `$ ${srv.command} ${(srv.args || []).join(' ')}` : srv.url}
-              </div>
+              return (
+                <div key={srv.id} className="px-[14px] py-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-[13px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                        {srv.name}
+                      </span>
+                      <Badge mono size="sm">
+                        {srv.transport}
+                      </Badge>
+                      <Badge variant={statusVariant} dot size="sm">
+                        {statusText}
+                      </Badge>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={probingId === srv.id}
+                        onClick={() => void handleDiscover(srv)}
+                        className="dl-btn dl-btn-sm dl-btn-outline"
+                      >
+                        {probingId === srv.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Wrench className="h-3 w-3" />
+                        )}
+                        <span>探测工具</span>
+                      </button>
+                      <ToggleSwitch
+                        checked={srv.enabled}
+                        onChange={() => void handleToggle(srv)}
+                        ariaLabel={`启用 ${srv.name}`}
+                      />
+                      <IconButton
+                        size="sm"
+                        danger
+                        label={`删除 ${srv.name}`}
+                        icon={<Trash2 className="h-3.5 w-3.5" />}
+                        onClick={() => void handleDelete(srv)}
+                      />
+                    </div>
+                  </div>
 
-              {srv.last_error && (
-                <div className="text-[12px] text-rose-600 dark:text-rose-400">错误：{srv.last_error}</div>
-              )}
+                  <div className="font-mono text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                    {srv.transport === 'stdio' ? `$ ${srv.command} ${(srv.args || []).join(' ')}` : srv.url}
+                  </div>
 
-              {srv.tools.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {srv.tools.map((t) => (
-                    <span
-                      key={t.name}
-                      title={t.description}
-                      className="font-mono text-[11px] px-2 py-0.5 rounded-lg border"
-                      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
-                    >
-                      {t.name}
-                    </span>
-                  ))}
+                  {srv.last_error && (
+                    <div className="text-[12px]" style={{ color: 'var(--dl-status-err)' }}>
+                      错误：{srv.last_error}
+                    </div>
+                  )}
+
+                  {srv.tools.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {srv.tools.map((t) => (
+                        <span
+                          key={t.name}
+                          title={t.description}
+                          className="dl-pill-quiet font-mono text-[11.5px] px-2 py-0.5 rounded-md"
+                        >
+                          {t.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          ))
+              );
+            })}
+          </div>
         )}
-      </div>
+      </SettingsGroup>
     </div>
   );
 };
@@ -600,7 +684,9 @@ export const SecretsVaultPanel: React.FC<{
         scope,
         inject_env: injectEnv,
       });
-      setSecrets((prev) => [...prev.filter((s) => s.name !== res.secret.name), res.secret].sort((a, b) => a.name.localeCompare(b.name)));
+      setSecrets((prev) =>
+        [...prev.filter((s) => s.name !== res.secret.name), res.secret].sort((a, b) => a.name.localeCompare(b.name)),
+      );
       setName('');
       setValue('');
       setNote('');
@@ -623,100 +709,141 @@ export const SecretsVaultPanel: React.FC<{
   };
 
   return (
-    <div className="space-y-4">
-      <div
-        className="rounded-2xl border p-3.5 flex items-start gap-2.5 text-[12.5px]"
-        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
-      >
-        <KeyRound className="h-4 w-4 shrink-0 mt-0.5 text-amber-500" />
-        <div>
-          <strong>只写不回显（Write-Only）科研凭据保险箱</strong>：使用本机独立随机密钥加密存储（<code>runtime/.vault.key</code>），前端与 API 永不回显明文；可在 MCP / Hooks 中使用 <code>{'${SECRET:NAME}'}</code> 安全引用，且任何工具输出若意外包含密钥值将被自动打码为 <code>[REDACTED]</code>。
-        </div>
-      </div>
+    <div className="space-y-5 pb-6">
+      <p className="px-[15px] text-[12.5px] leading-relaxed" style={{ color: 'var(--dl-text-muted)' }}>
+        使用本机随机密钥加密保存（<code className="font-mono text-[12px]">runtime/.vault.key</code>），保存后永不回显明文。可在 MCP / Hooks 中用 <code className="font-mono text-[12px]">{'${SECRET:NAME}'}</code> 引用，工具输出若包含明文将自动打码为 <code className="font-mono text-[12px]">[REDACTED]</code>。
+      </p>
 
-      <form onSubmit={handleSave} className="rounded-2xl border p-4 space-y-3" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <input
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value.toUpperCase())}
-            placeholder="密钥变量名（如 NCBI_API_KEY / WANDB_API_KEY）"
-            className={`${inputCls} font-mono`}
+      <form onSubmit={handleSave}>
+        <SettingsGroup
+          title="加密写入 / 轮换密钥"
+          actions={
+            <button
+              type="submit"
+              disabled={saving || !name.trim() || !value.trim()}
+              className="dl-btn dl-btn-sm dl-btn-primary"
+            >
+              {saving ? '写入中…' : '加密写入'}
+            </button>
+          }
+        >
+          <SettingsRow
+            title="变量名"
+            description="自动转为大写"
+            control={
+              <input
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value.toUpperCase())}
+                placeholder="NCBI_API_KEY"
+                className={`${fieldCls} font-mono w-[220px] sm:w-[280px]`}
+              />
+            }
           />
-          <input
-            required
-            type="password"
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            placeholder="密钥明文值（保存后立即清空，不再回显）"
-            className={`${inputCls} font-mono`}
+          <SettingsRow
+            title="密钥明文值"
+            description="写入后立即清空，不再回显"
+            control={
+              <input
+                required
+                type="password"
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+                placeholder="••••••••"
+                className={`${fieldCls} font-mono w-[220px] sm:w-[280px]`}
+              />
+            }
           />
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
-          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="用途说明（可选）" className={inputCls} />
-          <select value={scope} onChange={(e) => setScope(e.target.value as 'all' | 'mcp' | 'hooks' | 'tools')} className={inputCls}>
-            <option value="all">全局可用 (all)</option>
-            <option value="mcp">仅 MCP 服务</option>
-            <option value="hooks">仅生命周期 Hooks</option>
-            <option value="tools">仅本地脚本工具</option>
-          </select>
-          <label className="inline-flex items-center gap-2 text-[12.5px] cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
-            <input type="checkbox" checked={injectEnv} onChange={(e) => setInjectEnv(e.target.checked)} className="accent-[var(--dl-accent)]" />
-            <span>注入进程环境变量</span>
-          </label>
-        </div>
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={saving || !name.trim() || !value.trim()}
-            className="dl-interactive dl-btn-primary rounded-xl px-4 py-1.5 text-[13px] font-medium disabled:opacity-50"
-          >
-            {saving ? '加密写入中…' : '加密写入 / 轮换密钥'}
-          </button>
-        </div>
+          <SettingsRow
+            title="作用域"
+            control={
+              <select
+                value={scope}
+                onChange={(e) => setScope(e.target.value as 'all' | 'mcp' | 'hooks' | 'tools')}
+                className={`${fieldCls} w-[180px]`}
+              >
+                <option value="all">全局可用 (all)</option>
+                <option value="mcp">仅 MCP 服务</option>
+                <option value="hooks">仅生命周期 Hooks</option>
+                <option value="tools">仅本地脚本工具</option>
+              </select>
+            }
+          />
+          <SettingsRow
+            title="用途说明"
+            description="可选备注"
+            control={
+              <input
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="例如 PubChem 检索接口"
+                className={`${fieldCls} w-[220px] sm:w-[280px]`}
+              />
+            }
+          />
+          <SettingsRow
+            title="注入进程环境变量"
+            description="在子进程与工具运行时自动注入对应环境变量"
+            control={
+              <ToggleSwitch
+                checked={injectEnv}
+                onChange={setInjectEnv}
+                ariaLabel="注入进程环境变量"
+              />
+            }
+          />
+        </SettingsGroup>
       </form>
 
-      <div className="space-y-2">
+      <SettingsGroup
+        title="已存凭据"
+        note={secrets.length > 0 ? `${secrets.length} 项` : undefined}
+      >
         {loading ? (
-          <div className="py-5 text-center text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
-            加载保险箱…
+          <div className="py-6 flex items-center justify-center gap-2 text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+            <Loader2 className="h-4 w-4 animate-spin" /> 加载保险箱…
           </div>
         ) : secrets.length === 0 ? (
-          <div className="rounded-2xl border border-dashed py-7 text-center text-[13px]" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}>
-            保险箱为空。可安全存放 NCBI / PubChem / Materials Project / W&B / 实验室数据库密钥。
-          </div>
+          <EmptyState
+            compact
+            icon={<KeyRound className="h-5 w-5" />}
+            title="保险箱为空"
+            description="可安全存放 NCBI、PubChem、Materials Project 或实验室数据库密钥。"
+          />
         ) : (
-          secrets.map((s) => (
-            <div
-              key={s.name}
-              className="rounded-2xl border px-4 py-3 flex items-center justify-between gap-3"
-              style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
-            >
-              <div className="min-w-0 space-y-0.5">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-mono text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                    {s.name}
-                  </span>
-                  <span className="font-mono text-[11px] px-2 py-0.5 rounded-full" style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-muted)' }}>
-                    •••••••• ({s.value_length} 字符 · 不回显)
-                  </span>
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-indigo-500/12 text-indigo-700 dark:text-indigo-300">
-                    {s.scope}
-                  </span>
-                </div>
-                {s.note && (
-                  <div className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                    {s.note}
+          <div className="dl-hairline-list">
+            {secrets.map((s) => (
+              <div key={s.name} className="px-[14px] py-2.5 flex items-center justify-between gap-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-mono text-[13px] font-medium" style={{ color: 'var(--dl-text)' }}>
+                      {s.name}
+                    </span>
+                    <span className="font-mono text-[11.5px] dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
+                      •••••••• ({s.value_length} 字符)
+                    </span>
+                    <Badge mono size="sm">
+                      {s.scope}
+                    </Badge>
                   </div>
-                )}
+                  {s.note && (
+                    <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                      {s.note}
+                    </div>
+                  )}
+                </div>
+                <IconButton
+                  size="sm"
+                  danger
+                  label={`销毁密钥 ${s.name}`}
+                  icon={<Trash2 className="h-3.5 w-3.5" />}
+                  onClick={() => void handleDelete(s.name)}
+                />
               </div>
-              <button type="button" onClick={() => void handleDelete(s.name)} className="p-1.5 rounded-lg hover:text-rose-500 shrink-0" title="销毁密钥">
-                <Trash2 className="h-4 w-4" />
-              </button>
-            </div>
-          ))
+            ))}
+          </div>
         )}
-      </div>
+      </SettingsGroup>
     </div>
   );
 };
@@ -810,133 +937,174 @@ export const LifecycleHooksPanel: React.FC<{
   };
 
   return (
-    <div className="space-y-4">
-      <div
-        className="rounded-2xl border p-3.5 flex items-start gap-2.5 text-[12.5px]"
-        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
-      >
-        <Webhook className="h-4 w-4 shrink-0 mt-0.5" style={{ color: 'var(--dl-accent)' }} />
-        <div>
-          在科研任务与工具执行的关键节点自动触发本机脚本（JSON 上下文通过 <code>stdin</code> 传入，所有输出自动剥离 Secrets 保险箱明文）。将 <code>pre_tool</code> 设为「门控模式」即可实现自定义科研合规拦截。
-        </div>
-      </div>
+    <div className="space-y-5 pb-6">
+      <p className="px-[15px] text-[12.5px] leading-relaxed" style={{ color: 'var(--dl-text-muted)' }}>
+        在关键生命周期节点自动触发本机脚本，JSON 上下文通过 <code className="font-mono text-[12px]">stdin</code> 传入，输出自动剥离保险箱明文。将 <code className="font-mono text-[12px]">pre_tool</code> 设为门控拦截即可校验合规规则。
+      </p>
 
-      <form onSubmit={handleCreate} className="rounded-2xl border p-4 space-y-3" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="钩子名称（如：数据哈希校验 / 禁删保护）" className={inputCls} />
-          <select value={event} onChange={(e) => setEvent(e.target.value as LifecycleHookItem['event'])} className={inputCls}>
-            {(events.length ? events : [{ id: 'post_turn', label: '会话完成后 (post_turn)', desc: '' }]).map((ev) => (
-              <option key={ev.id} value={ev.id}>
-                {ev.label}
-              </option>
-            ))}
-          </select>
-        </div>
-        <input
-          required
-          value={command}
-          onChange={(e) => setCommand(e.target.value)}
-          placeholder="执行命令（如：python -c &quot;print('ok')&quot; 或 powershell 脚本路径）"
-          className={`${inputCls} font-mono`}
-        />
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-          <input
-            value={matcher}
-            onChange={(e) => setMatcher(e.target.value)}
-            placeholder="可选正则过滤（如 run_shell|run_python，留空全匹配）"
-            className={`${inputCls} font-mono`}
+      <form onSubmit={handleCreate}>
+        <SettingsGroup
+          title="新增生命周期钩子"
+          actions={
+            <button
+              type="submit"
+              disabled={!name.trim() || !command.trim()}
+              className="dl-btn dl-btn-sm dl-btn-primary"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>添加钩子</span>
+            </button>
+          }
+        >
+          <SettingsRow
+            title="钩子名称"
+            control={
+              <input
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="如 数据哈希校验"
+                className={`${fieldCls} w-[220px] sm:w-[280px]`}
+              />
+            }
           />
-          <label className="inline-flex items-center gap-2 text-[12.5px] cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
-            <input type="checkbox" checked={!failOpen} onChange={(e) => setFailOpen(!e.target.checked)} className="accent-rose-600" />
-            <span>门控拦截模式（脚本返回非 0 时阻断本次操作）</span>
-          </label>
-        </div>
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={!name.trim() || !command.trim()}
-            className="dl-interactive dl-btn-primary rounded-xl px-4 py-1.5 text-[13px] font-medium disabled:opacity-50"
-          >
-            + 添加生命周期钩子
-          </button>
-        </div>
+          <SettingsRow
+            title="触发事件"
+            control={
+              <select
+                value={event}
+                onChange={(e) => setEvent(e.target.value as LifecycleHookItem['event'])}
+                className={`${fieldCls} w-[220px] sm:w-[280px]`}
+              >
+                {(events.length ? events : [{ id: 'post_turn', label: '会话完成后 (post_turn)', desc: '' }]).map((ev) => (
+                  <option key={ev.id} value={ev.id}>
+                    {ev.label}
+                  </option>
+                ))}
+              </select>
+            }
+          />
+          <SettingsRow
+            title="执行命令"
+            below={
+              <input
+                required
+                value={command}
+                onChange={(e) => setCommand(e.target.value)}
+                placeholder={`python -c "print('ok')" 或脚本路径`}
+                className={`${fieldCls} font-mono`}
+              />
+            }
+          />
+          <SettingsRow
+            title="正则过滤"
+            description="留空匹配全部（如 run_shell|run_python）"
+            control={
+              <input
+                value={matcher}
+                onChange={(e) => setMatcher(e.target.value)}
+                placeholder="可选 matcher"
+                className={`${fieldCls} font-mono w-[200px] sm:w-[240px]`}
+              />
+            }
+          />
+          <SettingsRow
+            title="门控拦截模式"
+            description="脚本返回非 0 退出码时阻断本次操作"
+            control={
+              <ToggleSwitch
+                checked={!failOpen}
+                onChange={(checked) => setFailOpen(!checked)}
+                ariaLabel="门控拦截模式"
+              />
+            }
+          />
+        </SettingsGroup>
       </form>
 
-      <div className="space-y-2.5">
+      <SettingsGroup
+        title="已配置钩子"
+        note={hooks.length > 0 ? `${hooks.length} 条` : undefined}
+      >
         {loading ? (
-          <div className="py-5 text-center text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
-            加载钩子列表…
+          <div className="py-6 flex items-center justify-center gap-2 text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+            <Loader2 className="h-4 w-4 animate-spin" /> 加载钩子列表…
           </div>
         ) : hooks.length === 0 ? (
-          <div className="rounded-2xl border border-dashed py-7 text-center text-[13px]" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}>
-            尚未配置生命周期钩子。可在任务前后自动触发数据校验、Git 快照或合规门控脚本。
-          </div>
+          <EmptyState
+            compact
+            icon={<Webhook className="h-5 w-5" />}
+            title="尚未配置生命周期钩子"
+            description="可在任务前后自动执行数据校验、Git 快照或合规门控脚本。"
+          />
         ) : (
-          hooks.map((h) => (
-            <div key={h.id} className="rounded-2xl border p-4 space-y-2" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-[14px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                    {h.name}
-                  </span>
-                  <span className="font-mono text-[11px] px-2 py-0.5 rounded-full bg-sky-500/12 text-sky-700 dark:text-sky-300">
-                    {h.event}
-                  </span>
-                  {!h.fail_open && (
-                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-500/12 text-rose-700 dark:text-rose-300">
-                      门控拦截
+          <div className="dl-hairline-list">
+            {hooks.map((h) => (
+              <div key={h.id} className="px-[14px] py-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[13px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                      {h.name}
                     </span>
-                  )}
-                  {h.last_status && (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-mono">
-                      {h.last_status === 'ok' ? (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                    <Badge mono size="sm">
+                      {h.event}
+                    </Badge>
+                    {!h.fail_open && (
+                      <Badge variant="err" size="sm">
+                        门控
+                      </Badge>
+                    )}
+                    {h.last_status && (
+                      <Badge variant={h.last_status === 'ok' ? 'ok' : 'err'} dot mono size="sm">
+                        {h.last_status}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={testingId === h.id}
+                      onClick={() => void handleTest(h)}
+                      className="dl-btn dl-btn-sm dl-btn-outline"
+                    >
+                      {testingId === h.id ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
                       ) : (
-                        <XCircle className="h-3.5 w-3.5 text-rose-500" />
+                        <Play className="h-3 w-3" />
                       )}
-                      {h.last_status}
-                    </span>
-                  )}
+                      <span>试跑</span>
+                    </button>
+                    <ToggleSwitch
+                      checked={h.enabled}
+                      onChange={() => void handleToggle(h)}
+                      ariaLabel={`启用 ${h.name}`}
+                    />
+                    <IconButton
+                      size="sm"
+                      danger
+                      label={`删除 ${h.name}`}
+                      icon={<Trash2 className="h-3.5 w-3.5" />}
+                      onClick={() => void handleDelete(h)}
+                    />
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={testingId === h.id}
-                    onClick={() => void handleTest(h)}
-                    className="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[12px] hover:bg-[var(--dl-hover)]"
-                    style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
-                  >
-                    {testingId === h.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
-                    <span>试跑</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleToggle(h)}
-                    className="rounded-xl border px-2.5 py-1 text-[12px]"
-                    style={{ borderColor: 'var(--dl-border)', color: h.enabled ? '#059669' : 'var(--dl-text-muted)' }}
-                  >
-                    {h.enabled ? '启用' : '停用'}
-                  </button>
-                  <button type="button" onClick={() => void handleDelete(h)} className="p-1.5 rounded hover:text-rose-500">
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                <div className="font-mono text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                  $ {h.command}
+                  {h.matcher ? `  [matcher: ${h.matcher}]` : ''}
                 </div>
+                {h.last_output && (
+                  <pre
+                    className="text-[11.5px] font-mono rounded-lg px-3 py-2 max-h-24 overflow-auto"
+                    style={{ backgroundColor: 'var(--dl-code-bg)', color: 'var(--dl-text-secondary)' }}
+                  >
+                    {h.last_output}
+                  </pre>
+                )}
               </div>
-              <div className="font-mono text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
-                $ {h.command} {h.matcher ? `  [matcher: ${h.matcher}]` : ''}
-              </div>
-              {h.last_output && (
-                <pre
-                  className="text-[11.5px] font-mono rounded-xl p-2 max-h-24 overflow-auto"
-                  style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
-                >
-                  {h.last_output}
-                </pre>
-              )}
-            </div>
-          ))
+            ))}
+          </div>
         )}
-      </div>
+      </SettingsGroup>
     </div>
   );
 };
