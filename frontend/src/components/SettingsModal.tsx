@@ -2,15 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Check,
-  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Cpu,
-  Eye,
   FolderOpen,
   Image as ImageIcon,
   KeyRound,
   Keyboard,
   Loader2,
-  Lock,
   Monitor,
   Moon,
   Palette,
@@ -21,9 +20,7 @@ import {
   RotateCcw,
   Search,
   Server,
-  Shield,
   ShieldCheck,
-  SlidersHorizontal,
   Sun,
   Terminal,
   Trash2,
@@ -38,6 +35,16 @@ import {
   SecretsVaultPanel,
   ToolModelUsagePanel,
 } from './HarnessInfraPanels';
+import {
+  Badge,
+  EmptyState,
+  IconButton,
+  SegmentedControl,
+  SettingsGroup,
+  SettingsRow,
+  StatusBanner,
+  ToggleSwitch,
+} from './ui';
 import {
   ACCENT_SWATCHES,
   DEFAULT_APPEARANCE,
@@ -116,6 +123,14 @@ const DEFAULT_TOOL_MODEL: ToolModelSettings = {
   use_for_plan_revise: false,
 };
 
+const PRIVACY_MODE_DESC: Record<PrivacyMode, string> = {
+  shield: '自动将保密词、路径与生物序列替换为中性占位符，云端返回后在本机无损还原。',
+  local_only: '最高密级：硬拦截一切外部云端模型请求，仅允许本机 Ollama / vLLM。',
+  off: '关闭脱敏改写，仅适合完全公开的文献检索与通用代码任务。',
+};
+
+const SAVABLE_TABS = new Set<SettingsTab>(['chat', 'pool', 'cli', 'privacy', 'image']);
+
 interface EditableModelProfile extends ModelProfileInput {
   has_api_key?: boolean;
   api_key_preview?: string;
@@ -135,8 +150,11 @@ interface Props {
   onSaved: (cfg: PublicConfig) => void;
 }
 
-const inputCls =
-  'w-full rounded-xl border px-3.5 py-2.5 text-[14px] outline-none transition bg-[var(--dl-subtle)] border-[var(--dl-border-strong)] text-[var(--dl-text)] focus:border-[var(--dl-accent)]';
+const fieldCls =
+  'h-[32px] w-full rounded-lg border px-2.5 text-[13px] outline-none dl-interactive bg-[var(--dl-subtle)] border-[var(--dl-border)] text-[var(--dl-text)] focus:border-[var(--dl-border-strong)]';
+
+const textareaCls =
+  'w-full rounded-lg border px-3 py-2 text-[13px] outline-none dl-interactive bg-[var(--dl-subtle)] border-[var(--dl-border)] text-[var(--dl-text)] focus:border-[var(--dl-border-strong)]';
 
 export const SettingsModal: React.FC<Props> = ({
   open,
@@ -172,6 +190,7 @@ export const SettingsModal: React.FC<Props> = ({
 
   // External CLI Agents state
   const [cliAgents, setCliAgents] = useState<EditableCliAgent[]>([]);
+  const [expandedCliIds, setExpandedCliIds] = useState<Record<string, boolean>>({});
   const [testingCliId, setTestingCliId] = useState<string | null>(null);
   const [refreshingCli, setRefreshingCli] = useState(false);
 
@@ -202,7 +221,6 @@ export const SettingsModal: React.FC<Props> = ({
   const navSearchRef = useRef<HTMLInputElement>(null);
   const contentScrollRef = useRef<HTMLDivElement>(null);
 
-  // Smooth mount/unmount choreography
   useEffect(() => {
     if (open) {
       setRendered(true);
@@ -220,7 +238,7 @@ export const SettingsModal: React.FC<Props> = ({
 
   useEffect(() => {
     if (contentScrollRef.current) {
-      contentScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+      contentScrollRef.current.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, [tab]);
 
@@ -318,7 +336,11 @@ export const SettingsModal: React.FC<Props> = ({
           return;
         }
         onClose();
-      } else if (e.key === '/' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') {
+      } else if (
+        e.key === '/' &&
+        document.activeElement?.tagName !== 'INPUT' &&
+        document.activeElement?.tagName !== 'TEXTAREA'
+      ) {
         e.preventDefault();
         navSearchRef.current?.focus();
       }
@@ -328,7 +350,15 @@ export const SettingsModal: React.FC<Props> = ({
   }, [open, onClose, navSearch]);
 
   const readyCliCount = useMemo(() => cliAgents.filter((a) => a.detected && a.enabled).length, [cliAgents]);
-  const enabledPoolCount = useMemo(() => modelPool.filter((m) => m.enabled).length, [modelPool]);
+
+  const workspaceDirty = workspaceDir !== (config?.default_workspace ?? '');
+  const usageDirty = useMemo(() => {
+    const base = { ...DEFAULT_TOOL_MODEL, ...(config?.tool_model || {}) };
+    return JSON.stringify(toolModel) !== JSON.stringify(base);
+  }, [toolModel, config?.tool_model]);
+
+  const showSaveButton =
+    SAVABLE_TABS.has(tab) || (tab === 'workspace' && workspaceDirty) || (tab === 'usage' && usageDirty);
 
   const navGroups = useMemo(
     () => [
@@ -338,10 +368,11 @@ export const SettingsModal: React.FC<Props> = ({
           {
             id: 'appearance' as SettingsTab,
             label: '外观与界面',
-            subtitle: '主题预设、明暗模式、强调色、字号与启动过渡',
+            subtitle: '明暗模式、主题配色、强调色、字号与启动过渡',
             keywords: 'theme light dark color accent font splash 主题 配色 浅色 深色 字体 启动 品牌',
             icon: <Palette className="h-4 w-4" />,
-            badge: '',
+            statusDot: false,
+            kbd: '',
           },
           {
             id: 'chat' as SettingsTab,
@@ -349,15 +380,17 @@ export const SettingsModal: React.FC<Props> = ({
             subtitle: 'OpenAI / Anthropic 兼容协议、上下文窗口与最大轮次',
             keywords: 'openai anthropic api key base url model token 主模型 密钥 接口',
             icon: <Plug className="h-4 w-4" />,
-            badge: config?.chat.has_api_key ? '' : '待配置',
+            statusDot: !config?.chat.has_api_key,
+            kbd: '',
           },
           {
             id: 'workspace' as SettingsTab,
             label: '工作区与环境',
-            subtitle: '默认沙箱目录、硬件算力（CPU/GPU）与运行环境诊断',
+            subtitle: '默认沙箱目录、硬件算力与运行环境诊断',
             keywords: 'workspace path folder gpu cpu python hardware 工作区 目录 算力 硬件 环境',
             icon: <Cpu className="h-4 w-4" />,
-            badge: '',
+            statusDot: false,
+            kbd: '',
           },
           {
             id: 'shortcuts' as SettingsTab,
@@ -365,7 +398,8 @@ export const SettingsModal: React.FC<Props> = ({
             subtitle: '全局导航、工作台分屏与常用操作快捷键',
             keywords: 'shortcut hotkey keybind ctrl cmd 快捷键 键盘 面板 终端 旁白 设置',
             icon: <Keyboard className="h-4 w-4" />,
-            badge: 'Ctrl+,',
+            statusDot: false,
+            kbd: 'Ctrl+,',
           },
         ],
       },
@@ -378,23 +412,26 @@ export const SettingsModal: React.FC<Props> = ({
             subtitle: 'DeepSeek / GPT / Claude / Gemini / Ollama 多模型圆桌讨论',
             keywords: 'pool roundtable deepseek claude gpt gemini ollama 多模型 圆桌 头脑风暴',
             icon: <Users className="h-4 w-4" />,
-            badge: enabledPoolCount > 0 ? `${enabledPoolCount}` : '',
+            statusDot: false,
+            kbd: '',
           },
           {
             id: 'cli' as SettingsTab,
             label: 'CLI 工具',
-            subtitle: '配置本机 Claude Code / Codex / OpenCode / Pi 等 CLI 引擎',
+            subtitle: '本机 Claude Code / Codex / OpenCode / Pi 等 CLI 引擎',
             keywords: 'cli claude code codex opencode pi agy bridge worktree 终端 代理 智能体',
             icon: <Terminal className="h-4 w-4" />,
-            badge: readyCliCount > 0 ? `${readyCliCount} 就绪` : '',
+            statusDot: false,
+            kbd: '',
           },
           {
             id: 'mcp' as SettingsTab,
             label: 'MCP 服务',
-            subtitle: '标准 stdio / HTTP·SSE MCP 接入、工具发现与注入',
+            subtitle: '标准 stdio / HTTP·SSE MCP 接入与工具发现',
             keywords: 'mcp server stdio sse jsonrpc tools 工具 协议 扩展',
             icon: <Server className="h-4 w-4" />,
-            badge: '',
+            statusDot: false,
+            kbd: '',
           },
           {
             id: 'privacy' as SettingsTab,
@@ -402,7 +439,8 @@ export const SettingsModal: React.FC<Props> = ({
             subtitle: '零训练请求头、路径/序列/化合物脱敏与纯本地隔离',
             keywords: 'privacy shield mask local pii smiles fasta 隐私 脱敏 防泄露 本地 隔离 审计',
             icon: <ShieldCheck className="h-4 w-4" />,
-            badge: privacy.mode === 'local_only' ? '纯本地' : privacy.mode === 'shield' ? '护盾中' : '',
+            statusDot: false,
+            kbd: '',
           },
           {
             id: 'secrets' as SettingsTab,
@@ -410,7 +448,8 @@ export const SettingsModal: React.FC<Props> = ({
             subtitle: '只写不回显本机加密凭据库，安全注入并防输出泄露',
             keywords: 'secret vault key token password 密钥 保险箱 凭据 加密 脱敏',
             icon: <KeyRound className="h-4 w-4" />,
-            badge: '只写',
+            statusDot: false,
+            kbd: '',
           },
           {
             id: 'hooks' as SettingsTab,
@@ -418,7 +457,8 @@ export const SettingsModal: React.FC<Props> = ({
             subtitle: '任务与工具执行前后自动触发本机脚本或合规门控',
             keywords: 'hook lifecycle pre_tool post_turn script gate 钩子 脚本 校验 拦截',
             icon: <Webhook className="h-4 w-4" />,
-            badge: '',
+            statusDot: false,
+            kbd: '',
           },
           {
             id: 'usage' as SettingsTab,
@@ -426,7 +466,8 @@ export const SettingsModal: React.FC<Props> = ({
             subtitle: '轻量 Tool Model 成本分流与本机 Token / 费用仪表盘',
             keywords: 'usage token cost tool model budget 费用 用量 分流 统计 成本',
             icon: <Activity className="h-4 w-4" />,
-            badge: toolModel.enabled ? '分流中' : '',
+            statusDot: false,
+            kbd: '',
           },
           {
             id: 'image' as SettingsTab,
@@ -434,12 +475,13 @@ export const SettingsModal: React.FC<Props> = ({
             subtitle: '学术机制图与配图生成模型参数配置',
             keywords: 'image figure flux gpt-image 生图 绘图 机制图 svg',
             icon: <ImageIcon className="h-4 w-4" />,
-            badge: '',
+            statusDot: false,
+            kbd: '',
           },
         ],
       },
     ],
-    [config?.chat.has_api_key, enabledPoolCount, readyCliCount, privacy.mode, toolModel.enabled],
+    [config?.chat.has_api_key],
   );
 
   const filteredNavGroups = useMemo(() => {
@@ -605,13 +647,18 @@ export const SettingsModal: React.FC<Props> = ({
     setCliAgents((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
   };
 
+  const toggleCliExpand = (id: string) => {
+    setExpandedCliIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
   const addCustomCliAgent = () => {
     const suffix = Math.random().toString(36).slice(2, 6);
+    const id = `custom_${suffix}`;
     setCliAgents((prev) => [
       ...prev,
       {
-        id: `custom_${suffix}`,
-        name: `自定义 CLI Agent`,
+        id,
+        name: '自定义 CLI Agent',
         kind: 'custom',
         executable: '',
         enabled: true,
@@ -632,6 +679,7 @@ export const SettingsModal: React.FC<Props> = ({
         is_local: false,
       },
     ]);
+    setExpandedCliIds((prev) => ({ ...prev, [id]: true }));
   };
 
   const handleRefreshCli = async () => {
@@ -748,7 +796,7 @@ export const SettingsModal: React.FC<Props> = ({
       onSaved(res.config);
       setApiKey('');
       setImgApiKey('');
-      setFeedback({ ok: true, text: '外观、多模型池、CLI 智能体与隐私护盾设置均已保存生效。' });
+      setFeedback({ ok: true, text: '设置已保存生效。' });
     } catch (e: any) {
       setFeedback({ ok: false, text: e.message || '保存失败' });
     } finally {
@@ -774,6 +822,24 @@ export const SettingsModal: React.FC<Props> = ({
     imageModels.length ? true : m.is_image_candidate,
   );
 
+  const renderKeyCombo = (combo: string) => {
+    const parts = combo.split('+').map((s) => s.trim()).filter(Boolean);
+    return (
+      <span className="inline-flex items-center gap-1 shrink-0">
+        {parts.map((part, idx) => (
+          <React.Fragment key={`${part}-${idx}`}>
+            {idx > 0 && (
+              <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                +
+              </span>
+            )}
+            <kbd className="dl-kbd">{part}</kbd>
+          </React.Fragment>
+        ))}
+      </span>
+    );
+  };
+
   return (
     <div
       className={`fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-3 sm:p-5 ${
@@ -790,35 +856,32 @@ export const SettingsModal: React.FC<Props> = ({
           closing ? 'dl-sheet-out' : 'dl-sheet-in'
         }`}
       >
-        {/* 2-Column Settings Shell */}
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
-          {/* Left Searchable Grouped Rail */}
+          {/* Left Navigation Rail */}
           <aside
-            className="sm:w-[236px] shrink-0 flex flex-col border-b sm:border-b-0 sm:border-r select-none"
+            className="sm:w-[228px] shrink-0 flex flex-col border-b sm:border-b-0 sm:border-r select-none"
             style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-sidebar)' }}
           >
-            <div className="px-4 pt-4 pb-2.5 flex items-center justify-between gap-2">
+            <div className="px-4 pt-3.5 pb-2.5 flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-[16px] font-semibold tracking-tight" style={{ color: 'var(--dl-text)' }}>
+                <div className="text-[14.5px] font-semibold tracking-[-0.01em]" style={{ color: 'var(--dl-text)' }}>
                   设置中心
                 </div>
                 <div
                   data-testid="settings-app-version"
-                  className="text-[11px] font-mono mt-0.5"
+                  className="text-[11.5px] font-mono dl-tabular mt-0.5"
                   style={{ color: 'var(--dl-text-muted)' }}
                 >
                   ProbeLab v{appVersion}
                 </div>
               </div>
-              <span className="text-[11px] font-mono px-1.5 py-0.5 rounded-md border shrink-0" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}>
-                Ctrl+,
-              </span>
+              <kbd className="dl-kbd shrink-0">Ctrl+,</kbd>
             </div>
 
-            {/* Instant Settings Filter Bar */}
-            <div className="px-3 pb-3">
+            {/* Instant Search */}
+            <div className="px-3 pb-2.5">
               <div
-                className="flex items-center gap-2 rounded-xl border px-2.5 py-1.5 transition focus-within:border-[var(--dl-accent)]"
+                className="flex items-center gap-2 rounded-lg border h-[30px] px-2.5 dl-interactive focus-within:border-[var(--dl-border-strong)]"
                 style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
               >
                 <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
@@ -827,33 +890,35 @@ export const SettingsModal: React.FC<Props> = ({
                   type="text"
                   value={navSearch}
                   onChange={(e) => setNavSearch(e.target.value)}
-                  placeholder="搜索设置、CLI、隐私…"
-                  className="flex-1 min-w-0 bg-transparent text-[13px] outline-none"
+                  placeholder="搜索设置…"
+                  aria-label="搜索设置"
+                  className="dl-input-bare flex-1 min-w-0 bg-transparent text-[12.5px] outline-none"
                   style={{ color: 'var(--dl-text)' }}
                 />
                 {navSearch && (
                   <button
                     type="button"
+                    aria-label="清空搜索"
                     onClick={() => setNavSearch('')}
                     className="opacity-65 hover:opacity-100"
                     style={{ color: 'var(--dl-text-muted)' }}
                   >
-                    <X className="h-3.5 w-3.5" />
+                    <X className="h-3 w-3" />
                   </button>
                 )}
               </div>
             </div>
 
-            <nav className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-4">
+            <nav className="flex-1 overflow-y-auto px-2 pb-3 space-y-3.5">
               {filteredNavGroups.length === 0 ? (
                 <div className="px-3 py-6 text-center text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                  未找到匹配的设置分组
+                  未找到匹配的设置项
                 </div>
               ) : (
                 filteredNavGroups.map((grp) => (
                   <div key={grp.group} className="space-y-0.5">
                     <div
-                      className="px-2.5 pb-1 text-[11px] font-medium tracking-wide"
+                      className="px-2.5 pb-1 text-[11.5px] font-medium"
                       style={{ color: 'var(--dl-text-muted)' }}
                     >
                       {grp.group}
@@ -865,41 +930,31 @@ export const SettingsModal: React.FC<Props> = ({
                           key={item.id}
                           type="button"
                           onClick={() => setTab(item.id)}
-                          className="dl-interactive relative w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[13.5px] whitespace-nowrap text-left hover:bg-[var(--dl-hover)]"
+                          className="dl-interactive w-full h-[32px] flex items-center justify-between gap-2 px-2.5 rounded-lg text-[13px] whitespace-nowrap text-left hover:bg-[var(--dl-hover)]"
                           style={{
-                            backgroundColor: active ? 'var(--dl-accent-soft)' : 'transparent',
+                            backgroundColor: active ? 'var(--dl-sel)' : 'transparent',
                             color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
                             fontWeight: active ? 500 : 400,
                           }}
                         >
-                          {active && (
+                          <span className="flex items-center gap-2 min-w-0">
                             <span
-                              className="absolute left-0.5 top-2 bottom-2 w-[3px] rounded-full"
-                              style={{ backgroundColor: 'var(--dl-accent)' }}
-                            />
-                          )}
-                          <span className="flex items-center gap-2.5 min-w-0">
-                            <span style={{ color: active ? 'var(--dl-accent)' : 'var(--dl-text-muted)' }}>
+                              className="shrink-0"
+                              style={{ color: active ? 'var(--dl-text)' : 'var(--dl-text-muted)' }}
+                            >
                               {item.icon}
                             </span>
                             <span className="truncate">{item.label}</span>
                           </span>
-                          {item.badge && (
+                          {item.statusDot && (
                             <span
-                              className="text-[10.5px] px-1.5 py-0.5 rounded-full shrink-0"
-                              style={{
-                                backgroundColor:
-                                  item.badge === '待配置'
-                                    ? 'rgba(245, 158, 11, 0.16)'
-                                    : active
-                                      ? 'var(--dl-card)'
-                                      : 'var(--dl-subtle)',
-                                color: item.badge === '待配置' ? '#d97706' : 'var(--dl-text-muted)',
-                              }}
-                            >
-                              {item.badge}
-                            </span>
+                              aria-hidden="true"
+                              title="待配置"
+                              className="h-[6px] w-[6px] rounded-full shrink-0"
+                              style={{ backgroundColor: 'var(--dl-status-warn)' }}
+                            />
                           )}
+                          {item.kbd && <kbd className="dl-kbd shrink-0">{item.kbd}</kbd>}
                         </button>
                       );
                     })}
@@ -909,1482 +964,1366 @@ export const SettingsModal: React.FC<Props> = ({
             </nav>
           </aside>
 
-          {/* Right Settings Detail Column */}
-          <div className="flex-1 min-w-0 flex flex-col">
-            {/* Contextual Sticky Section Header */}
+          {/* Right Settings Content */}
+          <div className="flex-1 min-w-0 flex flex-col" style={{ backgroundColor: 'var(--dl-bg)' }}>
+            {/* Header */}
             <div
-              className="flex items-center justify-between gap-3 px-6 py-4 border-b shrink-0"
+              className="flex items-center justify-between gap-3 px-6 py-3.5 border-b shrink-0"
               style={{ borderColor: 'var(--dl-border)' }}
             >
               <div className="min-w-0">
-                <div className="flex items-center gap-2 text-[16px] font-semibold tracking-tight" style={{ color: 'var(--dl-text)' }}>
-                  <span style={{ color: 'var(--dl-accent)' }}>{activeNavMeta.icon}</span>
+                <div
+                  className="flex items-center gap-2 text-[15px] font-semibold tracking-[-0.01em]"
+                  style={{ color: 'var(--dl-text)' }}
+                >
+                  <span style={{ color: 'var(--dl-text-secondary)' }}>{activeNavMeta.icon}</span>
                   <span>{activeNavMeta.label}</span>
                 </div>
-                <p className="text-[12.5px] mt-0.5 truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                <p className="text-[12px] mt-0.5 truncate" style={{ color: 'var(--dl-text-muted)' }}>
                   {activeNavMeta.subtitle}
                 </p>
               </div>
-              <button
-                type="button"
-                aria-label="关闭设置"
+              <IconButton
+                size="md"
+                label="关闭设置"
+                icon={<X className="h-4 w-4" />}
                 onClick={onClose}
-                className="dl-interactive h-8 w-8 rounded-full flex items-center justify-center hover:bg-[var(--dl-hover)] shrink-0"
-                style={{ color: 'var(--dl-text-secondary)' }}
-              >
-                <X className="h-[18px] w-[18px]" />
-              </button>
+              />
             </div>
 
-            {/* Tab Pane — single centered column (max 880px) with consistent hairline cards */}
-            <div ref={contentScrollRef} className="flex-1 overflow-y-auto px-5 py-5">
+            {/* Scrollable Body */}
+            <div ref={contentScrollRef} className="flex-1 overflow-y-auto px-5 pt-5 pb-6">
               <div key={tab} className="dl-tab-swap max-w-[880px] mx-auto space-y-5">
-            {loadWarning && (
-              <div
-                role="status"
-                className="rounded-lg border px-3.5 py-2 text-[12.5px] dl-status-warn flex items-center justify-between gap-2"
-              >
-                <span>{loadWarning}</span>
-                <button
-                  type="button"
-                  onClick={() => setLoadWarning('')}
-                  className="text-[12px] opacity-75 hover:opacity-100"
-                >
-                  关闭
-                </button>
-              </div>
-            )}
-            {tab === 'appearance' && (
-              <div className="space-y-6">
-                {/* Light / Dark / System */}
-                <section className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                      明暗外观
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => onAppearanceChange('light', { ...DEFAULT_APPEARANCE })}
-                      className="inline-flex items-center gap-1 text-[13px] hover:underline"
-                      style={{ color: 'var(--dl-text-muted)' }}
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" /> 恢复默认纯白
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2.5">
-                    {(
-                      [
-                        ['light', '浅色模式', Sun],
-                        ['dark', '深色模式', Moon],
-                        ['system', '跟随系统', Monitor],
-                      ] as const
-                    ).map(([m, label, Icon]) => {
-                      const active = themeMode === m;
-                      return (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => onAppearanceChange(m, appearance)}
-                          className="flex items-center justify-center gap-2 rounded-xl py-3 px-3 border text-[14px]"
-                          style={{
-                            background: active ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
-                            borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
-                            color: 'var(--dl-text)',
-                            fontWeight: active ? 500 : 400,
-                          }}
-                        >
-                          <Icon className="h-4 w-4" />
-                          <span>{label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-
-                {/* Curated Theme Presets */}
-                <section className="space-y-2.5">
-                  <h3 className="text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                    精选主题配色
-                  </h3>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                    {THEME_PRESETS.map((p) => {
-                      const active = appearance.preset === p.id;
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => applyPreset(p.id)}
-                          className="rounded-xl p-3.5 border text-left space-y-2.5 hover:border-[var(--dl-border-strong)]"
-                          style={{
-                            backgroundColor: active ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
-                            borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
-                            color: 'var(--dl-text)',
-                          }}
-                        >
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-1.5">
-                              {p.swatches.map((hex, idx) => (
-                                <span
-                                  key={idx}
-                                  className="h-4 w-4 rounded-full border border-black/15"
-                                  style={{ backgroundColor: hex }}
-                                />
-                              ))}
-                            </div>
-                            {active && <Check className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />}
-                          </div>
-                          <div>
-                            <div className="text-[14px] font-medium" style={{ color: 'var(--dl-text)' }}>
-                              {p.name}
-                            </div>
-                            <div className="text-[12px] mt-0.5 leading-snug" style={{ color: 'var(--dl-text-muted)' }}>
-                              {p.desc}
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-
-                {/* Custom Accent Color Picker */}
-                <section className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                      自定义强调色
-                    </h3>
-                    <span className="font-mono text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
-                      {appearance.accent_color.toUpperCase()}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    {ACCENT_SWATCHES.map((sw) => {
-                      const active = appearance.accent_color.toLowerCase() === sw.color.toLowerCase();
-                      return (
-                        <button
-                          key={sw.color}
-                          type="button"
-                          title={sw.label}
-                          onClick={() => updateAppearance({ accent_color: sw.color, preset: 'custom' })}
-                          className="h-8 w-8 rounded-full flex items-center justify-center transition-colors border border-transparent hover:border-[var(--dl-border-strong)]"
-                          style={{
-                            backgroundColor: sw.color,
-                            boxShadow: active ? `0 0 0 2px var(--dl-card), 0 0 0 4px ${sw.color}` : undefined,
-                          }}
-                        >
-                          {active && <Check className="h-4 w-4 text-white" />}
-                        </button>
-                      );
-                    })}
-                    <label
-                      className="inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-[13px] cursor-pointer hover:bg-[var(--dl-hover)]"
-                      style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
-                    >
-                      <input
-                        type="color"
-                        value={appearance.accent_color}
-                        onChange={(e) => updateAppearance({ accent_color: e.target.value, preset: 'custom' })}
-                        className="h-5 w-5 rounded cursor-pointer border-0 bg-transparent p-0"
-                      />
-                      <span>调色盘自选</span>
-                    </label>
-                  </div>
-                </section>
-
-                {/* Surface Tint + Custom Background */}
-                <section className="space-y-2.5">
-                  <h3 className="text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                    画布背景底色
-                  </h3>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {(
-                      [
-                        ['pure', '纯净底色'],
-                        ['soft', '柔和微灰'],
-                        ['warm', '温润护眼'],
-                        ['custom', '自定义底色'],
-                      ] as const
-                    ).map(([id, label]) => {
-                      const active = appearance.surface_tint === id;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          onClick={() => updateAppearance({ surface_tint: id, preset: 'custom' })}
-                          className="rounded-xl px-3.5 py-2 text-[13.5px] border"
-                          style={{
-                            background: active ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
-                            borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
-                            color: 'var(--dl-text)',
-                            fontWeight: active ? 500 : 400,
-                          }}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                    {appearance.surface_tint === 'custom' && (
-                      <label
-                        className="inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-[13px] cursor-pointer"
-                        style={{ borderColor: 'var(--dl-border-strong)' }}
-                      >
-                        <input
-                          type="color"
-                          value={appearance.custom_bg || '#ffffff'}
-                          onChange={(e) => updateAppearance({ custom_bg: e.target.value, surface_tint: 'custom', preset: 'custom' })}
-                          className="h-5 w-5 border-0 bg-transparent p-0 cursor-pointer"
-                        />
-                        <span className="font-mono">{(appearance.custom_bg || '#ffffff').toUpperCase()}</span>
-                      </label>
-                    )}
-                  </div>
-                </section>
-
-                {/* Font Scale */}
-                <section className="space-y-2.5">
-                  <h3 className="text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                    界面文字大小
-                  </h3>
-                  <div className="grid grid-cols-3 gap-2">
-                    {(
-                      [
-                        ['compact', '紧凑 (14.5px)'],
-                        ['normal', '标准 (15.5px)'],
-                        ['comfortable', '舒展大字 (16.5px)'],
-                      ] as const
-                    ).map(([scale, label]) => {
-                      const active = appearance.font_scale === scale;
-                      return (
-                        <button
-                          key={scale}
-                          type="button"
-                          onClick={() => updateAppearance({ font_scale: scale })}
-                          className="rounded-xl py-2.5 px-3 text-[13.5px] border"
-                          style={{
-                            background: active ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
-                            borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
-                            color: 'var(--dl-text)',
-                            fontWeight: active ? 500 : 400,
-                          }}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-
-                {/* Brand & Slogan + Splash Animation */}
-                <section className="space-y-3 pt-2 border-t" style={{ borderColor: 'var(--dl-border)' }}>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <label className="block space-y-1.5">
-                      <span className="text-[13.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                        品牌标题
-                      </span>
-                      <input
-                        value={appearance.brand_name}
-                        onChange={(e) => updateAppearance({ brand_name: e.target.value })}
-                        placeholder="ProbeLab"
-                        className={inputCls}
-                      />
-                    </label>
-                    <label className="block space-y-1.5">
-                      <span className="text-[13.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                        首页欢迎语
-                      </span>
-                      <input
-                        value={appearance.hero_slogan}
-                        onChange={(e) => updateAppearance({ hero_slogan: e.target.value })}
-                        placeholder="严谨、可复现的科研工作台"
-                        className={inputCls}
-                      />
-                    </label>
-                  </div>
-
-                  <div
-                    className="rounded-xl p-4 border flex flex-wrap items-center justify-between gap-3"
-                    style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-subtle)' }}
+                {loadWarning && (
+                  <StatusBanner
+                    appearance="inline"
+                    variant="warning"
+                    onDismiss={() => setLoadWarning('')}
                   >
-                    <div className="space-y-0.5">
-                      <div className="text-[14px] font-medium flex items-center gap-2" style={{ color: 'var(--dl-text)' }}>
-                        <SlidersHorizontal className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
-                        启动过渡画面
-                      </div>
-                      <div className="text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                        默认关闭，开启后在应用启动时显示简洁淡入标题
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={onReplaySplash}
-                        className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[13px] transition hover:bg-[var(--dl-hover)]"
-                        style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
-                      >
-                        <Play className="h-3.5 w-3.5" /> 预览动画
-                      </button>
-                      <input
-                        type="checkbox"
-                        checked={appearance.splash_enabled}
-                        onChange={(e) => updateAppearance({ splash_enabled: e.target.checked })}
-                        className="h-4 w-4 cursor-pointer"
-                        style={{ accentColor: 'var(--dl-accent)' }}
-                      />
-                    </div>
-                  </div>
-                </section>
-              </div>
-            )}
-
-            {tab === 'chat' && (
-              <div className="space-y-4">
-                <div>
-                  <h3 className="text-[15.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                    科研对话与推理大模型
-                  </h3>
-                  <p className="text-[13.5px] mt-1" style={{ color: 'var(--dl-text-muted)' }}>
-                    兼容 OpenAI / Anthropic 接口，支持云端中转及用户自备本机 OpenAI 兼容服务。
-                  </p>
-                  <div
-                    data-testid="local-openai-hint"
-                    className="mt-2.5 rounded-xl border px-3 py-2 text-[12px] leading-relaxed"
-                    style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
-                  >
-                    <strong style={{ color: 'var(--dl-text)' }}>连接自备本机服务（如 llama.cpp / Ollama）：</strong>
-                    先自行启动本地 OpenAI 兼容服务（例如 <span className="font-mono">llama-server --host 127.0.0.1 --port 8080</span>），
-                    再将下方接口协议设为「OpenAI 兼容」、API Base URL 填为{' '}
-                    <span className="font-mono">http://127.0.0.1:8080/v1</span>（Ollama 默认{' '}
-                    <span className="font-mono">http://127.0.0.1:11434/v1</span>）并填写对应模型 ID（本机回环地址的 API Key 可留空）。便携包不包含任何模型权重或推理程序。
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <label className="block space-y-1.5">
-                    <span className="text-[13.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                      接口协议
-                    </span>
-                    <select
-                      value={providerType}
-                      onChange={(e) => setProviderType(e.target.value as 'openai' | 'anthropic')}
-                      className={inputCls}
-                    >
-                      <option value="openai">OpenAI 兼容</option>
-                      <option value="anthropic">Anthropic 兼容</option>
-                    </select>
-                  </label>
-                  <label className="sm:col-span-2 block space-y-1.5">
-                    <span className="text-[13.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                      API Base URL
-                    </span>
-                    <input
-                      value={baseUrl}
-                      onChange={(e) => setBaseUrl(e.target.value)}
-                      placeholder="https://api.openai.com/v1"
-                      className={`${inputCls} font-mono`}
-                    />
-                  </label>
-                </div>
-
-                <label className="block space-y-1.5">
-                  <span className="text-[13.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                    API Key
-                    {config?.chat.has_api_key && (
-                      <span className="ml-2 text-emerald-600 dark:text-emerald-400">
-                        已保存（{config.chat.api_key_preview}，留空保持不变）
-                      </span>
-                    )}
-                  </span>
-                  <input
-                    type="password"
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    placeholder={config?.chat.has_api_key ? '留空保留当前已保存的密钥' : 'sk-...'}
-                    className={`${inputCls} font-mono`}
-                  />
-                </label>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[13.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                        模型 ID
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleFetchModels}
-                        disabled={loadingModels}
-                        className="inline-flex items-center gap-1 text-[13px] hover:underline"
-                        style={{ color: 'var(--dl-accent)' }}
-                      >
-                        {loadingModels ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                        拉取模型列表
-                      </button>
-                    </div>
-                    <input
-                      value={model}
-                      onChange={(e) => setModel(e.target.value)}
-                      placeholder="gpt-4o / claude-sonnet-4-5 / deepseek-reasoner"
-                      className={`${inputCls} font-mono`}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <span className="text-[13.5px] block" style={{ color: 'var(--dl-text-secondary)' }}>
-                      上下文预算与最大轮次
-                    </span>
-                    <div className="flex gap-2">
-                      <select
-                        value={contextWindow}
-                        onChange={(e) => setContextWindow(Number(e.target.value))}
-                        className={inputCls}
-                      >
-                        <option value={128000}>128K</option>
-                        <option value={256000}>256K</option>
-                        <option value={512000}>512K</option>
-                        <option value={1000000}>1M</option>
-                      </select>
-                      <input
-                        type="number"
-                        min={5}
-                        max={160}
-                        value={maxTurns}
-                        onChange={(e) => setMaxTurns(Number(e.target.value))}
-                        className={`${inputCls} w-24`}
-                        title="最大工具执行轮次"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {models.length > 0 && (
-                  <div className="rounded-xl border p-3.5 space-y-2.5" style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-subtle)' }}>
-                    <div className="relative">
-                      <Search className="h-4 w-4 absolute left-3 top-2.5" style={{ color: 'var(--dl-text-muted)' }} />
-                      <input
-                        value={modelSearch}
-                        onChange={(e) => setModelSearch(e.target.value)}
-                        placeholder={`筛选 ${models.length} 个模型…`}
-                        className={`${inputCls} pl-9 py-2`}
-                      />
-                    </div>
-                    <div className="max-h-36 overflow-y-auto flex flex-wrap gap-1.5">
-                      {filteredModels.slice(0, 60).map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => setModel(m.id)}
-                          className="rounded-lg px-2.5 py-1 text-[12.5px] font-mono border transition"
-                          style={{
-                            borderColor: model === m.id ? 'var(--dl-accent)' : 'var(--dl-border)',
-                            background: model === m.id ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
-                            color: 'var(--dl-text)',
-                          }}
-                        >
-                          {m.id}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                    {loadWarning}
+                  </StatusBanner>
                 )}
 
-                <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={handleTest}
-                    disabled={testing || saving}
-                    className="inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-[14px] font-medium transition hover:bg-[var(--dl-hover)]"
-                    style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
-                  >
-                    {testing && <Loader2 className="h-4 w-4 animate-spin" />}
-                    保存并测试连通性
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {tab === 'image' && (
-              <div className="space-y-4">
-                <div className="flex items-start justify-between gap-4">
-                  <div>
-                    <h3 className="text-[15.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                      独立科研生图模型
-                    </h3>
-                    <p className="text-[13.5px] mt-1" style={{ color: 'var(--dl-text-muted)' }}>
-                      与对话推理模型独立双轨运行，切换互不影响。离线光栅图转 SVG 无需 API Key。
-                    </p>
-                  </div>
-                </div>
-
-                <label
-                  className="flex items-center justify-between rounded-xl border p-4 cursor-pointer"
-                  style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-subtle)' }}
-                >
-                  <div>
-                    <div className="text-[14px] font-medium">复用对话模型的 Base URL 与 API Key</div>
-                    <div className="text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
-                      关闭后可单独配置生图接口地址与密钥
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={imgReuse}
-                    onChange={(e) => setImgReuse(e.target.checked)}
-                    className="h-4 w-4"
-                    style={{ accentColor: 'var(--dl-accent)' }}
-                  />
-                </label>
-
-                {!imgReuse && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <label className="block space-y-1.5">
-                      <span className="text-[13.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                        生图 Base URL
-                      </span>
-                      <input
-                        value={imgBaseUrl}
-                        onChange={(e) => setImgBaseUrl(e.target.value)}
-                        placeholder="https://api.openai.com/v1"
-                        className={`${inputCls} font-mono`}
+                {tab === 'appearance' && (
+                  <div className="space-y-5 pb-6">
+                    <SettingsGroup title="外观与配色">
+                      <SettingsRow
+                        title="明暗外观"
+                        description="更改后即时生效"
+                        control={
+                          <SegmentedControl
+                            mode="radiogroup"
+                            size="sm"
+                            ariaLabel="明暗外观"
+                            value={themeMode}
+                            onChange={(v) => onAppearanceChange(v as ThemeMode, appearance)}
+                            options={[
+                              { value: 'light', label: '浅色', icon: <Sun className="h-3.5 w-3.5" /> },
+                              { value: 'dark', label: '深色', icon: <Moon className="h-3.5 w-3.5" /> },
+                              { value: 'system', label: '跟随系统', icon: <Monitor className="h-3.5 w-3.5" /> },
+                            ]}
+                          />
+                        }
                       />
-                    </label>
-                    <label className="block space-y-1.5">
-                      <span className="text-[13.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                        生图 API Key
-                      </span>
-                      <input
-                        type="password"
-                        value={imgApiKey}
-                        onChange={(e) => setImgApiKey(e.target.value)}
-                        placeholder="留空保持不变"
-                        className={`${inputCls} font-mono`}
-                      />
-                    </label>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[13.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                        图像模型 ID
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleFetchImageModels}
-                        disabled={loadingImgModels}
-                        className="inline-flex items-center gap-1 text-[13px] hover:underline"
-                        style={{ color: 'var(--dl-accent)' }}
-                      >
-                        {loadingImgModels ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                        拉取生图模型
-                      </button>
-                    </div>
-                    <input
-                      value={imgModel}
-                      onChange={(e) => setImgModel(e.target.value)}
-                      placeholder="gpt-image-1 / flux-pro / seedream"
-                      className={`${inputCls} font-mono`}
-                    />
-                  </div>
-                  <label className="block space-y-1.5">
-                    <span className="text-[13.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                      默认出图比例
-                    </span>
-                    <select value={imgSize} onChange={(e) => setImgSize(e.target.value)} className={inputCls}>
-                      <option value="1024x1024">1024×1024 (1:1)</option>
-                      <option value="1536x1024">1536×1024 (3:2 横版)</option>
-                      <option value="1024x1536">1024×1536 (2:3 竖版)</option>
-                      <option value="1792x1024">1792×1024 (16:9 宽屏)</option>
-                    </select>
-                  </label>
-                </div>
-
-                {imageCandidates.length > 0 && (
-                  <div className="max-h-32 overflow-y-auto flex flex-wrap gap-1.5 pt-1">
-                    {imageCandidates.slice(0, 60).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setImgModel(m.id)}
-                        className="rounded-lg border px-2.5 py-1 text-[12.5px] font-mono"
-                        style={{
-                          borderColor: imgModel === m.id ? 'var(--dl-accent)' : 'var(--dl-border)',
-                          backgroundColor: imgModel === m.id ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
-                          color: 'var(--dl-text)',
-                        }}
-                      >
-                        {m.id}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {tab === 'pool' && (
-              <div className="space-y-5">
-                <div className="space-y-1.5">
-                  <h3 className="text-[15.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                    多模型讨论池（用于头脑风暴与对话圆桌）
-                  </h3>
-                  <p className="text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                    可同时配置 DeepSeek、GPT、Claude、Gemini、通义千问及本机 Ollama 模型，并分配专属科研研讨角色。
-                  </p>
-                </div>
-
-                {/* One-click Vendor Presets */}
-                <div className="space-y-2">
-                  <div className="text-[13px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
-                    快速添加主流模型预设
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {(config?.vendor_presets || []).map((preset) => (
-                      <button
-                        key={preset.vendor}
-                        type="button"
-                        onClick={() => addPresetModel(preset)}
-                        className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] transition hover:bg-[var(--dl-hover)]"
-                        style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
-                      >
-                        <Plus className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
-                        <span>{preset.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Pool Cards */}
-                {modelPool.length === 0 ? (
-                  <div
-                    className="rounded-xl border border-dashed p-6 text-center space-y-1.5"
-                    style={{ borderColor: 'var(--dl-border-strong)' }}
-                  >
-                    <div className="text-[14px] font-medium" style={{ color: 'var(--dl-text)' }}>
-                      尚未添加扩展模型
-                    </div>
-                    <p className="text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
-                      点击上方按钮即可快速添加 DeepSeek、GPT、Claude 或本机 Ollama，保存后即可在头脑风暴与平时对话中勾选并发讨论。
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {modelPool.map((item) => (
-                      <div
-                        key={item.id}
-                        className="rounded-xl border p-4 space-y-3"
-                        style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)' }}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0 flex-1">
-                            <input
-                              type="checkbox"
-                              checked={item.enabled}
-                              onChange={(e) => updatePoolItem(item.id, { enabled: e.target.checked })}
-                              style={{ accentColor: 'var(--dl-accent)' }}
-                              title="启用参与圆桌讨论"
-                            />
-                            <input
-                              value={item.name}
-                              onChange={(e) => updatePoolItem(item.id, { name: e.target.value })}
-                              placeholder="模型显示名称"
-                              className="bg-transparent text-[14.5px] font-semibold outline-none flex-1 min-w-[140px]"
-                              style={{ color: 'var(--dl-text)' }}
-                            />
-                            {item.is_local && (
-                              <span className="text-[11.5px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                                本机零外发
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1.5">
+                      <SettingsRow
+                        title="主题预设"
+                        description="点击快速切换整套底色与强调色"
+                        below={
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-0.5">
+                            {THEME_PRESETS.map((p) => {
+                              const active = appearance.preset === p.id;
+                              return (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  title={p.desc}
+                                  onClick={() => applyPreset(p.id)}
+                                  className="dl-interactive flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left hover:bg-[var(--dl-hover)]"
+                                  style={{
+                                    backgroundColor: active ? 'var(--dl-sel)' : 'transparent',
+                                    borderColor: active ? 'var(--dl-border-strong)' : 'var(--dl-border-soft)',
+                                    color: 'var(--dl-text)',
+                                  }}
+                                >
+                                  <span className="flex items-center gap-2 min-w-0">
+                                    <span className="flex items-center -space-x-1 shrink-0">
+                                      {p.swatches.map((hex, idx) => (
+                                        <span
+                                          key={idx}
+                                          className="h-3.5 w-3.5 rounded-full border border-black/15"
+                                          style={{ backgroundColor: hex }}
+                                        />
+                                      ))}
+                                    </span>
+                                    <span className="text-[12.5px] font-medium truncate">{p.name}</span>
+                                  </span>
+                                  {active && (
+                                    <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text)' }} />
+                                  )}
+                                </button>
+                              );
+                            })}
                             <button
                               type="button"
-                              disabled={testingPoolId === item.id}
-                              onClick={() => void handleTestPoolItem(item)}
-                              className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12.5px] transition hover:bg-[var(--dl-hover)]"
-                              style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                              onClick={() => onAppearanceChange('light', { ...DEFAULT_APPEARANCE })}
+                              className="dl-interactive flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-[12.5px] hover:bg-[var(--dl-hover)]"
+                              style={{
+                                borderColor: 'var(--dl-border-soft)',
+                                color: 'var(--dl-text-secondary)',
+                              }}
                             >
-                              {testingPoolId === item.id ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <Play className="h-3 w-3" />
-                              )}
-                              测试
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setModelPool((prev) => prev.filter((m) => m.id !== item.id))}
-                              className="p-1.5 rounded-lg hover:text-rose-500 transition"
-                              style={{ color: 'var(--dl-text-muted)' }}
-                              title="移除该模型"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">恢复默认</span>
                             </button>
                           </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          <label className="block space-y-1">
-                            <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                              模型 ID
-                            </span>
-                            <input
-                              value={item.model}
-                              onChange={(e) => updatePoolItem(item.id, { model: e.target.value })}
-                              placeholder="deepseek-reasoner / gpt-4o / claude-3-7-sonnet..."
-                              className={`${inputCls} font-mono !py-2 !text-[13px]`}
-                            />
-                          </label>
-                          <label className="block space-y-1">
-                            <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                              接口协议
-                            </span>
-                            <select
-                              value={item.provider_type}
-                              onChange={(e) =>
-                                updatePoolItem(item.id, {
-                                  provider_type: e.target.value as 'openai' | 'anthropic',
+                        }
+                      />
+                      <SettingsRow
+                        title="自定义强调色"
+                        description={
+                          <span className="font-mono dl-tabular">{appearance.accent_color.toUpperCase()}</span>
+                        }
+                        control={
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            {ACCENT_SWATCHES.map((sw) => {
+                              const active = appearance.accent_color.toLowerCase() === sw.color.toLowerCase();
+                              return (
+                                <button
+                                  key={sw.color}
+                                  type="button"
+                                  title={sw.label}
+                                  aria-label={`强调色：${sw.label}`}
+                                  onClick={() => updateAppearance({ accent_color: sw.color, preset: 'custom' })}
+                                  className="h-6 w-6 rounded-full flex items-center justify-center border border-black/15 dark:border-white/20"
+                                  style={{
+                                    backgroundColor: sw.color,
+                                    boxShadow: active ? `0 0 0 2px var(--dl-card), 0 0 0 3.5px ${sw.color}` : undefined,
+                                  }}
+                                >
+                                  {active && <Check className="h-3 w-3 text-white" />}
+                                </button>
+                              );
+                            })}
+                            <label
+                              className="dl-btn dl-btn-sm dl-btn-outline cursor-pointer ml-1"
+                              title="打开系统调色盘"
+                            >
+                              <input
+                                type="color"
+                                value={appearance.accent_color}
+                                onChange={(e) => updateAppearance({ accent_color: e.target.value, preset: 'custom' })}
+                                className="h-3.5 w-3.5 rounded cursor-pointer border-0 bg-transparent p-0"
+                              />
+                              <span>自选</span>
+                            </label>
+                          </div>
+                        }
+                      />
+                      <SettingsRow
+                        title="画布背景底色"
+                        description="调整阅读区域底色倾向"
+                        control={
+                          <div className="flex items-center gap-2">
+                            <SegmentedControl
+                              mode="radiogroup"
+                              size="sm"
+                              ariaLabel="画布背景底色"
+                              value={appearance.surface_tint}
+                              onChange={(v) =>
+                                updateAppearance({
+                                  surface_tint: v as AppearanceSettings['surface_tint'],
+                                  preset: 'custom',
                                 })
                               }
-                              className={`${inputCls} !py-2 !text-[13px]`}
-                            >
-                              <option value="openai">OpenAI 兼容 (DeepSeek/GPT/Gemini/Ollama)</option>
-                              <option value="anthropic">Anthropic (Claude)</option>
-                            </select>
-                          </label>
-                          <label className="block space-y-1">
-                            <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                              Base URL
-                            </span>
-                            <input
-                              value={item.base_url}
-                              onChange={(e) => updatePoolItem(item.id, { base_url: e.target.value })}
-                              className={`${inputCls} font-mono !py-2 !text-[13px]`}
+                              options={[
+                                { value: 'pure', label: '纯净' },
+                                { value: 'soft', label: '微灰' },
+                                { value: 'warm', label: '暖白' },
+                                { value: 'custom', label: '自定义' },
+                              ]}
                             />
-                          </label>
-                          <label className="block space-y-1">
-                            <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                              API Key {item.has_api_key ? `(${item.api_key_preview || '已保存/本机免填'})` : ''}
-                            </span>
-                            <input
-                              type="password"
-                              value={item.api_key || ''}
-                              onChange={(e) => updatePoolItem(item.id, { api_key: e.target.value })}
-                              placeholder={item.is_local ? '本机模型无需密钥' : item.has_api_key ? '留空保持已保存密钥' : 'sk-...'}
-                              className={`${inputCls} font-mono !py-2 !text-[13px]`}
-                            />
-                          </label>
-                        </div>
+                            {appearance.surface_tint === 'custom' && (
+                              <label
+                                className="inline-flex items-center gap-1.5 rounded-md border h-[28px] px-2 text-[12px] cursor-pointer"
+                                style={{ borderColor: 'var(--dl-border)' }}
+                              >
+                                <input
+                                  type="color"
+                                  value={appearance.custom_bg || '#ffffff'}
+                                  onChange={(e) =>
+                                    updateAppearance({
+                                      custom_bg: e.target.value,
+                                      surface_tint: 'custom',
+                                      preset: 'custom',
+                                    })
+                                  }
+                                  className="h-4 w-4 border-0 bg-transparent p-0 cursor-pointer"
+                                />
+                                <span className="font-mono dl-tabular text-[11.5px]">
+                                  {(appearance.custom_bg || '#ffffff').toUpperCase()}
+                                </span>
+                              </label>
+                            )}
+                          </div>
+                        }
+                      />
+                    </SettingsGroup>
 
-                        <label className="block space-y-1">
-                          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                            圆桌研讨角色设定
-                          </span>
-                          <input
-                            value={item.role_hint}
-                            onChange={(e) => updatePoolItem(item.id, { role_hint: e.target.value })}
-                            placeholder="如：深度数学推演 / 严苛同行评议 / 跨学科机理创新"
-                            className={`${inputCls} !py-2 !text-[13px]`}
+                    <SettingsGroup title="排版与启动">
+                      <SettingsRow
+                        title="界面文字大小"
+                        description="全局基础字号缩放"
+                        control={
+                          <SegmentedControl
+                            mode="radiogroup"
+                            size="sm"
+                            ariaLabel="界面文字大小"
+                            value={appearance.font_scale}
+                            onChange={(v) =>
+                              updateAppearance({ font_scale: v as AppearanceSettings['font_scale'] })
+                            }
+                            options={[
+                              { value: 'compact', label: '紧凑' },
+                              { value: 'normal', label: '标准' },
+                              { value: 'comfortable', label: '舒展' },
+                            ]}
                           />
-                        </label>
-                      </div>
-                    ))}
+                        }
+                      />
+                      <SettingsRow
+                        title="启动过渡画面"
+                        description="默认关闭；开启后启动时显示简洁淡入标题"
+                        control={
+                          <div className="flex items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={onReplaySplash}
+                              className="dl-btn dl-btn-sm dl-btn-outline"
+                            >
+                              <Play className="h-3 w-3" />
+                              <span>预览</span>
+                            </button>
+                            <ToggleSwitch
+                              checked={appearance.splash_enabled}
+                              onChange={(checked) => updateAppearance({ splash_enabled: checked })}
+                              ariaLabel="启用启动过渡画面"
+                            />
+                          </div>
+                        }
+                      />
+                    </SettingsGroup>
+
+                    <SettingsGroup title="品牌与欢迎语">
+                      <SettingsRow
+                        title="工作台标题"
+                        control={
+                          <input
+                            value={appearance.brand_name}
+                            onChange={(e) => updateAppearance({ brand_name: e.target.value })}
+                            placeholder="ProbeLab"
+                            className={`${fieldCls} w-[200px] sm:w-[240px]`}
+                          />
+                        }
+                      />
+                      <SettingsRow
+                        title="首页欢迎语"
+                        control={
+                          <input
+                            value={appearance.hero_slogan}
+                            onChange={(e) => updateAppearance({ hero_slogan: e.target.value })}
+                            placeholder="严谨、可复现的科研工作台"
+                            className={`${fieldCls} w-[220px] sm:w-[300px]`}
+                          />
+                        }
+                      />
+                    </SettingsGroup>
                   </div>
                 )}
-              </div>
-            )}
 
-            {tab === 'cli' && (
-              <div className="space-y-5">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <h3 className="text-[15.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                      本机 CLI 智能体与科学计算桥接
-                    </h3>
-                    <p className="text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                      直接在 ProbeLab 输入框与头脑风暴圆桌中调用本机 Claude Code、Codex、OpenCode、AGY、Pi 等 CLI，可留空复用本机登录或填写独立 API Key；CLI 调起 DFT / MD / PyMOL 等本机工具生成的图件与结构将自动同步到右侧分屏预览。
+                {tab === 'chat' && (
+                  <div className="space-y-5 pb-6">
+                    <p
+                      data-testid="local-openai-hint"
+                      className="px-[15px] text-[12px] leading-relaxed"
+                      style={{ color: 'var(--dl-text-muted)' }}
+                    >
+                      兼容 OpenAI / Anthropic 接口及自备本机服务（如 llama.cpp / Ollama）：本地地址填{' '}
+                      <span className="font-mono">http://127.0.0.1:8080/v1</span>（Ollama 默认{' '}
+                      <span className="font-mono">http://127.0.0.1:11434/v1</span>，API Key 可留空）；便携包不包含模型权重或推理程序。
                     </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={refreshingCli}
-                      onClick={() => void handleRefreshCli()}
-                      className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[13px] transition hover:bg-[var(--dl-hover)]"
-                      style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
-                    >
-                      <RefreshCw className={`h-3.5 w-3.5 ${refreshingCli ? 'animate-spin' : ''}`} />
-                      重新探测
-                    </button>
-                    <button
-                      type="button"
-                      onClick={addCustomCliAgent}
-                      className="dl-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[13px] font-medium whitespace-nowrap"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      自定义 CLI
-                    </button>
-                  </div>
-                </div>
 
-                {/* ProbeLab Bridge Info Banner */}
-                <div
-                  className="rounded-xl border p-3.5 space-y-1.5 text-[12.5px]"
-                  style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
-                >
-                  <div className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-                    <Terminal className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
-                    ProbeLab Bridge 已启用（自动向 CLI 进程注入桥接上下文）
-                  </div>
-                  <div className="font-mono text-[12px] leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
-                    工作区 `.probelab/bridge.json` · 文献检索 `/api/bridge/literature` · 产物推送 `/api/bridge/artifacts` · 隐私脱敏 `/api/bridge/privacy/sanitize`
-                  </div>
-                </div>
-
-                <div className="space-y-3">
-                  {cliAgents.map((agent) => (
-                    <div
-                      key={agent.id}
-                      className="rounded-xl border p-4 space-y-3"
-                      style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)' }}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0 flex-1">
-                          <input
-                            type="checkbox"
-                            checked={agent.enabled}
-                            onChange={(e) => updateCliItem(agent.id, { enabled: e.target.checked })}
-                            style={{ accentColor: 'var(--dl-accent)' }}
-                            title="在模型选择器与圆桌中启用"
-                          />
-                          <input
-                            value={agent.name}
-                            onChange={(e) => updateCliItem(agent.id, { name: e.target.value })}
-                            className="bg-transparent text-[14.5px] font-semibold outline-none min-w-[120px]"
-                            style={{ color: 'var(--dl-text)' }}
-                          />
-                          <span
-                            className={`text-[11.5px] px-2 py-0.5 rounded-full ${
-                              agent.detected
-                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                            }`}
+                    <SettingsGroup title="接口与鉴权">
+                      <SettingsRow
+                        title="接口协议"
+                        control={
+                          <select
+                            value={providerType}
+                            onChange={(e) => setProviderType(e.target.value as 'openai' | 'anthropic')}
+                            className={`${fieldCls} w-[190px]`}
                           >
-                            {agent.detected ? `已探测 ${agent.version || ''}` : '未检测到'}
-                          </span>
-                        </div>
+                            <option value="openai">OpenAI 兼容</option>
+                            <option value="anthropic">Anthropic 兼容</option>
+                          </select>
+                        }
+                      />
+                      <SettingsRow
+                        title="API Base URL"
+                        control={
+                          <input
+                            value={baseUrl}
+                            onChange={(e) => setBaseUrl(e.target.value)}
+                            placeholder="https://api.openai.com/v1"
+                            className={`${fieldCls} font-mono w-[240px] sm:w-[340px]`}
+                          />
+                        }
+                      />
+                      <SettingsRow
+                        title="API Key"
+                        badge={
+                          config?.chat.has_api_key ? (
+                            <Badge variant="ok" size="sm" mono>
+                              已保存 {config.chat.api_key_preview}
+                            </Badge>
+                          ) : undefined
+                        }
+                        description={config?.chat.has_api_key ? '留空保持当前已保存密钥' : '本机回环地址可留空'}
+                        control={
+                          <input
+                            type="password"
+                            value={apiKey}
+                            onChange={(e) => setApiKey(e.target.value)}
+                            placeholder={config?.chat.has_api_key ? '••••••••' : 'sk-...'}
+                            className={`${fieldCls} font-mono w-[240px] sm:w-[340px]`}
+                          />
+                        }
+                      />
+                      <SettingsRow
+                        title="模型 ID"
+                        control={
+                          <div className="flex items-center gap-2">
+                            <input
+                              value={model}
+                              onChange={(e) => setModel(e.target.value)}
+                              placeholder="gpt-4o"
+                              className={`${fieldCls} font-mono w-[180px] sm:w-[230px]`}
+                            />
+                            <button
+                              type="button"
+                              onClick={handleFetchModels}
+                              disabled={loadingModels}
+                              className="dl-btn dl-btn-sm dl-btn-outline shrink-0"
+                            >
+                              {loadingModels ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <RefreshCw className="h-3.5 w-3.5" />
+                              )}
+                              <span>拉取</span>
+                            </button>
+                          </div>
+                        }
+                        below={
+                          models.length > 0 ? (
+                            <div className="pt-1 space-y-2">
+                              <div className="relative">
+                                <Search
+                                  className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                                  style={{ color: 'var(--dl-text-muted)' }}
+                                />
+                                <input
+                                  value={modelSearch}
+                                  onChange={(e) => setModelSearch(e.target.value)}
+                                  placeholder={`筛选 ${models.length} 个模型…`}
+                                  className={`${fieldCls} pl-8`}
+                                />
+                              </div>
+                              <div className="max-h-36 overflow-y-auto flex flex-wrap gap-1.5">
+                                {filteredModels.slice(0, 60).map((m) => (
+                                  <button
+                                    key={m.id}
+                                    type="button"
+                                    onClick={() => setModel(m.id)}
+                                    className="dl-interactive rounded-md px-2 py-1 text-[12px] font-mono border"
+                                    style={{
+                                      borderColor: model === m.id ? 'var(--dl-border-strong)' : 'var(--dl-border-soft)',
+                                      backgroundColor: model === m.id ? 'var(--dl-sel)' : 'transparent',
+                                      color: 'var(--dl-text)',
+                                    }}
+                                  >
+                                    {m.id}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          ) : undefined
+                        }
+                      />
+                    </SettingsGroup>
 
+                    <SettingsGroup title="推理参数与测试">
+                      <SettingsRow
+                        title="上下文窗口（Tokens）"
+                        description="控制单次推理可装载的对话与文件上下文上限"
+                        control={
+                          <select
+                            value={contextWindow}
+                            onChange={(e) => setContextWindow(Number(e.target.value))}
+                            className={`${fieldCls} w-[132px] dl-tabular`}
+                          >
+                            <option value={128000}>128K</option>
+                            <option value={256000}>256K</option>
+                            <option value={512000}>512K</option>
+                            <option value={1000000}>1M</option>
+                          </select>
+                        }
+                      />
+                      <SettingsRow
+                        title="最大推理轮次"
+                        description="单次任务允许连续调用工具的最大回合数（5–160）"
+                        control={
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min={5}
+                              max={160}
+                              value={maxTurns}
+                              onChange={(e) => setMaxTurns(Number(e.target.value))}
+                              className={`${fieldCls} w-[82px] text-right font-mono dl-tabular`}
+                              aria-label="最大推理轮次"
+                            />
+                            <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                              轮
+                            </span>
+                          </div>
+                        }
+                      />
+                      <SettingsRow
+                        title="连通性测试"
+                        description="自动保存当前表单并发送一次轻量健康探测"
+                        control={
+                          <button
+                            type="button"
+                            onClick={handleTest}
+                            disabled={testing || saving}
+                            className="dl-btn dl-btn-sm dl-btn-outline"
+                          >
+                            {testing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                            <span>保存并测试</span>
+                          </button>
+                        }
+                      />
+                    </SettingsGroup>
+                  </div>
+                )}
+
+                {tab === 'image' && (
+                  <div className="space-y-5 pb-6">
+                    <SettingsGroup
+                      title="凭证与接口"
+                      description="与对话推理模型双轨独立运行；离线光栅图转 SVG 无需 API Key。"
+                    >
+                      <SettingsRow
+                        title="复用对话模型凭证"
+                        description="关闭后可单独配置生图接口 Base URL 与 API Key"
+                        control={
+                          <ToggleSwitch
+                            checked={imgReuse}
+                            onChange={setImgReuse}
+                            ariaLabel="复用对话模型凭证"
+                          />
+                        }
+                      />
+                      {!imgReuse && (
+                        <>
+                          <SettingsRow
+                            title="生图 Base URL"
+                            control={
+                              <input
+                                value={imgBaseUrl}
+                                onChange={(e) => setImgBaseUrl(e.target.value)}
+                                placeholder="https://api.openai.com/v1"
+                                className={`${fieldCls} font-mono w-[240px] sm:w-[320px]`}
+                              />
+                            }
+                          />
+                          <SettingsRow
+                            title="生图 API Key"
+                            description="留空保持当前已保存密钥"
+                            control={
+                              <input
+                                type="password"
+                                value={imgApiKey}
+                                onChange={(e) => setImgApiKey(e.target.value)}
+                                placeholder="••••••••"
+                                className={`${fieldCls} font-mono w-[240px] sm:w-[320px]`}
+                              />
+                            }
+                          />
+                        </>
+                      )}
+                    </SettingsGroup>
+
+                    <SettingsGroup title="模型与默认参数">
+                      <SettingsRow
+                        title="图像模型 ID"
+                        control={
+                          <div className="flex items-center gap-2">
+                            <input
+                              value={imgModel}
+                              onChange={(e) => setImgModel(e.target.value)}
+                              placeholder="gpt-image-1"
+                              className={`${fieldCls} font-mono w-[180px] sm:w-[230px]`}
+                            />
+                            <button
+                              type="button"
+                              onClick={handleFetchImageModels}
+                              disabled={loadingImgModels}
+                              className="dl-btn dl-btn-sm dl-btn-outline shrink-0"
+                            >
+                              {loadingImgModels ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <RefreshCw className="h-3.5 w-3.5" />
+                              )}
+                              <span>拉取</span>
+                            </button>
+                          </div>
+                        }
+                        below={
+                          imageCandidates.length > 0 ? (
+                            <div className="max-h-32 overflow-y-auto flex flex-wrap gap-1.5 pt-1">
+                              {imageCandidates.slice(0, 60).map((m) => (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  onClick={() => setImgModel(m.id)}
+                                  className="dl-interactive rounded-md border px-2 py-1 text-[12px] font-mono"
+                                  style={{
+                                    borderColor: imgModel === m.id ? 'var(--dl-border-strong)' : 'var(--dl-border-soft)',
+                                    backgroundColor: imgModel === m.id ? 'var(--dl-sel)' : 'transparent',
+                                    color: 'var(--dl-text)',
+                                  }}
+                                >
+                                  {m.id}
+                                </button>
+                              ))}
+                            </div>
+                          ) : undefined
+                        }
+                      />
+                      <SettingsRow
+                        title="默认出图比例"
+                        control={
+                          <select
+                            value={imgSize}
+                            onChange={(e) => setImgSize(e.target.value)}
+                            className={`${fieldCls} w-[190px] dl-tabular`}
+                          >
+                            <option value="1024x1024">1024×1024 (1:1)</option>
+                            <option value="1536x1024">1536×1024 (3:2 横版)</option>
+                            <option value="1024x1536">1024×1536 (2:3 竖版)</option>
+                            <option value="1792x1024">1792×1024 (16:9 宽屏)</option>
+                          </select>
+                        }
+                      />
+                    </SettingsGroup>
+                  </div>
+                )}
+
+                {tab === 'pool' && (
+                  <div className="space-y-5 pb-6">
+                    <SettingsGroup
+                      title="快速添加主流预设"
+                      description="支持 DeepSeek、GPT、Claude、Gemini、通义千问及本机 Ollama，保存后可用于圆桌讨论。"
+                    >
+                      <SettingsRow
+                        title="厂商预设"
+                        below={
+                          <div className="flex flex-wrap gap-1.5">
+                            {(config?.vendor_presets || []).map((preset) => (
+                              <button
+                                key={preset.vendor}
+                                type="button"
+                                onClick={() => addPresetModel(preset)}
+                                className="dl-btn dl-btn-sm dl-btn-outline"
+                              >
+                                <Plus className="h-3 w-3" />
+                                <span>{preset.label}</span>
+                              </button>
+                            ))}
+                          </div>
+                        }
+                      />
+                    </SettingsGroup>
+
+                    <SettingsGroup
+                      title="已配置模型"
+                      note={modelPool.length > 0 ? `${modelPool.length} 个` : undefined}
+                    >
+                      {modelPool.length === 0 ? (
+                        <EmptyState
+                          compact
+                          icon={<Users className="h-5 w-5" />}
+                          title="尚未添加扩展模型"
+                          description="点击上方厂商预设快速添加，保存后即可在头脑风暴与对话中并发讨论。"
+                        />
+                      ) : (
+                        <div className="dl-hairline-list">
+                          {modelPool.map((item) => (
+                            <div key={item.id} className="px-[14px] py-3 space-y-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                  <ToggleSwitch
+                                    checked={item.enabled}
+                                    onChange={(checked) => updatePoolItem(item.id, { enabled: checked })}
+                                    ariaLabel={`启用 ${item.name}`}
+                                  />
+                                  <input
+                                    value={item.name}
+                                    onChange={(e) => updatePoolItem(item.id, { name: e.target.value })}
+                                    placeholder="模型显示名称"
+                                    className="bg-transparent text-[13.5px] font-medium outline-none flex-1 min-w-[140px]"
+                                    style={{ color: 'var(--dl-text)' }}
+                                  />
+                                  {item.is_local && (
+                                    <Badge variant="ok" size="sm">
+                                      本机
+                                    </Badge>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={testingPoolId === item.id}
+                                    onClick={() => void handleTestPoolItem(item)}
+                                    className="dl-btn dl-btn-sm dl-btn-outline"
+                                  >
+                                    {testingPoolId === item.id ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                      <Play className="h-3 w-3" />
+                                    )}
+                                    <span>测试</span>
+                                  </button>
+                                  <IconButton
+                                    size="sm"
+                                    danger
+                                    label={`移除 ${item.name}`}
+                                    icon={<Trash2 className="h-3.5 w-3.5" />}
+                                    onClick={() => setModelPool((prev) => prev.filter((m) => m.id !== item.id))}
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pl-[42px]">
+                                <label className="block space-y-1">
+                                  <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                    模型 ID
+                                  </span>
+                                  <input
+                                    value={item.model}
+                                    onChange={(e) => updatePoolItem(item.id, { model: e.target.value })}
+                                    placeholder="deepseek-reasoner / gpt-4o"
+                                    className={`${fieldCls} font-mono`}
+                                  />
+                                </label>
+                                <label className="block space-y-1">
+                                  <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                    接口协议
+                                  </span>
+                                  <select
+                                    value={item.provider_type}
+                                    onChange={(e) =>
+                                      updatePoolItem(item.id, {
+                                        provider_type: e.target.value as 'openai' | 'anthropic',
+                                      })
+                                    }
+                                    className={fieldCls}
+                                  >
+                                    <option value="openai">OpenAI 兼容</option>
+                                    <option value="anthropic">Anthropic</option>
+                                  </select>
+                                </label>
+                                <label className="block space-y-1">
+                                  <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                    Base URL
+                                  </span>
+                                  <input
+                                    value={item.base_url}
+                                    onChange={(e) => updatePoolItem(item.id, { base_url: e.target.value })}
+                                    className={`${fieldCls} font-mono`}
+                                  />
+                                </label>
+                                <label className="block space-y-1">
+                                  <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                    API Key {item.has_api_key ? `(${item.api_key_preview || '已保存'})` : ''}
+                                  </span>
+                                  <input
+                                    type="password"
+                                    value={item.api_key || ''}
+                                    onChange={(e) => updatePoolItem(item.id, { api_key: e.target.value })}
+                                    placeholder={item.is_local ? '本机免填' : item.has_api_key ? '留空保持' : 'sk-...'}
+                                    className={`${fieldCls} font-mono`}
+                                  />
+                                </label>
+                                <label className="block space-y-1 sm:col-span-2">
+                                  <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                    圆桌研讨角色设定
+                                  </span>
+                                  <input
+                                    value={item.role_hint}
+                                    onChange={(e) => updatePoolItem(item.id, { role_hint: e.target.value })}
+                                    placeholder="如：深度数学推演 / 严苛同行评议"
+                                    className={fieldCls}
+                                  />
+                                </label>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </SettingsGroup>
+                  </div>
+                )}
+
+                {tab === 'cli' && (
+                  <div className="space-y-5 pb-6">
+                    <p className="px-[15px] text-[12px] leading-relaxed" style={{ color: 'var(--dl-text-muted)' }}>
+                      Bridge 自动注入 <span className="font-mono">.probelab/bridge.json</span>（文献检索、产物推送与隐私脱敏端点）。可留空复用本机登录，或展开条目覆盖模型与密钥。
+                    </p>
+
+                    <SettingsGroup
+                      title="本机 CLI 智能体"
+                      note={`${readyCliCount}/${cliAgents.length} 就绪`}
+                      actions={
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            disabled={testingCliId === agent.id}
-                            onClick={() => void handleTestCli(agent)}
-                            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12.5px] hover:bg-[var(--dl-hover)]"
-                            style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                            disabled={refreshingCli}
+                            onClick={() => void handleRefreshCli()}
+                            className="dl-btn dl-btn-sm dl-btn-outline"
                           >
-                            {testingCliId === agent.id ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Play className="h-3 w-3" />
-                            )}
-                            探测
+                            <RefreshCw className={`h-3 w-3 ${refreshingCli ? 'animate-spin' : ''}`} />
+                            <span>重新探测</span>
                           </button>
-                          {agent.kind === 'custom' && (
-                            <button
-                              type="button"
-                              onClick={() => setCliAgents((prev) => prev.filter((a) => a.id !== agent.id))}
-                              className="p-1.5 rounded-lg hover:text-rose-500"
-                              style={{ color: 'var(--dl-text-muted)' }}
-                              title="移除自定义 CLI"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {agent.resolved_path ? (
-                        <div className="text-[12px] font-mono truncate" style={{ color: 'var(--dl-text-muted)' }}>
-                          路径：{agent.resolved_path}
-                        </div>
-                      ) : agent.install_hint ? (
-                        <div className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                          安装提示：<code className="font-mono">{agent.install_hint}</code>
-                        </div>
-                      ) : null}
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <label className="block space-y-1">
-                          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                            默认模型 ID
-                          </span>
-                          <input
-                            value={agent.default_model}
-                            onChange={(e) => updateCliItem(agent.id, { default_model: e.target.value })}
-                            placeholder="留空则跟随本机 CLI 默认配置"
-                            className={`${inputCls} font-mono !py-2 !text-[13px]`}
-                          />
-                        </label>
-                        <label className="block space-y-1">
-                          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                            可选模型清单（逗号分隔）
-                          </span>
-                          <input
-                            value={agent.models_text ?? (agent.models || []).join(', ')}
-                            onChange={(e) => updateCliItem(agent.id, { models_text: e.target.value })}
-                            placeholder="claude-sonnet-4-6, claude-opus-4-6"
-                            className={`${inputCls} font-mono !py-2 !text-[13px]`}
-                          />
-                        </label>
-                        <label className="block space-y-1">
-                          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                            独立 API Key（可选，留空复用本机登录）{agent.has_api_key ? ` · ${agent.api_key_preview}` : ''}
-                          </span>
-                          <input
-                            type="password"
-                            value={agent.api_key || ''}
-                            onChange={(e) => updateCliItem(agent.id, { api_key: e.target.value })}
-                            placeholder={agent.has_api_key ? '留空保持已保存密钥' : `注入到 ${agent.api_key_env || 'OPENAI_API_KEY'}`}
-                            className={`${inputCls} font-mono !py-2 !text-[13px]`}
-                          />
-                        </label>
-                        <label className="block space-y-1">
-                          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                            自定义 Base URL（可选，注入 {agent.base_url_env || 'OPENAI_BASE_URL'}）
-                          </span>
-                          <input
-                            value={agent.base_url}
-                            onChange={(e) => updateCliItem(agent.id, { base_url: e.target.value })}
-                            placeholder="留空走官方/本机配置（如中转或 DeepSeek 地址）"
-                            className={`${inputCls} font-mono !py-2 !text-[13px]`}
-                          />
-                        </label>
-                        <label className="block space-y-1">
-                          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                            默认执行权限
-                          </span>
-                          <select
-                            value={agent.permission_mode}
-                            onChange={(e) =>
-                              updateCliItem(agent.id, { permission_mode: e.target.value as CliPermissionMode })
-                            }
-                            className={`${inputCls} !py-2 !text-[13px]`}
-                          >
-                            <option value="ask">只读规划 / 审批 (Ask)</option>
-                            <option value="workspace">工作区自主读写 (Workspace)</option>
-                            <option value="full_access">完全本机工具权限 (Full Access)</option>
-                          </select>
-                        </label>
-                        <label className="block space-y-1">
-                          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                            可执行文件路径覆盖（留空自动探测）
-                          </span>
-                          <input
-                            value={agent.executable}
-                            onChange={(e) => updateCliItem(agent.id, { executable: e.target.value })}
-                            placeholder={agent.resolved_path || '自动从系统 PATH 查找'}
-                            className={`${inputCls} font-mono !py-2 !text-[13px]`}
-                          />
-                        </label>
-                      </div>
-
-                      {agent.kind === 'custom' && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          <label className="block space-y-1">
-                            <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                              命令参数模板（支持 {'{model}'} / {'{prompt}'} / {'{cwd}'}）
-                            </span>
-                            <input
-                              value={agent.command_template || ''}
-                              onChange={(e) => updateCliItem(agent.id, { command_template: e.target.value })}
-                              placeholder="--model {model} -p {prompt}"
-                              className={`${inputCls} font-mono !py-2 !text-[13px]`}
-                            />
-                          </label>
-                          <label className="block space-y-1">
-                            <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                              密钥环境变量名
-                            </span>
-                            <input
-                              value={agent.api_key_env}
-                              onChange={(e) => updateCliItem(agent.id, { api_key_env: e.target.value })}
-                              placeholder="OPENAI_API_KEY / DEEPSEEK_API_KEY"
-                              className={`${inputCls} font-mono !py-2 !text-[13px]`}
-                            />
-                          </label>
-                        </div>
-                      )}
-
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <input
-                          value={agent.role_hint}
-                          onChange={(e) => updateCliItem(agent.id, { role_hint: e.target.value })}
-                          placeholder="圆桌研讨角色设定…"
-                          className={`${inputCls} flex-1 min-w-[200px] !py-1.5 !text-[12.5px]`}
-                        />
-                        <label className="inline-flex items-center gap-1.5 text-[12.5px] cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
-                          <input
-                            type="checkbox"
-                            checked={agent.is_local}
-                            onChange={(e) => updateCliItem(agent.id, { is_local: e.target.checked })}
-                            style={{ accentColor: 'var(--dl-accent)' }}
-                          />
-                          <span>本机私有模型（允许在纯本地隐私模式下运行）</span>
-                        </label>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {tab === 'privacy' && (
-              <div className="space-y-5">
-                <div className="space-y-1.5">
-                  <h3 className="text-[15.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                    科研数据隐私护盾（防外发泄漏与防训练保护）
-                  </h3>
-                  <p className="text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                    所有外发至外部云端大模型的提示词均会在本机完成可逆脱敏伪装，模型回复后再自动本地还原，未发表科研实体与本机路径绝不暴露。
-                  </p>
-                </div>
-
-                {/* 3 Privacy Modes */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {(
-                    [
-                      {
-                        id: 'shield',
-                        title: '双向可逆脱敏伪装',
-                        desc: '推荐：自动将保密词、路径、序列替换为中性占位符，返回后本地还原',
-                        icon: <ShieldCheck className="h-4 w-4 text-emerald-500" />,
-                      },
-                      {
-                        id: 'local_only',
-                        title: '纯本地硬隔离',
-                        desc: '最高密级：硬拦截一切外部云端模型请求，仅允许本机 Ollama/vLLM',
-                        icon: <Lock className="h-4 w-4 text-amber-500" />,
-                      },
-                      {
-                        id: 'off',
-                        title: '标准直连',
-                        desc: '关闭脱敏改写，适合完全公开的文献检索与通用代码任务',
-                        icon: <Shield className="h-4 w-4 opacity-60" />,
-                      },
-                    ] as { id: PrivacyMode; title: string; desc: string; icon: React.ReactNode }[]
-                  ).map((m) => {
-                    const active = privacy.mode === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setPrivacy((p) => ({ ...p, mode: m.id }))}
-                        className="rounded-xl border p-3.5 text-left space-y-1.5 transition"
-                        style={{
-                          borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
-                          backgroundColor: active ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
-                        }}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-1.5 text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                            {m.icon}
-                            {m.title}
-                          </span>
-                          {active && <Check className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />}
-                        </div>
-                        <p className="text-[12px] leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
-                          {m.desc}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Granular Protection Switches */}
-                <div
-                  className="rounded-xl border p-4 space-y-2.5"
-                  style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
-                >
-                  <div className="text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                    脱敏与防训练规则
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {(
-                      [
-                        ['send_no_train_headers', '附加零存储 / 拒绝训练请求头 (store=false / X-No-Train)'],
-                        ['mask_custom_terms', '伪装自定义保密词库（化合物/课题代号/未公开方法）'],
-                        ['mask_file_paths', '脱敏本机绝对文件路径 (C:\\Users\\... / /home/...)'],
-                        ['mask_pii', '脱敏个人与机构信息（邮箱、手机号、非本机 IP）'],
-                        ['mask_bio_sequences', '脱敏长生物序列（≥24 位 DNA / 蛋白氨基酸序列）'],
-                        ['mask_smiles', '脱敏 SMILES 化学分子结构式'],
-                        ['obfuscate_numbers', '脱敏高精度未发表实验数值（≥3 位小数）'],
-                        ['restore_in_response', '云端返回后自动在本机无损还原占位符'],
-                      ] as [keyof PrivacySettings, string][]
-                    ).map(([key, label]) => (
-                      <label
-                        key={key}
-                        className="flex items-start gap-2 text-[13px] cursor-pointer py-1"
-                        style={{ color: 'var(--dl-text-secondary)' }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={Boolean(privacy[key])}
-                          onChange={(e) => setPrivacy((p) => ({ ...p, [key]: e.target.checked }))}
-                          className="mt-0.5"
-                          style={{ accentColor: 'var(--dl-accent)' }}
-                        />
-                        <span>{label}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Custom Confidential Term Vault */}
-                <div className="space-y-2.5">
-                  <div className="text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                    自定义保密词库（未发表化合物、样本代号、实验室名）
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                    <input
-                      value={newTermText}
-                      onChange={(e) => setNewTermText(e.target.value)}
-                      placeholder="原始敏感词（如 Comp-X99）"
-                      className={`${inputCls} sm:col-span-4 !py-2 !text-[13px]`}
-                    />
-                    <select
-                      value={newTermCategory}
-                      onChange={(e) => setNewTermCategory(e.target.value as PrivacyTermRule['category'])}
-                      className={`${inputCls} sm:col-span-3 !py-2 !text-[13px]`}
-                    >
-                      <option value="compound">化合物/材料</option>
-                      <option value="project">课题代号</option>
-                      <option value="method">未公开方法</option>
-                      <option value="entity">机构/样本</option>
-                      <option value="custom">自定义</option>
-                    </select>
-                    <input
-                      value={newTermAlias}
-                      onChange={(e) => setNewTermAlias(e.target.value)}
-                      placeholder="可选伪装别名（留空自动编号）"
-                      className={`${inputCls} sm:col-span-3 !py-2 !text-[13px]`}
-                    />
-                    <button
-                      type="button"
-                      onClick={handleAddPrivacyTerm}
-                      className="sm:col-span-2 rounded-xl text-[13px] font-medium px-3 py-2"
-                      style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
-                    >
-                      添加
-                    </button>
-                  </div>
-
-                  {privacy.custom_terms.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {privacy.custom_terms.map((rule) => (
-                        <span
-                          key={rule.term}
-                          className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px]"
-                          style={{
-                            borderColor: 'var(--dl-border-strong)',
-                            backgroundColor: 'var(--dl-card)',
-                            color: 'var(--dl-text)',
-                          }}
-                        >
-                          <span className="font-medium">{rule.term}</span>
-                          <span style={{ color: 'var(--dl-text-muted)' }}>→</span>
-                          <span className="font-mono text-[12px]" style={{ color: 'var(--dl-accent)' }}>
-                            {rule.alias || `[${rule.category.toUpperCase()}]`}
-                          </span>
                           <button
                             type="button"
-                            onClick={() =>
-                              setPrivacy((p) => ({
-                                ...p,
-                                custom_terms: p.custom_terms.filter((t) => t.term !== rule.term),
-                              }))
-                            }
-                            className="opacity-60 hover:opacity-100"
+                            onClick={addCustomCliAgent}
+                            className="dl-btn dl-btn-sm dl-btn-primary"
                           >
-                            <X className="h-3 w-3" />
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>自定义 CLI</span>
                           </button>
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Live Privacy Shield Simulator */}
-                <div
-                  className="rounded-xl border p-4 space-y-3"
-                  style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)' }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13.5px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-                      <Eye className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
-                      实时脱敏演练箱（本地模拟，不产生任何外发请求）
-                    </span>
-                    <button
-                      type="button"
-                      disabled={runningSim}
-                      onClick={() => void handleRunPrivacyPreview()}
-                      className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[13px] font-medium"
-                      style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                        </div>
+                      }
                     >
-                      {runningSim ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
-                      模拟脱敏预览
-                    </button>
-                  </div>
-                  <textarea
-                    rows={2}
-                    value={simText}
-                    onChange={(e) => setSimText(e.target.value)}
-                    className={`${inputCls} !text-[13px]`}
-                  />
-                  {simResult && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[12.5px]">
-                      <div
-                        className="rounded-xl p-3 border space-y-1"
-                        style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
-                      >
-                        <div className="font-semibold" style={{ color: 'var(--dl-text)' }}>
-                          {simResult.blocked
-                            ? '已触发纯本地硬隔离拦截（0 字节外发）'
-                            : `发往云端模型的伪装文本（隐藏 ${simResult.total_masked} 处）`}
-                        </div>
-                        <div className="font-mono whitespace-pre-wrap break-words" style={{ color: 'var(--dl-text-secondary)' }}>
-                          {simResult.blocked ? 'BLOCKED BY LOCAL-ONLY FIREWALL' : simResult.sanitized_text}
-                        </div>
-                      </div>
-                      <div
-                        className="rounded-xl p-3 border space-y-1"
-                        style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
-                      >
-                        <div className="font-semibold text-emerald-700 dark:text-emerald-300">
-                          模型返回后的本地无损还原效果
-                        </div>
-                        <div className="whitespace-pre-wrap break-words" style={{ color: 'var(--dl-text-secondary)' }}>
-                          {simResult.blocked ? '请切换本地 Ollama/vLLM 模型执行。' : simResult.restored_text}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
+                      {cliAgents.length === 0 ? (
+                        <EmptyState
+                          compact
+                          icon={<Terminal className="h-5 w-5" />}
+                          title="暂无 CLI 配置"
+                          description="点击「重新探测」扫描本机环境，或添加自定义 CLI。"
+                        />
+                      ) : (
+                        <div className="dl-hairline-list">
+                          {cliAgents.map((agent) => {
+                            const expanded = Boolean(expandedCliIds[agent.id]);
+                            return (
+                              <div key={agent.id} className="px-[14px] py-3 space-y-2.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleCliExpand(agent.id)}
+                                      aria-label={expanded ? `收起 ${agent.name}` : `展开 ${agent.name}`}
+                                      className="p-0.5 rounded hover:bg-[var(--dl-hover)] shrink-0"
+                                      style={{ color: 'var(--dl-text-muted)' }}
+                                    >
+                                      {expanded ? (
+                                        <ChevronDown className="h-3.5 w-3.5" />
+                                      ) : (
+                                        <ChevronRight className="h-3.5 w-3.5" />
+                                      )}
+                                    </button>
+                                    <ToggleSwitch
+                                      checked={agent.enabled}
+                                      onChange={(checked) => updateCliItem(agent.id, { enabled: checked })}
+                                      ariaLabel={`启用 ${agent.name}`}
+                                    />
+                                    <input
+                                      value={agent.name}
+                                      onChange={(e) => updateCliItem(agent.id, { name: e.target.value })}
+                                      className="bg-transparent text-[13px] font-medium outline-none min-w-[90px] flex-1"
+                                      style={{ color: 'var(--dl-text)' }}
+                                    />
+                                    <Badge variant={agent.detected ? 'ok' : 'warn'} dot size="sm">
+                                      {agent.detected ? `就绪 ${agent.version || ''}`.trim() : '未检测到'}
+                                    </Badge>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={testingCliId === agent.id}
+                                      onClick={() => void handleTestCli(agent)}
+                                      className="dl-btn dl-btn-sm dl-btn-outline"
+                                    >
+                                      {testingCliId === agent.id ? (
+                                        <Loader2 className="h-3 w-3 animate-spin" />
+                                      ) : (
+                                        <Play className="h-3 w-3" />
+                                      )}
+                                      <span>探测</span>
+                                    </button>
+                                    {agent.kind === 'custom' && (
+                                      <IconButton
+                                        size="sm"
+                                        danger
+                                        label={`移除 ${agent.name}`}
+                                        icon={<Trash2 className="h-3.5 w-3.5" />}
+                                        onClick={() =>
+                                          setCliAgents((prev) => prev.filter((a) => a.id !== agent.id))
+                                        }
+                                      />
+                                    )}
+                                  </div>
+                                </div>
 
-                {/* Recent Outbound Audit Log */}
-                {audits.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="text-[13px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
-                      最近本地外发脱敏审计（仅存内存，不上传）
-                    </div>
-                    <div className="max-h-32 overflow-y-auto space-y-1">
-                      {audits.slice(0, 8).map((a, idx) => (
-                        <div
-                          key={`${a.ts}-${idx}`}
-                          className="flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-[12px] border"
-                          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
-                        >
-                          <span className="font-mono truncate" style={{ color: 'var(--dl-text)' }}>
-                            {a.model || a.target_host} ({a.target_host})
-                          </span>
-                          <span style={{ color: a.blocked ? '#e11d48' : 'var(--dl-text-secondary)' }}>
-                            {a.blocked
-                              ? '已拦截'
-                              : a.is_local
-                                ? '本机直连'
-                                : `已脱敏 ${a.total_masked} 处`}
-                          </span>
+                                <div
+                                  className="pl-[62px] text-[12px] font-mono truncate"
+                                  style={{ color: 'var(--dl-text-muted)' }}
+                                >
+                                  {agent.resolved_path || agent.install_hint || '点击左侧箭头展开高级配置'}
+                                </div>
+
+                                {expanded && (
+                                  <div className="pl-[62px] pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                    <label className="block space-y-1">
+                                      <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                        默认模型 ID
+                                      </span>
+                                      <input
+                                        value={agent.default_model}
+                                        onChange={(e) => updateCliItem(agent.id, { default_model: e.target.value })}
+                                        placeholder="留空跟随本机 CLI"
+                                        className={`${fieldCls} font-mono`}
+                                      />
+                                    </label>
+                                    <label className="block space-y-1">
+                                      <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                        可选模型清单（逗号分隔）
+                                      </span>
+                                      <input
+                                        value={agent.models_text ?? (agent.models || []).join(', ')}
+                                        onChange={(e) => updateCliItem(agent.id, { models_text: e.target.value })}
+                                        placeholder="model-a, model-b"
+                                        className={`${fieldCls} font-mono`}
+                                      />
+                                    </label>
+                                    <label className="block space-y-1">
+                                      <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                        独立 API Key {agent.has_api_key ? `(${agent.api_key_preview})` : ''}
+                                      </span>
+                                      <input
+                                        type="password"
+                                        value={agent.api_key || ''}
+                                        onChange={(e) => updateCliItem(agent.id, { api_key: e.target.value })}
+                                        placeholder={`注入 ${agent.api_key_env || 'OPENAI_API_KEY'}`}
+                                        className={`${fieldCls} font-mono`}
+                                      />
+                                    </label>
+                                    <label className="block space-y-1">
+                                      <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                        自定义 Base URL
+                                      </span>
+                                      <input
+                                        value={agent.base_url}
+                                        onChange={(e) => updateCliItem(agent.id, { base_url: e.target.value })}
+                                        placeholder={`注入 ${agent.base_url_env || 'OPENAI_BASE_URL'}`}
+                                        className={`${fieldCls} font-mono`}
+                                      />
+                                    </label>
+                                    <label className="block space-y-1">
+                                      <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                        默认执行权限
+                                      </span>
+                                      <select
+                                        value={agent.permission_mode}
+                                        onChange={(e) =>
+                                          updateCliItem(agent.id, {
+                                            permission_mode: e.target.value as CliPermissionMode,
+                                          })
+                                        }
+                                        className={fieldCls}
+                                      >
+                                        <option value="ask">只读规划 / 审批 (Ask)</option>
+                                        <option value="workspace">工作区自主读写 (Workspace)</option>
+                                        <option value="full_access">完全本机权限 (Full Access)</option>
+                                      </select>
+                                    </label>
+                                    <label className="block space-y-1">
+                                      <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                        可执行文件路径覆盖
+                                      </span>
+                                      <input
+                                        value={agent.executable}
+                                        onChange={(e) => updateCliItem(agent.id, { executable: e.target.value })}
+                                        placeholder={agent.resolved_path || '自动探测 PATH'}
+                                        className={`${fieldCls} font-mono`}
+                                      />
+                                    </label>
+                                    {agent.kind === 'custom' && (
+                                      <>
+                                        <label className="block space-y-1">
+                                          <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                            命令参数模板
+                                          </span>
+                                          <input
+                                            value={agent.command_template || ''}
+                                            onChange={(e) =>
+                                              updateCliItem(agent.id, { command_template: e.target.value })
+                                            }
+                                            placeholder="--model {model} -p {prompt}"
+                                            className={`${fieldCls} font-mono`}
+                                          />
+                                        </label>
+                                        <label className="block space-y-1">
+                                          <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                            密钥环境变量名
+                                          </span>
+                                          <input
+                                            value={agent.api_key_env}
+                                            onChange={(e) => updateCliItem(agent.id, { api_key_env: e.target.value })}
+                                            placeholder="OPENAI_API_KEY"
+                                            className={`${fieldCls} font-mono`}
+                                          />
+                                        </label>
+                                      </>
+                                    )}
+                                    <label className="block space-y-1 sm:col-span-2">
+                                      <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                        圆桌研讨角色设定
+                                      </span>
+                                      <input
+                                        value={agent.role_hint}
+                                        onChange={(e) => updateCliItem(agent.id, { role_hint: e.target.value })}
+                                        className={fieldCls}
+                                      />
+                                    </label>
+                                    <div className="sm:col-span-2 pt-0.5">
+                                      <ToggleSwitch
+                                        checked={agent.is_local}
+                                        onChange={(checked) => updateCliItem(agent.id, { is_local: checked })}
+                                        label="本机私有模型（允许在纯本地隐私模式下运行）"
+                                      />
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
-                      ))}
-                    </div>
+                      )}
+                    </SettingsGroup>
                   </div>
                 )}
-              </div>
-            )}
 
-            {tab === 'workspace' && (
-              <div className="space-y-5">
-                <div className="space-y-2">
-                  <h3 className="text-[15.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                    默认科研工作区路径
-                  </h3>
-                  <p className="text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                    所有会话产物、代码脚本、论文源码与科学图表均保存在独立隔离目录中。
-                  </p>
-                  <div className="flex gap-2">
-                    <input
-                      value={workspaceDir}
-                      onChange={(e) => setWorkspaceDir(e.target.value)}
-                      className={`${inputCls} font-mono`}
-                    />
-                    {window.deeplabDesktop?.pickDirectory && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const picked = await window.deeplabDesktop?.pickDirectory();
-                          if (picked) setWorkspaceDir(picked);
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-[13.5px] shrink-0"
-                        style={{ borderColor: 'var(--dl-border-strong)' }}
+                {tab === 'privacy' && (
+                  <div className="space-y-5 pb-6">
+                    <SettingsGroup title="防护模式">
+                      <SettingsRow
+                        title="外发隐私策略"
+                        description={PRIVACY_MODE_DESC[privacy.mode]}
+                        control={
+                          <SegmentedControl
+                            mode="radiogroup"
+                            size="sm"
+                            ariaLabel="外发隐私策略"
+                            value={privacy.mode}
+                            onChange={(v) => setPrivacy((p) => ({ ...p, mode: v as PrivacyMode }))}
+                            options={[
+                              { value: 'shield', label: '双向脱敏' },
+                              { value: 'local_only', label: '纯本地隔离' },
+                              { value: 'off', label: '标准直连' },
+                            ]}
+                          />
+                        }
+                      />
+                    </SettingsGroup>
+
+                    <SettingsGroup title="脱敏与防训练规则">
+                      {(
+                        [
+                          ['send_no_train_headers', '附加零存储 / 拒绝训练请求头', '随请求附加 store=false 与 X-No-Train'],
+                          ['mask_custom_terms', '伪装自定义保密词库', '替换未发表化合物、课题代号与方法名'],
+                          ['mask_file_paths', '脱敏本机绝对文件路径', '遮蔽 C:\\Users\\... 与 /home/...'],
+                          ['mask_pii', '脱敏个人与机构信息', '邮箱、手机号与非本机 IP'],
+                          ['mask_bio_sequences', '脱敏长生物序列', '≥24 位 DNA / 蛋白氨基酸序列'],
+                          ['mask_smiles', '脱敏 SMILES 分子结构式', '识别并替换化学结构串'],
+                          ['obfuscate_numbers', '脱敏高精度实验数值', '替换 ≥3 位小数的未发表测量值'],
+                          ['restore_in_response', '返回后本机无损还原', '自动把占位符还原为原始科研实体'],
+                        ] as [keyof PrivacySettings, string, string][]
+                      ).map(([key, title, desc]) => (
+                        <SettingsRow
+                          key={key}
+                          title={title}
+                          description={desc}
+                          control={
+                            <ToggleSwitch
+                              checked={Boolean(privacy[key])}
+                              onChange={(checked) => setPrivacy((p) => ({ ...p, [key]: checked }))}
+                              ariaLabel={title}
+                            />
+                          }
+                        />
+                      ))}
+                    </SettingsGroup>
+
+                    <SettingsGroup
+                      title="自定义保密词库"
+                      note={privacy.custom_terms.length > 0 ? `${privacy.custom_terms.length} 条` : undefined}
+                    >
+                      <SettingsRow
+                        title="新增敏感词规则"
+                        below={
+                          <div className="space-y-2.5">
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                              <input
+                                value={newTermText}
+                                onChange={(e) => setNewTermText(e.target.value)}
+                                placeholder="敏感词（如 Comp-X99）"
+                                className={`${fieldCls} sm:col-span-4`}
+                              />
+                              <select
+                                value={newTermCategory}
+                                onChange={(e) => setNewTermCategory(e.target.value as PrivacyTermRule['category'])}
+                                className={`${fieldCls} sm:col-span-3`}
+                              >
+                                <option value="compound">化合物/材料</option>
+                                <option value="project">课题代号</option>
+                                <option value="method">未公开方法</option>
+                                <option value="entity">机构/样本</option>
+                                <option value="custom">自定义</option>
+                              </select>
+                              <input
+                                value={newTermAlias}
+                                onChange={(e) => setNewTermAlias(e.target.value)}
+                                placeholder="可选别名"
+                                className={`${fieldCls} sm:col-span-3`}
+                              />
+                              <button
+                                type="button"
+                                onClick={handleAddPrivacyTerm}
+                                className="dl-btn dl-btn-primary sm:col-span-2 h-[32px]"
+                              >
+                                添加
+                              </button>
+                            </div>
+                            {privacy.custom_terms.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {privacy.custom_terms.map((rule) => (
+                                  <span
+                                    key={rule.term}
+                                    className="dl-pill-quiet inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px]"
+                                  >
+                                    <span className="font-medium" style={{ color: 'var(--dl-text)' }}>
+                                      {rule.term}
+                                    </span>
+                                    <span style={{ color: 'var(--dl-text-muted)' }}>→</span>
+                                    <span className="font-mono">
+                                      {rule.alias || `[${rule.category.toUpperCase()}]`}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      aria-label={`移除 ${rule.term}`}
+                                      onClick={() =>
+                                        setPrivacy((p) => ({
+                                          ...p,
+                                          custom_terms: p.custom_terms.filter((t) => t.term !== rule.term),
+                                        }))
+                                      }
+                                      className="opacity-65 hover:opacity-100"
+                                    >
+                                      <X className="h-3 w-3" />
+                                    </button>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        }
+                      />
+                    </SettingsGroup>
+
+                    <SettingsGroup
+                      title="实时脱敏演练箱"
+                      description="纯本地模拟，不产生任何外发请求。"
+                      actions={
+                        <button
+                          type="button"
+                          disabled={runningSim}
+                          onClick={() => void handleRunPrivacyPreview()}
+                          className="dl-btn dl-btn-sm dl-btn-primary"
+                        >
+                          {runningSim ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <ShieldCheck className="h-3 w-3" />
+                          )}
+                          <span>模拟脱敏预览</span>
+                        </button>
+                      }
+                    >
+                      <SettingsRow
+                        title="模拟输入文本"
+                        below={
+                          <div className="space-y-3">
+                            <textarea
+                              rows={2}
+                              value={simText}
+                              onChange={(e) => setSimText(e.target.value)}
+                              className={textareaCls}
+                            />
+                            {simResult && (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[12.5px]">
+                                <div
+                                  className="rounded-lg p-3 space-y-1"
+                                  style={{ backgroundColor: 'var(--dl-wash-bg)' }}
+                                >
+                                  <div className="font-medium" style={{ color: 'var(--dl-text)' }}>
+                                    {simResult.blocked
+                                      ? '已触发纯本地硬隔离拦截'
+                                      : `外发伪装文本（隐藏 ${simResult.total_masked} 处）`}
+                                  </div>
+                                  <div
+                                    className="font-mono whitespace-pre-wrap break-words text-[12px]"
+                                    style={{ color: 'var(--dl-text-secondary)' }}
+                                  >
+                                    {simResult.blocked ? 'BLOCKED BY LOCAL-ONLY FIREWALL' : simResult.sanitized_text}
+                                  </div>
+                                </div>
+                                <div
+                                  className="rounded-lg p-3 space-y-1"
+                                  style={{ backgroundColor: 'var(--dl-wash-bg)' }}
+                                >
+                                  <div className="font-medium" style={{ color: 'var(--dl-status-ok)' }}>
+                                    本地无损还原效果
+                                  </div>
+                                  <div
+                                    className="whitespace-pre-wrap break-words text-[12px]"
+                                    style={{ color: 'var(--dl-text-secondary)' }}
+                                  >
+                                    {simResult.blocked ? '请切换本地模型执行。' : simResult.restored_text}
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        }
+                      />
+                    </SettingsGroup>
+
+                    {audits.length > 0 && (
+                      <SettingsGroup
+                        title="最近本地外发审计"
+                        note={`${audits.slice(0, 8).length} 条`}
+                        description="仅存本机内存，不上传。"
                       >
-                        <FolderOpen className="h-4 w-4" /> 选择
-                      </button>
+                        <div className="dl-hairline-list max-h-40 overflow-y-auto">
+                          {audits.slice(0, 8).map((a, idx) => (
+                            <div
+                              key={`${a.ts}-${idx}`}
+                              className="px-[14px] py-2 flex items-center justify-between gap-2 text-[12px]"
+                            >
+                              <span className="font-mono truncate" style={{ color: 'var(--dl-text)' }}>
+                                {a.model || a.target_host} ({a.target_host})
+                              </span>
+                              <Badge
+                                variant={a.blocked ? 'err' : a.is_local ? 'ok' : 'neutral'}
+                                size="sm"
+                              >
+                                {a.blocked ? '已拦截' : a.is_local ? '本机直连' : `脱敏 ${a.total_masked}`}
+                              </Badge>
+                            </div>
+                          ))}
+                        </div>
+                      </SettingsGroup>
                     )}
                   </div>
-                </div>
+                )}
 
-                {hardware && (
-                  <div
-                    className="rounded-xl border p-4 space-y-2.5"
-                    style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-subtle)' }}
-                  >
-                    <div className="text-[14px] font-semibold">本机算力与运行环境</div>
-                    <div className="grid grid-cols-2 gap-3 text-[13.5px]">
-                      <div>
-                        <span style={{ color: 'var(--dl-text-muted)' }}>操作系统：</span>
-                        <span>{hardware.os} ({hardware.arch})</span>
-                      </div>
-                      <div>
-                        <span style={{ color: 'var(--dl-text-muted)' }}>Python：</span>
-                        <span className="font-mono">{hardware.python}</span>
-                      </div>
-                      <div>
-                        <span style={{ color: 'var(--dl-text-muted)' }}>处理器：</span>
-                        <span>{hardware.cpu_count} 核心</span>
-                      </div>
-                      <div>
-                        <span style={{ color: 'var(--dl-text-muted)' }}>GPU 加速：</span>
-                        <span>{hardware.gpu_available ? hardware.gpu_name : 'CPU 模式'}</span>
-                      </div>
-                    </div>
+                {tab === 'workspace' && (
+                  <div className="space-y-5 pb-6">
+                    <SettingsGroup
+                      title="默认科研工作区"
+                      description="所有会话产物、代码脚本、论文源码与科学图表均保存在独立隔离目录中。"
+                    >
+                      <SettingsRow
+                        title="默认沙箱目录"
+                        below={
+                          <div className="flex gap-2">
+                            <input
+                              value={workspaceDir}
+                              onChange={(e) => setWorkspaceDir(e.target.value)}
+                              className={`${fieldCls} font-mono`}
+                            />
+                            {window.deeplabDesktop?.pickDirectory && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const picked = await window.deeplabDesktop?.pickDirectory();
+                                  if (picked) setWorkspaceDir(picked);
+                                }}
+                                className="dl-btn dl-btn-outline h-[32px] shrink-0"
+                              >
+                                <FolderOpen className="h-3.5 w-3.5" />
+                                <span>选择</span>
+                              </button>
+                            )}
+                          </div>
+                        }
+                      />
+                    </SettingsGroup>
+
+                    {hardware && (
+                      <SettingsGroup title="本机算力与运行环境">
+                        <SettingsRow
+                          title="操作系统"
+                          control={
+                            <span className="text-[12.5px] font-mono dl-tabular" style={{ color: 'var(--dl-text-secondary)' }}>
+                              {hardware.os} ({hardware.arch})
+                            </span>
+                          }
+                        />
+                        <SettingsRow
+                          title="Python 版本"
+                          control={
+                            <span className="text-[12.5px] font-mono dl-tabular" style={{ color: 'var(--dl-text-secondary)' }}>
+                              {hardware.python}
+                            </span>
+                          }
+                        />
+                        <SettingsRow
+                          title="处理器"
+                          control={
+                            <span className="text-[12.5px] dl-tabular" style={{ color: 'var(--dl-text-secondary)' }}>
+                              {hardware.cpu_count} 核心
+                            </span>
+                          }
+                        />
+                        <SettingsRow
+                          title="GPU 加速"
+                          control={
+                            <span className="text-[12.5px] dl-tabular" style={{ color: 'var(--dl-text-secondary)' }}>
+                              {hardware.gpu_available ? hardware.gpu_name : 'CPU 模式'}
+                            </span>
+                          }
+                        />
+                      </SettingsGroup>
+                    )}
                   </div>
                 )}
-              </div>
-            )}
 
-            {tab === 'usage' && (
-              <ToolModelUsagePanel
-                toolModel={toolModel}
-                onChangeToolModel={setToolModel}
-                modelPool={modelPool}
-                primaryModel={model}
-                onFeedback={setFeedback}
-              />
-            )}
+                {tab === 'usage' && (
+                  <ToolModelUsagePanel
+                    toolModel={toolModel}
+                    onChangeToolModel={setToolModel}
+                    modelPool={modelPool}
+                    primaryModel={model}
+                    onFeedback={setFeedback}
+                  />
+                )}
 
-            {tab === 'mcp' && <McpServersPanel onFeedback={setFeedback} />}
+                {tab === 'mcp' && <McpServersPanel onFeedback={setFeedback} />}
 
-            {tab === 'secrets' && <SecretsVaultPanel onFeedback={setFeedback} />}
+                {tab === 'secrets' && <SecretsVaultPanel onFeedback={setFeedback} />}
 
-            {tab === 'hooks' && <LifecycleHooksPanel onFeedback={setFeedback} />}
+                {tab === 'hooks' && <LifecycleHooksPanel onFeedback={setFeedback} />}
 
-            {tab === 'shortcuts' && (
-              <div className="space-y-5">
-                {[
-                  {
-                    title: '全局导航与搜索',
-                    rows: [
-                      ['Ctrl + K', '打开全局命令面板（跳转会话、看板、切换主题与设置）'],
-                      ['Ctrl + ,', '快速打开 / 关闭设置中心'],
-                      ['Ctrl + B', '收起 / 展开左侧导航栏'],
-                      ['Ctrl + Shift + A', '切换侧边栏模式：科研工作台 ↔ 多智能体调度台'],
-                    ],
-                  },
-                  {
-                    title: '科研 Harness 并发与上下文',
-                    rows: [
-                      ['@', '在输入框中唤起科研对象引用（知识卡 / 文件 / 论文 / 图件 / CLI / 技能）'],
-                      ['/', '在输入框中唤起快捷科研命令（/brainstorm /search /analyze /compact）'],
-                      ['Ctrl + S', '在输入框聚焦时一键暂存 / 取回草稿'],
-                      ['Ctrl + Alt + S', '打开 / 关闭右侧旁白追问抽屉，不污染主线程'],
-                    ],
-                  },
-                  {
-                    title: '分屏产物、变更与终端',
-                    rows: [
-                      ['Ctrl + Alt + B', '切换右侧科学分屏与 3D 预览工作台'],
-                      ['Ctrl + D', '快速查看工作区文件变更与 Git Diff'],
-                      ['Ctrl + J', '快速打开 / 隐藏内置 xterm 科研终端'],
-                      ['Ctrl + Shift + S', '将当前空闲会话标记为完成并切到下一条待办'],
-                    ],
-                  },
-                ].map((grp) => (
-                  <div
-                    key={grp.title}
-                    className="rounded-xl border overflow-hidden"
-                    style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
-                  >
-                    <div
-                      className="px-4 py-2.5 text-[13px] font-semibold border-b"
-                      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text)' }}
-                    >
-                      {grp.title}
-                    </div>
-                    <div className="divide-y" style={{ borderColor: 'var(--dl-border)' }}>
-                      {grp.rows.map(([keys, desc]) => (
-                        <div key={keys} className="px-4 py-2.5 flex items-center justify-between gap-4 text-[13.5px]">
-                          <span style={{ color: 'var(--dl-text-secondary)' }}>{desc}</span>
-                          <kbd
-                            className="px-2.5 py-1 rounded-lg border font-mono text-[12px] shrink-0"
-                            style={{
-                              borderColor: 'var(--dl-border-strong)',
-                              backgroundColor: 'var(--dl-subtle)',
-                              color: 'var(--dl-text)',
-                            }}
-                          >
-                            {keys}
-                          </kbd>
-                        </div>
-                      ))}
-                    </div>
+                {tab === 'shortcuts' && (
+                  <div className="space-y-5 pb-6">
+                    {[
+                      {
+                        title: '全局导航与搜索',
+                        rows: [
+                          ['Ctrl + K', '打开全局命令面板（跳转会话、看板、切换主题与设置）'],
+                          ['Ctrl + ,', '快速打开 / 关闭设置中心'],
+                          ['Ctrl + B', '收起 / 展开左侧导航栏'],
+                          ['Ctrl + Shift + A', '切换侧边栏模式：科研工作台 ↔ 多智能体调度台'],
+                        ],
+                      },
+                      {
+                        title: '并发与上下文',
+                        rows: [
+                          ['@', '在输入框中唤起科研对象引用'],
+                          ['/', '在输入框中唤起快捷科研命令'],
+                          ['Ctrl + S', '在输入框聚焦时暂存 / 取回草稿'],
+                          ['Ctrl + Alt + S', '打开 / 关闭右侧旁白追问抽屉'],
+                        ],
+                      },
+                      {
+                        title: '分屏产物、变更与终端',
+                        rows: [
+                          ['Ctrl + Alt + B', '切换右侧科学分屏与 3D 预览工作台'],
+                          ['Ctrl + D', '快速查看工作区文件变更与 Git Diff'],
+                          ['Ctrl + J', '快速打开 / 隐藏内置终端'],
+                          ['Ctrl + Shift + S', '标记当前空闲会话为完成并切换下一条'],
+                        ],
+                      },
+                    ].map((grp) => (
+                      <SettingsGroup key={grp.title} title={grp.title}>
+                        {grp.rows.map(([keys, desc]) => (
+                          <SettingsRow
+                            key={keys}
+                            title={<span className="font-normal text-[13px]">{desc}</span>}
+                            control={renderKeyCombo(keys)}
+                          />
+                        ))}
+                      </SettingsGroup>
+                    ))}
                   </div>
-                ))}
-              </div>
-            )}
-
+                )}
               </div>
             </div>
 
-            {/* Always-Visible Feedback Banner (pinned above footer so test/probe feedback is never scrolled off-screen) */}
+            {/* Pinned Feedback */}
             {feedback && (
-              <div
-                className={`mx-6 my-2.5 rounded-xl border px-4 py-2.5 text-[13.5px] flex items-center gap-2 shrink-0 dl-pop-in ${
-                  feedback.ok
-                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                    : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                }`}
-              >
-                {feedback.ok && <CheckCircle2 className="h-4 w-4 shrink-0" />}
-                <span className="flex-1 break-words">{feedback.text}</span>
-                <button type="button" onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
-                  <X className="h-3.5 w-3.5" />
-                </button>
+              <div className="px-5 py-2 shrink-0">
+                <StatusBanner
+                  appearance="inline"
+                  variant={feedback.ok ? 'success' : 'error'}
+                  onDismiss={() => setFeedback(null)}
+                >
+                  {feedback.text}
+                </StatusBanner>
               </div>
             )}
 
             {/* Footer */}
             <div
-              className="flex items-center justify-between gap-2.5 px-6 py-3.5 border-t shrink-0"
+              className="flex items-center justify-between gap-2.5 px-5 py-3 border-t shrink-0"
               style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
             >
               <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                外观与配色实时预览生效，模型 / CLI / 隐私配置点击右侧保存
+                {showSaveButton ? '当前页表单修改需点击右侧「保存设置」生效' : '更改即时生效'}
               </span>
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="dl-interactive rounded-xl border px-4 py-2 text-[13.5px] hover:bg-[var(--dl-hover)]"
-                  style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+                  className="dl-btn dl-btn-outline h-[30px]"
                 >
                   关闭
                 </button>
-                <button
-                  type="button"
-                  onClick={handleSave}
-                  disabled={saving}
-                  className="dl-interactive dl-btn-primary rounded-xl px-5 py-2 text-[13.5px] font-medium hover:opacity-90 disabled:opacity-50"
-                >
-                  {saving ? '保存中…' : '保存设置'}
-                </button>
+                {showSaveButton && (
+                  <button
+                    type="button"
+                    onClick={handleSave}
+                    disabled={saving}
+                    className="dl-btn dl-btn-primary h-[30px] px-4"
+                  >
+                    {saving ? '保存中…' : '保存设置'}
+                  </button>
+                )}
               </div>
             </div>
           </div>
