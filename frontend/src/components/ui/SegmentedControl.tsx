@@ -161,7 +161,7 @@ export function SegmentedControl<T extends string = string>({
             <span className="truncate">{opt.label}</span>
             {typeof opt.count === 'number' && (
               <span
-                className="dl-tabular inline-flex items-center justify-center rounded-[5px] px-1.5 h-[17px] text-[10.5px] font-medium leading-none shrink-0"
+                className="dl-tabular inline-flex items-center justify-center rounded-[5px] px-1.5 h-[18px] text-[11.5px] font-medium leading-none shrink-0"
                 style={{
                   backgroundColor: selected
                     ? 'var(--dl-subtle)'

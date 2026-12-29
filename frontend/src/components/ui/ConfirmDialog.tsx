@@ -346,7 +346,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
               )}
               {multiline && !error && (
                 <div
-                  className="flex items-center justify-end gap-1.5 text-[11px]"
+                  className="flex items-center justify-end gap-1.5 text-[11.5px]"
                   style={{ color: 'var(--dl-text-muted)' }}
                 >
                   <span>快捷提交</span>

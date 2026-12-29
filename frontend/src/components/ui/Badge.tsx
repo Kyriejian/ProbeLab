@@ -61,7 +61,7 @@ export const Badge: React.FC<BadgeProps> = ({
       title={title}
       className={`inline-flex items-center shrink-0 rounded-[5px] border font-medium whitespace-nowrap leading-none ${
         size === 'sm'
-          ? 'h-[20px] px-1.5 gap-1 text-[11px]'
+          ? 'h-[20px] px-1.5 gap-1 text-[11.5px]'
           : 'h-[22px] px-2 gap-1.5 text-[12px]'
       } ${
         mono

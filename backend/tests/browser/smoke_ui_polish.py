@@ -207,16 +207,34 @@ def _check_theme_readability(page: Any, audit: Audit, mode: str) -> None:
         r"""() => {
             const s = getComputedStyle(document.documentElement);
             const body = getComputedStyle(document.body);
-            const parse = (v) => {
-                const t = String(v || '').trim();
-                if (/^#[0-9a-fA-F]{6}$/.test(t)) {
-                    return [1, 3, 5].map(i => parseInt(t.slice(i, i + 2), 16));
+            const parseRgba = (v) => {
+                const t = String(v || '').trim().toLowerCase();
+                if (!t || t === 'transparent') return {rgb: [0, 0, 0], a: 0};
+                if (/^#[0-9a-f]{6}$/.test(t)) {
+                    return {rgb: [1, 3, 5].map(i => parseInt(t.slice(i, i + 2), 16)), a: 1};
                 }
-                if (/^#[0-9a-fA-F]{3}$/.test(t)) {
-                    return [1, 2, 3].map(i => parseInt(t[i] + t[i], 16));
+                if (/^#[0-9a-f]{3}$/.test(t)) {
+                    return {rgb: [1, 2, 3].map(i => parseInt(t[i] + t[i], 16)), a: 1};
                 }
-                return (t.match(/[0-9]+(?:\.[0-9]+)?/g) || []).slice(0, 3).map(Number);
+                const fnMatch = t.match(/^rgba?\(([^)]+)\)$/);
+                if (fnMatch) {
+                    const inner = fnMatch[1].trim();
+                    const slashParts = inner.split('/');
+                    const rgbPart = slashParts[0].trim();
+                    const rawChannels = rgbPart.split(/[\s,]+/).filter(Boolean).map(Number);
+                    let a = 1;
+                    if (slashParts.length === 2) {
+                        const rawA = slashParts[1].trim();
+                        a = rawA.endsWith('%') ? parseFloat(rawA) / 100 : parseFloat(rawA);
+                    } else if (rawChannels.length >= 4) {
+                        a = rawChannels[3];
+                    }
+                    if (!Number.isFinite(a)) a = 1;
+                    return {rgb: rawChannels.slice(0, 3), a: Math.max(0, Math.min(1, a))};
+                }
+                return {rgb: (t.match(/[0-9]+(?:\.[0-9]+)?/g) || []).slice(0, 3).map(Number), a: 1};
             };
+            const parse = (v) => parseRgba(v).rgb;
             const lum = (rgb) => {
                 if (rgb.length < 3) return 0;
                 const c = rgb.map(x => {
@@ -233,6 +251,8 @@ def _check_theme_readability(page: Any, audit: Audit, mode: str) -> None:
             const fgLum = (!fgVarMissing && fg.length === 3) ? lum(fg) : lum(parse(body.color));
             const contrast = (Math.max(bgLum, fgLum) + 0.05) / (Math.min(bgLum, fgLum) + 0.05);
             // Inspect visible top-level surfaces for large dark panels in light mode.
+            // Ignore transparent/low-alpha washes (e.g. --dl-wash-bg rgba(28, 28, 33, 0.03))
+            // while still catching opaque or high-alpha (a >= 0.25) dark backgrounds.
             let darkPanels = 0;
             if (!document.documentElement.classList.contains('dark')) {
                 const nodes = document.querySelectorAll('body *');
@@ -241,8 +261,9 @@ def _check_theme_readability(page: Any, audit: Audit, mode: str) -> None:
                     if (r.width < 320 || r.height < 220 || r.width * r.height < 120000) continue;
                     const cs = getComputedStyle(n);
                     if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) < 0.1) continue;
-                    const rgb = parse(cs.backgroundColor);
-                    if (rgb.length === 3 && lum(rgb) < 0.04 && !cs.backgroundColor.includes('rgba(0, 0, 0, 0)')) {
+                    const {rgb, a} = parseRgba(cs.backgroundColor);
+                    if (a < 0.25) continue;
+                    if (rgb.length === 3 && lum(rgb) < 0.04) {
                         // Ignore explicit dark overlay backdrops / dialogs.
                         if (n.closest('[role="dialog"], [aria-hidden="true"], .fixed')) continue;
                         darkPanels += 1;

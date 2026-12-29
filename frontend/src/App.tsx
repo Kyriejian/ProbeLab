@@ -402,7 +402,6 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const appearanceSyncTimer = useRef<number | null>(null);
-  const draggingRef = useRef(false);
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const nearBottomRef = useRef(true);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
@@ -846,28 +845,6 @@ export default function App() {
     nearBottomRef.current = true;
     setShowJumpBottom(false);
   }, [activeConv?.id]);
-
-  // Resizable split drag
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (!draggingRef.current || !workspaceRef.current) return;
-      const rect = workspaceRef.current.getBoundingClientRect();
-      const rightWidth = rect.right - e.clientX;
-      const ratio = Math.max(0.28, Math.min(0.78, rightWidth / rect.width));
-      setSplitRatio(ratio);
-      localStorage.setItem(SPLIT_PREF_KEY, String(ratio));
-    };
-    const onUp = () => {
-      draggingRef.current = false;
-      document.body.style.cursor = '';
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-  }, []);
 
   const startNewTask = useCallback(
     (targetView: AppView = 'focused', modeId = 'auto_pilot', projectIdOverride?: string) => {
