@@ -2,6 +2,7 @@ import React from 'react';
 import { AlertTriangle, ArrowLeftRight, CheckCircle2, GitCompare, Loader2, ShieldAlert } from 'lucide-react';
 import type { ReplicationCompareResponse, ReplicationCompareSummary, ReplicationRunItem, ResearchRunSummary } from '../../types';
 import { ResearchCompareSection } from './ResearchCompareSection';
+import { EmptyState } from '../ui';
 import { VERDICT_META, formatNum, shortHash, shortPaperName } from './replicationUiHelpers';
 
 interface Props {
@@ -94,19 +95,17 @@ export const ReplicationCompareView: React.FC<Props> = ({
   return (
     <div data-testid="replication-compare-view" className="space-y-4 min-w-0">
       {runs.length < 2 ? (
-        <div className="dl-card rounded-2xl p-6 text-center space-y-2">
-          <GitCompare className="h-6 w-6 mx-auto opacity-50" style={{ color: 'var(--dl-text-muted)' }} />
-          <div className="text-[14px] font-medium" style={{ color: 'var(--dl-text)' }}>
-            至少需要同项目的 2 次复算记录才可做数值对照
-          </div>
-          <p className="text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-            可再运行一次离线已验证案例验证一致性，或添加另一方法记录检验不可比提示。
-          </p>
+        <div className="rounded-[10px] p-6" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
+          <EmptyState
+            icon={<GitCompare className="h-6 w-6" />}
+            title="至少需要同项目的 2 次复算记录才可做数值对照"
+            description="可再运行一次离线已验证案例验证一致性，或添加另一方法记录检验不可比提示。"
+          />
         </div>
       ) : (
         <>
           {/* Selector Bar with Baseline & Direction Swap */}
-          <section className="dl-card rounded-2xl p-4 space-y-3 scroll-mt-4">
+          <section className="dl-card rounded-lg p-4 space-y-3 scroll-mt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-[14px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
                 <GitCompare className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
@@ -175,10 +174,10 @@ export const ReplicationCompareView: React.FC<Props> = ({
             </div>
 
             {runIdA && runIdA === runIdB && (
-              <div className="text-[12px] text-amber-600 dark:text-amber-300">请选择两条不同的运行记录进行对照。</div>
+              <div className="text-[12px]" style={{ color: 'var(--dl-status-warn)' }}>请选择两条不同的运行记录进行对照。</div>
             )}
             {error && (
-              <div role="alert" className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[12.5px] text-rose-600 dark:text-rose-300">
+              <div role="alert" className="dl-status-err rounded-lg border px-3 py-2 text-[12.5px]">
                 {error}
               </div>
             )}
@@ -186,15 +185,15 @@ export const ReplicationCompareView: React.FC<Props> = ({
 
           {/* Comparison Output */}
           {result && (
-            <section className="dl-card rounded-2xl p-4 space-y-3.5 min-w-0 scroll-mt-4">
+            <section className="dl-card rounded-lg p-4 space-y-3.5 min-w-0 scroll-mt-4">
               {!result.comparable ? (
                 <div
                   data-testid="incomparable-notice"
-                  className="rounded-xl border border-rose-500/40 bg-rose-500/12 p-3.5 space-y-1.5"
+                  className="dl-status-err rounded-lg border p-3.5 space-y-1.5"
                 >
                   <div
                     data-testid="incomparable-heading"
-                    className="flex items-center gap-1.5 text-[13.5px] font-semibold text-rose-700 dark:text-rose-200"
+                    className="flex items-center gap-1.5 text-[13.5px] font-semibold"
                   >
                     <ShieldAlert className="h-4 w-4 shrink-0" />
                     <span>{resolveIncomparableHeading(result.incomparable_reasons)}</span>
@@ -210,19 +209,11 @@ export const ReplicationCompareView: React.FC<Props> = ({
               ) : (
                 <div
                   data-testid="comparable-summary"
-                  className={`rounded-xl border p-3.5 space-y-1 ${
-                    result.identical_reproduction
-                      ? 'border-emerald-500/35 bg-emerald-500/10'
-                      : 'border-amber-500/35 bg-amber-500/10'
+                  className={`rounded-lg border p-3.5 space-y-1 ${
+                    result.identical_reproduction ? 'dl-status-ok' : 'dl-status-warn'
                   }`}
                 >
-                  <div
-                    className={`flex items-center gap-1.5 text-[13.5px] font-semibold ${
-                      result.identical_reproduction
-                        ? 'text-emerald-700 dark:text-emerald-300'
-                        : 'text-amber-700 dark:text-amber-300'
-                    }`}
-                  >
+                  <div className="flex items-center gap-1.5 text-[13.5px] font-semibold">
                     {result.identical_reproduction ? (
                       <CheckCircle2 className="h-4 w-4 shrink-0" />
                     ) : (
@@ -243,8 +234,8 @@ export const ReplicationCompareView: React.FC<Props> = ({
                 (result.comparable && result.inconsistency_explanations && result.inconsistency_explanations.length > 0)) && (
                 <div
                   data-testid="compare-explanations"
-                  className="rounded-xl border px-3.5 py-2.5 space-y-1.5 text-[12px]"
-                  style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                  className="rounded-lg px-3.5 py-2.5 space-y-1.5 text-[12px]"
+                  style={{ backgroundColor: 'var(--dl-wash-bg)' }}
                 >
                   {result.comparable && result.inconsistency_explanations && result.inconsistency_explanations.length > 0 && (
                     <div className="space-y-1">
@@ -274,126 +265,126 @@ export const ReplicationCompareView: React.FC<Props> = ({
 
               {/* Wide-friendly Side-by-side Metadata & Directional Numeric Table */}
               <div className="overflow-x-auto">
-                <table className="w-full text-[12px] border-collapse tabular-nums">
+                <table className="dl-table text-[12px]">
                   <thead>
-                    <tr className="border-b text-left" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}>
-                      <th className="py-2 pr-4 whitespace-nowrap w-36">核对维度</th>
-                      <th className="py-2 pr-4">基线 A ({result.run_a.id})</th>
-                      <th className="py-2 pr-4">对照 B ({result.run_b.id})</th>
-                      {result.comparable && <th className="py-2 text-right whitespace-nowrap">方向变化 (B − A)</th>}
+                    <tr>
+                      <th className="w-36">核对维度</th>
+                      <th>基线 A ({result.run_a.id})</th>
+                      <th>对照 B ({result.run_b.id})</th>
+                      {result.comparable && <th style={{ textAlign: 'right' }}>方向变化 (B − A)</th>}
                     </tr>
                   </thead>
-                  <tbody style={{ color: 'var(--dl-text)' }}>
-                    <tr className="border-b" style={{ borderColor: 'var(--dl-border)' }}>
-                      <td className="py-2 pr-4 whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>核查结论</td>
-                      <td className="py-2 pr-4">
-                        <span className={`inline-block px-2 py-0.5 rounded-full border text-[11px] ${(VERDICT_META[result.run_a.verdict_status] || VERDICT_META.partial).badgeClass}`}>
+                  <tbody>
+                    <tr>
+                      <td className="whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>核查结论</td>
+                      <td>
+                        <span className={`inline-block px-2 py-0.5 rounded-[5px] border text-[11.5px] leading-tight ${(VERDICT_META[result.run_a.verdict_status] || VERDICT_META.partial).badgeClass}`}>
                           {result.run_a.verdict_label}
                         </span>
                       </td>
-                      <td className="py-2 pr-4">
-                        <span className={`inline-block px-2 py-0.5 rounded-full border text-[11px] ${(VERDICT_META[result.run_b.verdict_status] || VERDICT_META.partial).badgeClass}`}>
+                      <td>
+                        <span className={`inline-block px-2 py-0.5 rounded-[5px] border text-[11.5px] leading-tight ${(VERDICT_META[result.run_b.verdict_status] || VERDICT_META.partial).badgeClass}`}>
                           {result.run_b.verdict_label}
                         </span>
                       </td>
-                      {result.comparable && <td className="py-2 text-right font-mono">—</td>}
+                      {result.comparable && <td className="text-right font-mono">—</td>}
                     </tr>
-                    <tr className="border-b" style={{ borderColor: 'var(--dl-border)' }}>
-                      <td className="py-2 pr-4 whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>方法 / 单位</td>
-                      <td className="py-2 pr-4 font-mono">
+                    <tr>
+                      <td className="whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>方法 / 单位</td>
+                      <td className="font-mono">
                         {result.run_a.effective_method} ({result.run_a.unit ? `水平 ${result.run_a.unit} / 差值 ${resolveDiffUnit(result.run_a)}` : '无单位'})
                       </td>
-                      <td className="py-2 pr-4 font-mono">
+                      <td className="font-mono">
                         {result.run_b.effective_method} ({result.run_b.unit ? `水平 ${result.run_b.unit} / 差值 ${resolveDiffUnit(result.run_b)}` : '无单位'})
                       </td>
-                      {result.comparable && <td className="py-2 text-right font-mono">一致</td>}
+                      {result.comparable && <td className="text-right font-mono">一致</td>}
                     </tr>
-                    <tr className="border-b" style={{ borderColor: 'var(--dl-border)' }}>
-                      <td className="py-2 pr-4 whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>数据 SHA-256</td>
-                      <td className="py-2 pr-4 font-mono">{result.run_a.data_sha256 ? `${shortHash(result.run_a.data_sha256, 14)}…` : '缺失'}</td>
-                      <td className="py-2 pr-4 font-mono">{result.run_b.data_sha256 ? `${shortHash(result.run_b.data_sha256, 14)}…` : '缺失'}</td>
-                      {result.comparable && <td className="py-2 text-right font-mono">一致</td>}
+                    <tr>
+                      <td className="whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>数据 SHA-256</td>
+                      <td className="font-mono">{result.run_a.data_sha256 ? `${shortHash(result.run_a.data_sha256, 14)}…` : '缺失'}</td>
+                      <td className="font-mono">{result.run_b.data_sha256 ? `${shortHash(result.run_b.data_sha256, 14)}…` : '缺失'}</td>
+                      {result.comparable && <td className="text-right font-mono">一致</td>}
                     </tr>
-                    <tr className="border-b" style={{ borderColor: 'var(--dl-border)' }}>
-                      <td className="py-2 pr-4 whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>缺失策略与列</td>
-                      <td className="py-2 pr-4 break-words">
-                        <div className="font-mono text-[11px]">{(result.run_a.columns || []).join(', ') || '—'}</div>
-                        <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+                    <tr>
+                      <td className="whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>缺失策略与列</td>
+                      <td className="break-words">
+                        <div className="font-mono text-[11.5px]">{(result.run_a.columns || []).join(', ') || '—'}</div>
+                        <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                           {result.run_a.missing_policy_label || '未记录'}
                         </div>
                       </td>
-                      <td className="py-2 pr-4 break-words">
-                        <div className="font-mono text-[11px]">{(result.run_b.columns || []).join(', ') || '—'}</div>
-                        <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+                      <td className="break-words">
+                        <div className="font-mono text-[11.5px]">{(result.run_b.columns || []).join(', ') || '—'}</div>
+                        <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                           {result.run_b.missing_policy_label || '未记录'}
                         </div>
                       </td>
-                      {result.comparable && <td className="py-2 text-right font-mono">一致</td>}
+                      {result.comparable && <td className="text-right font-mono">一致</td>}
                     </tr>
-                    <tr className="border-b" style={{ borderColor: 'var(--dl-border)' }}>
-                      <td className="py-2 pr-4 whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>有效样本 n</td>
-                      <td className="py-2 pr-4 font-mono">{result.run_a.used_rows}</td>
-                      <td className="py-2 pr-4 font-mono">{result.run_b.used_rows}</td>
+                    <tr>
+                      <td className="whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>有效样本 n</td>
+                      <td className="font-mono">{result.run_a.used_rows}</td>
+                      <td className="font-mono">{result.run_b.used_rows}</td>
                       {result.comparable && (
-                        <td data-testid="compare-used-rows-diff" className="py-2 text-right font-mono">
+                        <td data-testid="compare-used-rows-diff" className="text-right font-mono">
                           {result.numeric_comparison!.used_rows_diff > 0 ? '+' : ''}
                           {result.numeric_comparison!.used_rows_diff}
                         </td>
                       )}
                     </tr>
-                    <tr className="border-b" style={{ borderColor: 'var(--dl-border)' }}>
-                      <td className="py-2 pr-4 whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>论文宣称目标</td>
-                      <td data-testid="compare-target-a" className="py-2 pr-4 font-mono">
+                    <tr>
+                      <td className="whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>论文宣称目标</td>
+                      <td data-testid="compare-target-a" className="font-mono">
                         {hasTargetA ? `${result.run_a.target_value}${result.run_a.unit}` : '未登记'}
                       </td>
-                      <td data-testid="compare-target-b" className="py-2 pr-4 font-mono">
+                      <td data-testid="compare-target-b" className="font-mono">
                         {hasTargetB ? `${result.run_b.target_value}${result.run_b.unit}` : '未登记'}
                       </td>
-                      {result.comparable && <td className="py-2 text-right font-mono">{result.target_same ? '一致' : '不同'}</td>}
+                      {result.comparable && <td className="text-right font-mono">{result.target_same ? '一致' : '不同'}</td>}
                     </tr>
-                    <tr className="border-b" style={{ borderColor: 'var(--dl-border)' }}>
-                      <td className="py-2 pr-4 whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>主算 (Path A)</td>
-                      <td data-testid="compare-primary-a" className="py-2 pr-4 font-mono">
+                    <tr>
+                      <td className="whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>主算 (Path A)</td>
+                      <td data-testid="compare-primary-a" className="font-mono">
                         {formatLevel(result.run_a.primary_value, result.run_a)}
                       </td>
-                      <td data-testid="compare-primary-b" className="py-2 pr-4 font-mono">
+                      <td data-testid="compare-primary-b" className="font-mono">
                         {formatLevel(result.run_b.primary_value, result.run_b)}
                       </td>
                       {result.comparable && (
-                        <td data-testid="compare-primary-diff" className="py-2 text-right font-mono">
+                        <td data-testid="compare-primary-diff" className="text-right font-mono">
                           {formatSignedDiff(result.numeric_comparison!.primary_diff, diffUnit)}
                         </td>
                       )}
                     </tr>
-                    <tr className="border-b" style={{ borderColor: 'var(--dl-border)' }}>
-                      <td className="py-2 pr-4 whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>独立核对 (Path B)</td>
-                      <td data-testid="compare-check-a" className="py-2 pr-4 font-mono">
+                    <tr>
+                      <td className="whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>独立核对 (Path B)</td>
+                      <td data-testid="compare-check-a" className="font-mono">
                         {formatLevel(result.run_a.check_value, result.run_a)}
                       </td>
-                      <td data-testid="compare-check-b" className="py-2 pr-4 font-mono">
+                      <td data-testid="compare-check-b" className="font-mono">
                         {formatLevel(result.run_b.check_value, result.run_b)}
                       </td>
                       {result.comparable && (
-                        <td data-testid="compare-check-diff" className="py-2 text-right font-mono">
+                        <td data-testid="compare-check-diff" className="text-right font-mono">
                           {formatSignedDiff(result.numeric_comparison!.check_diff, diffUnit)}
                         </td>
                       )}
                     </tr>
                     {(hasTargetA || hasTargetB) && (
-                      <tr className="border-b last:border-b-0" style={{ borderColor: 'var(--dl-border)' }}>
-                        <td className="py-2 pr-4 whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>相对论文偏差</td>
-                        <td data-testid="compare-target-delta-a" className="py-2 pr-4 font-mono">
+                      <tr>
+                        <td className="whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>相对论文偏差</td>
+                        <td data-testid="compare-target-delta-a" className="font-mono">
                           {hasTargetA && result.run_a.delta_to_target != null
                             ? formatSignedDiff(result.run_a.delta_to_target, resolveDiffUnit(result.run_a))
                             : '—'}
                         </td>
-                        <td data-testid="compare-target-delta-b" className="py-2 pr-4 font-mono">
+                        <td data-testid="compare-target-delta-b" className="font-mono">
                           {hasTargetB && result.run_b.delta_to_target != null
                             ? formatSignedDiff(result.run_b.delta_to_target, resolveDiffUnit(result.run_b))
                             : '—'}
                         </td>
                         {result.comparable && (
-                          <td data-testid="compare-target-delta-diff" className="py-2 text-right font-mono">
+                          <td data-testid="compare-target-delta-diff" className="text-right font-mono">
                             {hasTargetA && hasTargetB && result.numeric_comparison!.delta_to_target_diff != null
                               ? formatSignedDiff(result.numeric_comparison!.delta_to_target_diff, diffUnit)
                               : '—'}
@@ -403,11 +394,11 @@ export const ReplicationCompareView: React.FC<Props> = ({
                     )}
                     {result.comparable &&
                       result.numeric_comparison!.component_diffs.map((cd) => (
-                        <tr key={cd.label} className="border-b last:border-b-0" style={{ borderColor: 'var(--dl-border)' }}>
-                          <td className="py-2 pr-4 whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>主成分 {cd.label}</td>
-                          <td className="py-2 pr-4 font-mono">{cd.value_a.toFixed(6)}%</td>
-                          <td className="py-2 pr-4 font-mono">{cd.value_b.toFixed(6)}%</td>
-                          <td className="py-2 text-right font-mono">{formatSignedDiff(cd.diff, cd.diff_unit || '百分点')}</td>
+                        <tr key={cd.label}>
+                          <td className="whitespace-nowrap" style={{ color: 'var(--dl-text-muted)' }}>主成分 {cd.label}</td>
+                          <td className="font-mono">{cd.value_a.toFixed(6)}%</td>
+                          <td className="font-mono">{cd.value_b.toFixed(6)}%</td>
+                          <td className="text-right font-mono">{formatSignedDiff(cd.diff, cd.diff_unit || '百分点')}</td>
                         </tr>
                       ))}
                   </tbody>

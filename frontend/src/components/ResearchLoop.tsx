@@ -45,7 +45,7 @@ export function LoopSettings({ options, setOptions, discovery, limit, disabled, 
 }) {
   const update = (values: Partial<LoopOptions>) => setOptions({...options, ...values});
   return (
-    <fieldset disabled={disabled} className="dl-card rounded-2xl p-4 text-[13.5px] space-y-3">
+    <fieldset disabled={disabled} className="dl-card rounded-xl p-4 text-[13.5px] space-y-3">
       <div className="flex gap-2 items-center">
         <Repeat2 size={16} style={{ color: 'var(--dl-accent)' }} />
         <strong className="text-[14.5px]">{master ? 'Master-Worker · 主从协作' : discovery ? 'Auto-Discovery · 自主探索' : 'Loop · 迭代验证'}</strong>
@@ -197,7 +197,7 @@ export function LoopProgress({ progress: p, cid, latest, parts, projectId, onOpe
           <button disabled={busy} onClick={() => control(p.pause_requested ? 'continue' : 'pause')}
             className="ml-auto inline-flex items-center gap-1 px-2 py-1 border rounded-md hover:bg-[var(--dl-hover)]" style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}><Pause size={12}/>{p.pause_requested ? '取消暂停' : '阶段结束后暂停'}</button>}
       </div>
-      {p.document&&<div className="rounded-lg border px-3 py-2 space-y-2" style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}>
+      {p.document&&<div className="rounded-lg px-3 py-2 space-y-2" style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-secondary)' }}>
         <div>PDF 共 {p.document.pages} 页　提取 {p.document.characters.toLocaleString()} 个字符
           {!!p.document.ocr_pages?.length&&<span className="ml-2" style={{ color: 'var(--dl-status-ok)' }}>OCR {p.document.ocr_pages.length} 页</span>}
           {p.document.empty.length>0&&<span className="ml-2" style={{ color: 'var(--dl-status-warn)' }}>{p.document.empty.length} 页无文字</span>}</div>
@@ -288,7 +288,7 @@ export function LoopProgress({ progress: p, cid, latest, parts, projectId, onOpe
                 key={`${i}-${eid}`}
                 type="button"
                 onClick={(e) => setInspectEv({ eid, el: e.currentTarget })}
-                className="rounded border px-1.5 py-0.5 font-mono text-[11px] dl-status-info hover:opacity-85"
+                className="rounded-[5px] border px-1.5 py-0.5 font-mono text-[11.5px] dl-status-info hover:opacity-85"
               >
                 [{eid}]
               </button>
@@ -327,16 +327,16 @@ export function Checklist({task,items,close,confirm}: {
   const rows = draft.split('\n').map(t=>t.trim()).filter(Boolean);
   const valid = rows.length>0 && rows.length<=12 && rows.every(t=>t.length<=240) && new Set(rows).size===rows.length;
   return <div className="fixed inset-0 z-50 bg-black/40 p-4 flex items-center justify-center dl-overlay-in" onClick={close}>
-    <section role="dialog" aria-modal="true" aria-label="Loop 执行前核对" onClick={e=>e.stopPropagation()} className="dl-popover dl-sheet-in max-w-xl w-full rounded-2xl p-6 space-y-4">
-      <h2 className="font-semibold text-[17px]">Loop · 执行前核对</h2>
-      <p className="text-[14px] max-h-28 overflow-y-auto whitespace-pre-wrap" style={{ color: 'var(--dl-text-secondary)' }}>{task}</p>
-      <label className="block space-y-2 text-[14px]"><span>自定义清单 · 每行一项</span>
-        <textarea rows={6} className="w-full p-3 border rounded-2xl leading-6 outline-none" style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text)' }} value={draft}
+    <section role="dialog" aria-modal="true" aria-label="Loop 执行前核对" onClick={e=>e.stopPropagation()} className="dl-popover dl-sheet-in max-w-xl w-full rounded-xl p-5 space-y-4">
+      <h2 className="font-semibold text-[16px]">Loop · 执行前核对</h2>
+      <p className="text-[13.5px] max-h-28 overflow-y-auto whitespace-pre-wrap" style={{ color: 'var(--dl-text-secondary)' }}>{task}</p>
+      <label className="block space-y-2 text-[13.5px]"><span>自定义清单 · 每行一项</span>
+        <textarea rows={6} className="w-full p-3 border rounded-lg leading-6 outline-none" style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text)' }} value={draft}
           onChange={e=>setDraft(e.target.value)}/></label>
-      <p className={'text-[13px] '+(valid?'text-slate-400':'text-amber-500')}>{rows.length} / 12 项。每项 1 至 240 字，请勿重复。每轮复核将逐项检查，全部通过才能交付为完成。</p>
-      <div className="flex justify-end gap-3 text-[14px]">
-        <button onClick={close} className="rounded-xl border px-4 py-2" style={{ borderColor: 'var(--dl-border-strong)' }}>返回修改任务</button>
-        <button disabled={!valid} onClick={()=>confirm(rows)} className="px-4 py-2 font-medium rounded-xl disabled:opacity-40" style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}>确认清单并开始</button>
+      <p className="text-[12.5px]" style={{ color: valid ? 'var(--dl-text-muted)' : 'var(--dl-status-warn)' }}>{rows.length} / 12 项。每项 1 至 240 字，请勿重复。每轮复核将逐项检查，全部通过才能交付为完成。</p>
+      <div className="flex justify-end gap-2.5 text-[13.5px]">
+        <button onClick={close} className="dl-btn dl-btn-outline">返回修改任务</button>
+        <button disabled={!valid} onClick={()=>confirm(rows)} className="dl-btn dl-btn-primary">确认清单并开始</button>
       </div>
     </section>
   </div>;

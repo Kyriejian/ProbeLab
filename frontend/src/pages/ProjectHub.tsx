@@ -22,6 +22,7 @@ import {
   History,
   Lightbulb,
   Loader2,
+  MoreHorizontal,
   Pencil,
   Pin,
   Plus,
@@ -38,7 +39,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
-import { useDialog } from '../components/ui';
+import { EmptyState, PageHeader, StatusBanner, useDialog } from '../components/ui';
 import type {
   AppView,
   KnowledgeCard,
@@ -88,23 +89,23 @@ const STAGE_STATUS_META: Record<
 > = {
   completed: {
     label: '已完成',
-    badgeClass: 'bg-emerald-500/12 text-emerald-300 border-emerald-500/25',
-    dotColor: '#10b981',
+    badgeClass: 'dl-status-ok border',
+    dotColor: 'var(--dl-status-ok)',
   },
   in_progress: {
     label: '进行中',
-    badgeClass: 'bg-indigo-500/12 text-indigo-300 border-indigo-500/25',
-    dotColor: '#4f46e5',
+    badgeClass: 'dl-status-info border',
+    dotColor: 'var(--dl-status-info)',
   },
   blocked: {
     label: '受阻',
-    badgeClass: 'bg-rose-500/12 text-rose-300 border-rose-500/25',
-    dotColor: '#e11d48',
+    badgeClass: 'dl-status-err border',
+    dotColor: 'var(--dl-status-err)',
   },
   not_started: {
     label: '待启动',
-    badgeClass: 'bg-zinc-500/12 text-[var(--dl-text-secondary)] border-zinc-500/25',
-    dotColor: '#71717a',
+    badgeClass: 'dl-pill-quiet border border-[var(--dl-border)]',
+    dotColor: 'var(--dl-text-muted)',
   },
 };
 
@@ -115,26 +116,26 @@ const CARD_TYPE_META: Record<
   verified_finding: {
     label: '已确认结论',
     short: '结论',
-    badgeClass: 'bg-emerald-500/12 text-emerald-300 border-emerald-500/25',
-    accentColor: '#10b981',
+    badgeClass: 'dl-status-ok border',
+    accentColor: 'var(--dl-status-ok)',
   },
   literature_evidence: {
     label: '文献证据卡',
     short: '文献',
-    badgeClass: 'bg-indigo-500/12 text-indigo-300 border-indigo-500/25',
-    accentColor: '#4f46e5',
+    badgeClass: 'dl-status-info border',
+    accentColor: 'var(--dl-status-info)',
   },
   failure_lesson: {
     label: '失败实验教训',
     short: '避坑',
-    badgeClass: 'bg-rose-500/12 text-rose-300 border-rose-500/25',
-    accentColor: '#e11d48',
+    badgeClass: 'dl-status-err border',
+    accentColor: 'var(--dl-status-err)',
   },
   method_decision: {
     label: '方法与方向共识',
     short: '共识',
-    badgeClass: 'bg-violet-500/12 text-violet-300 border-violet-500/25',
-    accentColor: '#7c3aed',
+    badgeClass: 'dl-pill-quiet border border-[var(--dl-border-strong)]',
+    accentColor: 'var(--dl-text-secondary)',
   },
 };
 
@@ -166,19 +167,19 @@ function getVerificationBadgeStyle(card: KnowledgeCard): { label: string; classN
   if (card.status === 'rejected' || card.review_state === 'rejected') {
     return {
       label,
-      className: 'bg-rose-500/14 text-rose-300 border-rose-500/35',
+      className: 'dl-status-err border',
     };
   }
   if (card.status === 'candidate' || card.review_state === 'pending') {
     return {
       label,
-      className: 'bg-amber-500/14 text-amber-300 border-amber-500/35',
+      className: 'dl-status-warn border',
     };
   }
   if (card.verification_source === 'mission_llm_blind') {
     return {
       label,
-      className: 'bg-violet-500/14 text-violet-300 border-violet-500/35',
+      className: 'dl-pill-quiet border border-[var(--dl-border-strong)]',
     };
   }
   if (
@@ -188,12 +189,12 @@ function getVerificationBadgeStyle(card: KnowledgeCard): { label: string; classN
   ) {
     return {
       label,
-      className: 'bg-emerald-500/14 text-emerald-300 border-emerald-500/35',
+      className: 'dl-status-ok border',
     };
   }
   return {
     label,
-    className: 'bg-zinc-500/12 text-[var(--dl-text-secondary)] border-zinc-500/25',
+    className: 'dl-pill-quiet border border-[var(--dl-border)]',
   };
 }
 
@@ -255,6 +256,26 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   const [metabolizing, setMetabolizing] = useState(false);
   const [distilling, setDistilling] = useState(false);
   const [distillModelId, setDistillModelId] = useState('');
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [moreMenuOpen]);
 
   // Card evidence expand, review history expand, review composer, busy lock & inline edit state
   const [expandedEvidenceIds, setExpandedEvidenceIds] = useState<Record<string, boolean>>({});
@@ -797,147 +818,167 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   }
 
   return (
-    <div data-testid="project-hub-scroll" className="h-full w-full overflow-y-auto overflow-x-hidden px-4 sm:px-8 py-6">
-      <div className="max-w-[1280px] mx-auto space-y-6 pb-12 min-w-0">
-        {pipelineError && (
-          <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-[13px] text-rose-300">
-            <span className="inline-flex items-center gap-2 min-w-0 break-words">
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-              <span>加载项目总控失败：{pipelineError}</span>
+    <div className="h-full w-full flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--dl-bg)' }}>
+      <PageHeader
+        size="compact"
+        icon={<FolderKanban className="h-4 w-4" />}
+        title={
+          (projects.length ? projects : pipeline ? [pipeline.project] : []).find((p) => p.id === effectivePid)
+            ? (() => {
+                const cur = (projects.length ? projects : pipeline ? [pipeline.project] : []).find(
+                  (p) => p.id === effectivePid,
+                )!;
+                return cur.id === 'default' &&
+                  (cur.name === 'Default Research Lab' || cur.name === 'Default Research Project' || cur.name === 'DeepLab')
+                  ? 'ProbeLab 默认科研项目'
+                  : cur.name;
+              })()
+            : '项目总控'
+        }
+        badge={
+          pipeline ? (
+            <span className="dl-pill-quiet dl-tabular rounded-[5px] border border-[var(--dl-border)] px-2 py-0.5 text-[11.5px] font-medium">
+              进度 {pipeline.overall_progress}%
             </span>
-            <button
-              type="button"
-              onClick={() => void loadPipeline(false)}
-              className="px-3 py-1 rounded-lg border border-rose-500/40 hover:bg-rose-500/10 text-[12.5px] font-medium shrink-0"
+          ) : undefined
+        }
+        subtitle={`同步：${formatTs(pipeline?.last_metabolized_at)}`}
+        actions={
+          <div className="flex items-center gap-1.5 shrink-0">
+            <select
+              aria-label="选择科研项目"
+              value={effectivePid}
+              onChange={(e) => onSelectProject(e.target.value)}
+              className="hidden sm:block h-[28px] max-w-[180px] rounded-md border px-2 text-[12px] outline-none cursor-pointer truncate"
+              style={{ backgroundColor: 'var(--dl-wash-bg)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
             >
-              重新加载
-            </button>
-          </div>
-        )}
-
-        {/* Top Command Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-4 min-w-0">
-          <div className="flex flex-wrap items-center gap-3 min-w-0 max-w-full">
-            <div
-              className="h-10 w-10 rounded-xl flex items-center justify-center shrink-0"
-              style={{ backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
-            >
-              <FolderKanban className="h-5 w-5" />
-            </div>
-            <div className="min-w-0 max-w-full">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <select
-                  aria-label="选择科研项目"
-                  value={effectivePid}
-                  onChange={(e) => onSelectProject(e.target.value)}
-                  className="text-[18px] sm:text-[19px] font-semibold bg-transparent outline-none cursor-pointer pr-1 max-w-full min-w-0 truncate"
-                  style={{ color: 'var(--dl-text)' }}
-                >
-                  {(projects.length ? projects : pipeline ? [pipeline.project] : []).map((p) => (
-                    <option key={p.id} value={p.id} style={{ background: 'var(--dl-card)', color: 'var(--dl-text)' }}>
-                      {p.id === 'default' &&
-                      (p.name === 'Default Research Lab' || p.name === 'Default Research Project' || p.name === 'DeepLab')
-                        ? 'ProbeLab 默认科研项目'
-                        : p.name}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={onCreateProject}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[12.5px] border transition hover:bg-[var(--dl-hover)]"
-                  style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
-                >
-                  <Plus className="h-3.5 w-3.5" /> 新建项目
-                </button>
-                {pipeline && (
-                  <span
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12.5px] font-medium"
-                    style={{ backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
-                  >
-                    全流程进度 {pipeline.overall_progress}%
-                  </span>
-                )}
-              </div>
-              <p className="text-[13.5px] mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
-                项目级全生命周期看板 · 跨会话持续知识代谢（最近同步：{formatTs(pipeline?.last_metabolized_at)}）
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleToggleAutoInject()}
-              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-[13px] font-medium border transition ${
-                pipeline?.auto_inject_knowledge
-                  ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/30'
-                  : 'hover:bg-[var(--dl-hover)]'
-              }`}
-              style={
-                !pipeline?.auto_inject_knowledge
-                  ? { borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }
-                  : undefined
-              }
-              title="开启后，活跃知识卡与避坑约束将自动注入头脑风暴、对话、CLI 工具与论文工坊"
-            >
-              <span
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: pipeline?.auto_inject_knowledge ? '#10b981' : '#9ca3af' }}
-              />
-              <span>自动注入记忆：{pipeline?.auto_inject_knowledge ? '开启' : '暂停'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCtxPreviewOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[13px] border transition hover:bg-[var(--dl-hover)]"
-              style={{
-                borderColor: ctxPreviewOpen ? 'var(--dl-accent)' : 'var(--dl-border)',
-                color: ctxPreviewOpen ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
-                backgroundColor: ctxPreviewOpen ? 'var(--dl-accent-soft)' : undefined,
-              }}
-              title="查看实际注入到对话/CLI、头脑风暴与论文工坊的提示词上下文"
-            >
-              <Eye className="h-3.5 w-3.5" />
-              <span>注入预览</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleMetabolize()}
-              disabled={metabolizing}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-[13px] font-medium border transition hover:bg-[var(--dl-hover)] disabled:opacity-60"
-              style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-            >
-              {metabolizing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-              <span>代谢同步全部资产</span>
-            </button>
+              {(projects.length ? projects : pipeline ? [pipeline.project] : []).map((p) => (
+                <option key={p.id} value={p.id} style={{ background: 'var(--dl-card)', color: 'var(--dl-text)' }}>
+                  {p.id === 'default' &&
+                  (p.name === 'Default Research Lab' || p.name === 'Default Research Project' || p.name === 'DeepLab')
+                    ? 'ProbeLab 默认科研项目'
+                    : p.name}
+                </option>
+              ))}
+            </select>
 
             <button
               type="button"
               onClick={() => void handleDistill()}
               disabled={distilling}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-[13px] font-medium transition disabled:opacity-60"
-              style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+              className="dl-btn dl-btn-primary dl-btn-sm shrink-0"
               title="结合隐私护盾调用大模型对跨会话卡片做高阶综合与冗余归档"
             >
               {distilling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FlaskConical className="h-3.5 w-3.5" />}
               <span>智能提炼</span>
             </button>
 
-            <a
-              href={api.projectKnowledgeLedgerUrl(effectivePid)}
-              download
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[13px] border transition hover:bg-[var(--dl-hover)]"
-              style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
-              title="下载项目持续知识代谢台账 Markdown"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>导出台账</span>
-            </a>
+            <div ref={moreMenuRef} className="relative">
+              <button
+                type="button"
+                aria-label="更多项目操作"
+                aria-expanded={moreMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setMoreMenuOpen((v) => !v)}
+                className="dl-btn dl-btn-outline dl-btn-sm shrink-0"
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">更多</span>
+              </button>
+              {moreMenuOpen && (
+                <div
+                  role="menu"
+                  className="dl-popover absolute right-0 top-full mt-1.5 w-52 rounded-lg p-1 z-30 space-y-0.5"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void handleToggleAutoInject();
+                    }}
+                    className="w-full flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
+                    style={{ color: 'var(--dl-text)' }}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <span
+                        className="h-1.5 w-1.5 rounded-full shrink-0"
+                        style={{
+                          backgroundColor: pipeline?.auto_inject_knowledge ? 'var(--dl-status-ok)' : 'var(--dl-text-muted)',
+                        }}
+                      />
+                      <span>自动注入记忆</span>
+                    </span>
+                    <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                      {pipeline?.auto_inject_knowledge ? '已开启' : '已暂停'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setCtxPreviewOpen((v) => !v);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
+                    style={{ color: 'var(--dl-text)' }}
+                  >
+                    <Eye className="h-3.5 w-3.5 opacity-75" />
+                    <span>{ctxPreviewOpen ? '关闭注入预览' : '注入预览'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={metabolizing}
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void handleMetabolize();
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)] disabled:opacity-50"
+                    style={{ color: 'var(--dl-text)' }}
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 opacity-75 ${metabolizing ? 'animate-spin' : ''}`} />
+                    <span>代谢同步全部资产</span>
+                  </button>
+                  <a
+                    role="menuitem"
+                    href={api.projectKnowledgeLedgerUrl(effectivePid)}
+                    download
+                    onClick={() => setMoreMenuOpen(false)}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
+                    style={{ color: 'var(--dl-text)' }}
+                  >
+                    <Download className="h-3.5 w-3.5 opacity-75" />
+                    <span>导出台账 (.md)</span>
+                  </a>
+                  <div className="my-1 border-t" style={{ borderColor: 'var(--dl-border-soft)' }} />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onCreateProject();
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
+                    style={{ color: 'var(--dl-text)' }}
+                  >
+                    <Plus className="h-3.5 w-3.5 opacity-75" />
+                    <span>新建项目</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+        }
+      />
+
+      <div data-testid="project-hub-scroll" className="flex-1 w-full overflow-y-auto overflow-x-hidden px-4 sm:px-6 py-5">
+      <div className="max-w-[1240px] mx-auto space-y-5 pb-12 min-w-0">
+        {pipelineError && (
+          <StatusBanner variant="error" onRetry={() => void loadPipeline(false)}>
+            加载项目总控失败：{pipelineError}
+          </StatusBanner>
+        )}
 
         {/* Live Context Injection Preview Drawer */}
         {ctxPreviewOpen && (
@@ -990,7 +1031,11 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12.5px] border hover:bg-[var(--dl-hover)]"
                     style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
                   >
-                    {copiedCtx ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedCtx ? (
+                      <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-status-ok)' }} />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
                     <span>{copiedCtx ? '已复制' : '复制上下文'}</span>
                   </button>
                 )}
@@ -1014,7 +1059,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                   color: 'var(--dl-text-secondary)',
                 }}
               >
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-ok)' }} />
                 <span>
                   仅注入<strong>已确认结论</strong>与常规活跃卡片；已自动排除{' '}
                   <strong className="font-mono">{ctxPreview.candidate_count ?? summary?.candidate_total ?? 0}</strong> 条待审候选与{' '}
@@ -1028,7 +1073,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                 <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在生成实时注入预览…
               </div>
             ) : !ctxPreview?.auto_inject_knowledge ? (
-              <div className="rounded-xl px-3.5 py-2.5 text-[13px] bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25">
+              <div className="dl-status-warn rounded-lg px-3.5 py-2.5 text-[13px] border">
                 当前项目已暂停「自动注入记忆」，因此上述模块不会自动收到知识卡上下文；重新开启即可恢复零点击注入。
               </div>
             ) : !ctxPreview?.context ? (
@@ -1111,25 +1156,28 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
             </div>
           </div>
 
-          {/* Progress Bar + 4 Crisp Epistemic KPI Chips */}
+          {/* Progress Bar + Quiet Horizontal Metrics Strip */}
           {pipeline && (
-            <div className="pt-1 flex flex-wrap items-center justify-between gap-4 border-t" style={{ borderColor: 'var(--dl-border)' }}>
-              <div className="flex-1 min-w-0 w-full sm:min-w-[220px] pt-3">
-                <div className="flex items-center justify-between text-[12.5px] mb-1.5">
+            <div className="pt-3 flex flex-wrap items-center justify-between gap-4 border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+              <div className="flex-1 min-w-0 w-full sm:min-w-[200px]">
+                <div className="flex items-center justify-between text-[12px] mb-1.5">
                   <span style={{ color: 'var(--dl-text-secondary)' }}>6 阶段全流程完成度</span>
-                  <span className="font-mono font-medium" style={{ color: 'var(--dl-text)' }}>
-                    {pipeline.stages.filter((s) => s.status === 'completed').length} / {pipeline.stages.length} 阶段已完成
+                  <span className="font-mono dl-tabular font-medium" style={{ color: 'var(--dl-text)' }}>
+                    {pipeline.stages.filter((s) => s.status === 'completed').length}/{pipeline.stages.length}
                   </span>
                 </div>
-                <div className="h-2 w-full rounded-full overflow-hidden" style={{ backgroundColor: 'var(--dl-subtle)' }}>
+                <div className="h-1.5 w-full rounded-[5px] overflow-hidden" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
                   <div
-                    className="h-full rounded-full transition-all duration-300"
+                    className="h-full rounded-[5px] transition-all duration-300"
                     style={{ width: `${pipeline.overall_progress}%`, backgroundColor: 'var(--dl-accent)' }}
                   />
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 pt-3 text-[13px]">
+              <div
+                className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg px-3.5 py-2 text-[12.5px]"
+                style={{ backgroundColor: 'var(--dl-wash-bg)' }}
+              >
                 <button
                   type="button"
                   onClick={() => {
@@ -1137,51 +1185,47 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     setPinnedOnly(false);
                     knowledgeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                   }}
-                  className={`px-3 py-1 rounded-xl border transition cursor-pointer ${
-                    (summary?.candidate_total ?? 0) > 0
-                      ? 'border-amber-500/40 bg-amber-500/12 text-amber-300 hover:bg-amber-500/18'
-                      : 'hover:bg-[var(--dl-hover)]'
-                  }`}
-                  style={
-                    (summary?.candidate_total ?? 0) === 0
-                      ? { borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }
-                      : undefined
-                  }
+                  className="inline-flex items-center gap-1.5 hover:underline cursor-pointer"
+                  style={{ color: (summary?.candidate_total ?? 0) > 0 ? 'var(--dl-status-warn)' : 'var(--dl-text-secondary)' }}
                 >
-                  待审候选 <strong className="font-mono">{summary?.candidate_total ?? 0}</strong>
+                  <span>待审候选</span>
+                  <strong className="font-mono dl-tabular">{summary?.candidate_total ?? 0}</strong>
                 </button>
-                <span className="px-3 py-1 rounded-xl border border-emerald-500/25 bg-emerald-500/8 text-emerald-300">
-                  已确认结论 <strong className="font-mono">{summary?.verified_finding ?? 0}</strong>
+                <span className="inline-flex items-center gap-1.5" style={{ color: 'var(--dl-text-secondary)' }}>
+                  <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--dl-status-ok)' }} />
+                  已确认 <strong className="font-mono dl-tabular" style={{ color: 'var(--dl-text)' }}>{summary?.verified_finding ?? 0}</strong>
                 </span>
-                <span className="px-3 py-1 rounded-xl border" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}>
-                  文献证据 <strong className="font-mono" style={{ color: 'var(--dl-text)' }}>{summary?.literature_evidence ?? 0}</strong>
+                <span className="inline-flex items-center gap-1.5" style={{ color: 'var(--dl-text-secondary)' }}>
+                  文献证据 <strong className="font-mono dl-tabular" style={{ color: 'var(--dl-text)' }}>{summary?.literature_evidence ?? 0}</strong>
                 </span>
-                <span className="px-3 py-1 rounded-xl border border-rose-500/25 bg-rose-500/8 text-rose-300">
-                  避坑教训 <strong className="font-mono">{summary?.failure_lesson ?? 0}</strong>
+                <span className="inline-flex items-center gap-1.5" style={{ color: 'var(--dl-text-secondary)' }}>
+                  <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--dl-status-err)' }} />
+                  避坑 <strong className="font-mono dl-tabular" style={{ color: 'var(--dl-text)' }}>{summary?.failure_lesson ?? 0}</strong>
                 </span>
-                <span className="px-3 py-1 rounded-xl border" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}>
-                  投稿清单 <strong className="font-mono" style={{ color: 'var(--dl-text)' }}>{checklistDone}/{pipeline.checklist.length}</strong>
+                <span className="inline-flex items-center gap-1.5" style={{ color: 'var(--dl-text-secondary)' }}>
+                  投稿清单 <strong className="font-mono dl-tabular" style={{ color: 'var(--dl-text)' }}>{checklistDone}/{pipeline.checklist.length}</strong>
                 </span>
               </div>
             </div>
           )}
         </div>
 
-        {/* Section 1: 6-Stage Project Lifecycle Pipeline Kanban */}
+        {/* Section 1: 6-Stage Project Lifecycle Hairline Step Bar */}
         {pipeline && (
-          <section className="space-y-3.5">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="dl-section-title">
-                  项目全流程管道
-                </h2>
-                <p className="text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
-                  点击任意阶段查看关联产物、人工覆写进度备注，点击具体产物卡片可直达对应会话、图件或手稿
-                </p>
-              </div>
+          <section className="space-y-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <h2 className="dl-section-title">项目全流程管道</h2>
+              <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                点击阶段查看关联产物与进度备注
+              </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+            <div
+              className="flex overflow-x-auto no-scrollbar border-b"
+              style={{ borderColor: 'var(--dl-border)' }}
+              role="tablist"
+              aria-label="项目六阶段"
+            >
               {pipeline.stages.map((stage) => {
                 const active = selectedStage?.id === stage.id;
                 const stMeta = STAGE_STATUS_META[stage.status];
@@ -1189,61 +1233,60 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                   <button
                     key={stage.id}
                     type="button"
+                    role="tab"
+                    aria-selected={active}
                     onClick={() => setSelectedStageId(stage.id)}
-                    className="dl-card rounded-xl p-3.5 text-left transition-colors flex flex-col justify-between gap-3 cursor-pointer"
+                    className="relative flex-1 min-w-[132px] px-3 py-2.5 text-left transition hover:bg-[var(--dl-hover)] cursor-pointer shrink-0"
                     style={{
-                      borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
-                      backgroundColor: active ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
+                      color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
                     }}
                   >
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center justify-between gap-1.5 text-[11.5px] font-mono dl-tabular">
+                      <span className="inline-flex items-center gap-1.5" style={{ color: active ? 'var(--dl-text)' : 'var(--dl-text-muted)' }}>
                         <span
-                          className="inline-flex items-center gap-1.5 text-[12px] font-mono font-semibold"
-                          style={{ color: active ? 'var(--dl-accent)' : 'var(--dl-text-muted)' }}
-                        >
-                          {STAGE_ICONS[stage.id]}
-                          <span>0{stage.order}</span>
-                        </span>
-                        <span className={`px-2 py-0.5 rounded-full text-[11.5px] font-medium border ${stMeta.badgeClass}`}>
-                          {stMeta.label}
-                        </span>
-                      </div>
-
-                      <div className="text-[14.5px] font-semibold leading-snug" style={{ color: 'var(--dl-text)' }}>
-                        {stage.title}
-                      </div>
+                          className="h-1.5 w-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: stMeta.dotColor }}
+                        />
+                        0{stage.order}
+                      </span>
+                      <span style={{ color: 'var(--dl-text-muted)' }}>{stMeta.label}</span>
                     </div>
-
-                    <div className="text-[12.5px] leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
+                    <div className="text-[13.5px] font-medium truncate mt-1" style={{ color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)' }}>
+                      {stage.title}
+                    </div>
+                    <div className="text-[11.5px] truncate mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
                       {stage.metric_label}
                     </div>
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 right-0 bottom-0 h-[2px]"
+                        style={{ backgroundColor: 'var(--dl-accent)' }}
+                      />
+                    )}
                   </button>
                 );
               })}
             </div>
 
-            {/* Selected Stage Detail Drawer + Stage 6 Submission Checklist */}
+            {/* Selected Stage Detail Panel + Stage 6 Submission Checklist */}
             {selectedStage && (
-              <div className="dl-card rounded-xl p-5 space-y-4">
+              <div className="rounded-lg p-4 space-y-4" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="space-y-1 max-w-2xl">
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <span
-                        className="text-[13px] font-mono px-2 py-0.5 rounded-lg"
-                        style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
-                      >
-                        STAGE 0{selectedStage.order}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="dl-pill-quiet text-[11.5px] font-mono dl-tabular px-2 py-0.5 rounded-[5px]">
+                        0{selectedStage.order}
                       </span>
-                      <h3 className="text-[16px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                      <h3 className="text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                         {selectedStage.title}
                       </h3>
-                      <span className={`px-2.5 py-0.5 rounded-full text-[12px] border ${STAGE_STATUS_META[selectedStage.status].badgeClass}`}>
+                      <span className={`px-2 py-0.5 rounded-[5px] text-[11.5px] ${STAGE_STATUS_META[selectedStage.status].badgeClass}`}>
                         {STAGE_STATUS_META[selectedStage.status].label}
-                        {selectedStage.manual_status ? '（手动指定）' : '（自动聚合）'}
+                        {selectedStage.manual_status ? ' · 手动' : ' · 自动'}
                       </span>
                     </div>
-                    <p className="text-[13.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                    <p className="text-[13px]" style={{ color: 'var(--dl-text-secondary)' }}>
                       {selectedStage.summary}
                     </p>
                   </div>
@@ -1251,8 +1294,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                   <button
                     type="button"
                     onClick={() => handleJumpStage(selectedStage)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[13.5px] font-medium transition shrink-0"
-                    style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                    className="dl-btn dl-btn-outline dl-btn-sm shrink-0"
                   >
                     <span>
                       {selectedStage.id === 'ideation'
@@ -1265,22 +1307,22 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                               ? '打开科研图件库'
                               : '进入论文工坊'}
                     </span>
-                    <ArrowRight className="h-4 w-4" />
+                    <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
                 {/* Stage 6: Full Interactive Submission Readiness Checklist */}
                 {selectedStage.id === 'submission' ? (
-                  <div className="space-y-3 pt-1">
-                    <div className="flex items-center justify-between text-[13px]">
+                  <div className="space-y-2.5 pt-1">
+                    <div className="flex items-center justify-between text-[12.5px]">
                       <span className="font-medium" style={{ color: 'var(--dl-text)' }}>
-                        顶会 / 顶刊投稿合规清单（单条精准覆写，其余项保持实时自动核验）
+                        顶会 / 顶刊投稿合规清单
                       </span>
-                      <span className="font-mono" style={{ color: 'var(--dl-accent)' }}>
+                      <span className="font-mono dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
                         {checklistDone} / {pipeline.checklist.length} 已完成
                       </span>
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       {pipeline.checklist.map((item) => (
                         <div
                           key={item.id}
@@ -1293,45 +1335,42 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                               void handleToggleChecklistItem(item.id);
                             }
                           }}
-                          className="flex items-start gap-3 p-3.5 rounded-xl border text-left transition cursor-pointer hover:bg-[var(--dl-hover)]"
+                          className="flex items-start gap-2.5 p-3 rounded-lg text-left transition cursor-pointer hover:bg-[var(--dl-hover)]"
                           style={{
-                            borderColor: item.checked ? 'rgba(16, 185, 129, 0.35)' : 'var(--dl-border)',
-                            backgroundColor: item.checked ? 'rgba(16, 185, 129, 0.05)' : 'var(--dl-subtle)',
+                            backgroundColor: item.checked ? 'var(--dl-status-ok-bg)' : 'var(--dl-card)',
                           }}
                         >
                           {item.checked ? (
-                            <CheckCircle2 className="h-5 w-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                            <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" style={{ color: 'var(--dl-status-ok)' }} />
                           ) : (
-                            <Circle className="h-5 w-5 shrink-0 mt-0.5" style={{ color: 'var(--dl-text-muted)' }} />
+                            <Circle className="h-4 w-4 shrink-0 mt-0.5" style={{ color: 'var(--dl-text-muted)' }} />
                           )}
                           <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span
-                                  className={`text-[13.5px] font-medium ${item.checked ? 'line-through opacity-80' : ''}`}
-                                  style={{ color: 'var(--dl-text)' }}
-                                >
-                                  {item.title}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`text-[13px] font-medium ${item.checked ? 'line-through opacity-80' : ''}`}
+                                style={{ color: 'var(--dl-text)' }}
+                              >
+                                {item.title}
+                              </span>
+                              {item.auto_verified && (
+                                <span className="dl-status-ok px-1.5 py-0.5 rounded-[5px] text-[11.5px]">
+                                  自动核验通过
                                 </span>
-                                {item.auto_verified && (
-                                  <span className="px-2 py-0.5 rounded-full text-[11px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                                    自动核验通过
-                                  </span>
-                                )}
-                                {item.manual_override && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => void handleResetChecklistItem(item.id, e)}
-                                    className="px-2 py-0.5 rounded-full text-[11px] border hover:bg-[var(--dl-hover)]"
-                                    style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
-                                    title="清除人工勾选并恢复自动核验"
-                                  >
-                                    恢复自动
-                                  </button>
-                                )}
-                              </div>
+                              )}
+                              {item.manual_override && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => void handleResetChecklistItem(item.id, e)}
+                                  className="px-1.5 py-0.5 rounded-[5px] text-[11.5px] border hover:bg-[var(--dl-hover)]"
+                                  style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
+                                  title="清除人工勾选并恢复自动核验"
+                                >
+                                  恢复自动
+                                </button>
+                              )}
                             </div>
-                            <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
+                            <p className="text-[12px] leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
                               {item.detail}
                             </p>
                           </div>
@@ -1342,18 +1381,15 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                 ) : (
                   /* Stages 1-5: Deep-Linked Module Artifacts */
                   <div className="space-y-2">
-                    <div className="text-[12.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                    <div className="text-[12px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
                       当前阶段关联产物（{selectedStage.artifacts.length}）
                     </div>
                     {selectedStage.artifacts.length === 0 ? (
-                      <div
-                        className="rounded-xl px-4 py-3 text-[13px] border border-dashed"
-                        style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
-                      >
-                        暂无该阶段产物，点击右上角按钮启动对应科研工作台。
+                      <div className="py-3 text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                        暂无该阶段产物，点击右侧按钮启动对应科研工作台。
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
                         {selectedStage.artifacts.map((art) => (
                           <button
                             key={art.id}
@@ -1373,16 +1409,16 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                                 knowledgeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                               }
                             }}
-                            className="rounded-xl p-3 border text-left transition hover:border-[var(--dl-accent)] space-y-1 group"
-                            style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                            className="rounded-lg p-3 text-left transition hover:bg-[var(--dl-hover)] space-y-1 group"
+                            style={{ backgroundColor: 'var(--dl-card)' }}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                              <span className="text-[13px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
                                 {art.title}
                               </span>
                               <ArrowRight
                                 className="h-3.5 w-3.5 opacity-0 group-hover:opacity-100 transition shrink-0"
-                                style={{ color: 'var(--dl-accent)' }}
+                                style={{ color: 'var(--dl-text-secondary)' }}
                               />
                             </div>
                             <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
@@ -1398,9 +1434,9 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                 {/* Manual Status Override & Milestone Note */}
                 <div
                   className="pt-3 border-t flex flex-wrap items-center justify-between gap-3"
-                  style={{ borderColor: 'var(--dl-border)' }}
+                  style={{ borderColor: 'var(--dl-border-soft)' }}
                 >
-                  <div className="flex flex-wrap items-center gap-1.5 text-[12.5px]">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
                     <span className="mr-1" style={{ color: 'var(--dl-text-muted)' }}>
                       阶段状态：
                     </span>
@@ -1417,11 +1453,10 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                           type="button"
                           disabled={savingStage}
                           onClick={() => void handleUpdateStageOverride(opt.val, stageNoteDraft)}
-                          className="px-2.5 py-1 rounded-lg border transition"
+                          className="px-2 py-1 rounded-[5px] transition"
                           style={{
-                            borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
-                            backgroundColor: active ? 'var(--dl-accent-soft)' : 'transparent',
-                            color: active ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
+                            backgroundColor: active ? 'var(--dl-sel)' : 'transparent',
+                            color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
                             fontWeight: active ? 500 : 400,
                           }}
                         >
@@ -1437,9 +1472,9 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                       value={stageNoteDraft}
                       onChange={(e) => setStageNoteDraft(e.target.value)}
                       placeholder="记录该阶段里程碑备注或阻塞原因…"
-                      className="flex-1 rounded-xl px-3 py-1.5 text-[13px] border outline-none"
+                      className="flex-1 rounded-md px-3 py-1.5 text-[12.5px] border outline-none"
                       style={{
-                        backgroundColor: 'var(--dl-subtle)',
+                        backgroundColor: 'var(--dl-card)',
                         borderColor: 'var(--dl-border)',
                         color: 'var(--dl-text)',
                       }}
@@ -1448,8 +1483,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                       type="button"
                       disabled={savingStage || stageNoteDraft === (selectedStage.note || '')}
                       onClick={() => void handleUpdateStageOverride(selectedStage.manual_status || '', stageNoteDraft)}
-                      className="px-3 py-1.5 rounded-xl text-[12.5px] font-medium border transition disabled:opacity-40 hover:bg-[var(--dl-hover)]"
-                      style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                      className="dl-btn dl-btn-outline dl-btn-sm"
                     >
                       保存备注
                     </button>
@@ -1461,15 +1495,13 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
         )}
 
         {/* Section 2: Continuous Knowledge Metabolism Workbench */}
-        <section ref={knowledgeSectionRef} className="space-y-4">
+        <section ref={knowledgeSectionRef} className="space-y-3.5">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
-              <h2 className="text-[16px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                项目知识与证据复核（Knowledge Evidence Review）
-              </h2>
-              <p className="text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
-                自动抽取的数值观测、未选方向、图件推断与 AI 提炼默认进入<strong>待审候选</strong>；仅<strong>已确认结论</strong>与常规活跃记录进入提示词注入与{' '}
-                <code className="font-mono text-[12px] inline-block break-words max-w-full">knowledge_metabolism.md</code>
+              <h2 className="dl-section-title">项目知识与证据复核</h2>
+              <p className="text-[12.5px] mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
+                自动抽取记录默认进入<strong>待审候选</strong>；仅<strong>已确认结论</strong>与活跃记录注入提示词及{' '}
+                <code className="font-mono text-[12px]">knowledge_metabolism.md</code>
               </p>
             </div>
 
@@ -1582,7 +1614,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
 
               {newCardType === 'failure_lesson' && (
                 <div className="space-y-1">
-                  <label className="text-[12.5px] font-medium text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
+                  <label className="text-[12.5px] font-medium flex items-center gap-1.5" style={{ color: 'var(--dl-status-err)' }}>
                     <ShieldAlert className="h-3.5 w-3.5" /> 负向避坑约束（后续头脑风暴与实验会自动避开此坑）
                   </label>
                   <input
@@ -1590,8 +1622,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     value={newCardAvoidRule}
                     onChange={(e) => setNewCardAvoidRule(e.target.value)}
                     placeholder="例如：当有效 batch_size < 8 时改用 GroupNorm / LayerNorm，禁止使用 BatchNorm2d"
-                    className="w-full rounded-xl px-3.5 py-2 text-[14px] border border-rose-500/35 outline-none"
-                    style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text)' }}
+                    className="w-full rounded-lg px-3.5 py-2 text-[14px] border outline-none"
+                    style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-status-err-border)', color: 'var(--dl-text)' }}
                   />
                 </div>
               )}
@@ -1643,19 +1675,19 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
             </form>
           )}
 
-          {/* Filter Chips & Search Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5 min-w-0" role="tablist" aria-label="知识卡状态与分类筛选">
+          {/* Single-Row Scrollable Filter Tabs & Search Bar */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0">
+            <div className="flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar min-w-0" role="tablist" aria-label="知识卡状态与分类筛选">
               {(
                 [
                   { id: 'candidate', label: '待审候选', count: summary?.candidate_total ?? 0, highlight: (summary?.candidate_total ?? 0) > 0 },
                   { id: 'all_active', label: '全部活跃', count: summary?.active_total ?? 0 },
                   { id: 'verified_finding', label: '已确认结论', count: summary?.verified_finding ?? 0 },
-                  { id: 'literature_evidence', label: '文献证据卡', count: summary?.literature_evidence ?? 0 },
-                  { id: 'failure_lesson', label: '失败避坑教训', count: summary?.failure_lesson ?? 0 },
+                  { id: 'literature_evidence', label: '文献证据', count: summary?.literature_evidence ?? 0 },
+                  { id: 'failure_lesson', label: '避坑教训', count: summary?.failure_lesson ?? 0 },
                   { id: 'method_decision', label: '方法共识', count: summary?.method_decision ?? 0 },
                   { id: 'rejected', label: '已驳回', count: summary?.rejected_total ?? 0 },
-                  { id: 'archived', label: '已替代 / 归档', count: summary?.archived_total ?? 0 },
+                  { id: 'archived', label: '已归档', count: summary?.archived_total ?? 0 },
                 ] as { id: KnowledgeFilter; label: string; count: number; highlight?: boolean }[]
               ).map((tab) => {
                 const active = knowledgeFilter === tab.id;
@@ -1666,28 +1698,19 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     role="tab"
                     aria-selected={active}
                     onClick={() => setKnowledgeFilter(tab.id)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[13px] border transition focus-visible:outline-none focus-visible:ring-2 ${
-                      tab.highlight && !active ? 'border-amber-500/45 bg-amber-500/12 text-amber-300' : ''
-                    }`}
-                    style={
-                      active
-                        ? {
-                            borderColor: 'var(--dl-accent)',
-                            backgroundColor: 'var(--dl-accent-soft)',
-                            color: 'var(--dl-accent)',
-                            fontWeight: 500,
-                          }
-                        : !tab.highlight
-                          ? {
-                              borderColor: 'var(--dl-border)',
-                              backgroundColor: 'var(--dl-card)',
-                              color: 'var(--dl-text-secondary)',
-                            }
-                          : undefined
-                    }
+                    className="inline-flex items-center gap-1 px-2.5 h-[28px] rounded-md text-[12.5px] whitespace-nowrap shrink-0 transition"
+                    style={{
+                      backgroundColor: active ? 'var(--dl-sel)' : 'transparent',
+                      color: active
+                        ? 'var(--dl-text)'
+                        : tab.highlight
+                          ? 'var(--dl-status-warn)'
+                          : 'var(--dl-text-secondary)',
+                      fontWeight: active ? 500 : 400,
+                    }}
                   >
                     <span>{tab.label}</span>
-                    <span className="text-[11.5px] opacity-85 font-mono">{tab.count}</span>
+                    <span className="text-[11.5px] opacity-75 font-mono dl-tabular">{tab.count}</span>
                   </button>
                 );
               })}
@@ -1696,22 +1719,22 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                 type="button"
                 aria-pressed={pinnedOnly}
                 onClick={() => setPinnedOnly((v) => !v)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[13px] border transition focus-visible:outline-none focus-visible:ring-2"
+                className="inline-flex items-center gap-1 px-2.5 h-[28px] rounded-md text-[12.5px] whitespace-nowrap shrink-0 transition"
                 style={{
-                  borderColor: pinnedOnly ? 'var(--dl-accent)' : 'var(--dl-border)',
-                  backgroundColor: pinnedOnly ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
-                  color: pinnedOnly ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
+                  backgroundColor: pinnedOnly ? 'var(--dl-sel)' : 'transparent',
+                  color: pinnedOnly ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                  fontWeight: pinnedOnly ? 500 : 400,
                 }}
               >
                 <Pin className="h-3 w-3" />
-                <span>仅看置顶</span>
-                <span className="text-[11.5px] opacity-80 font-mono">{summary?.pinned ?? 0}</span>
+                <span>置顶</span>
+                <span className="text-[11.5px] opacity-75 font-mono dl-tabular">{summary?.pinned ?? 0}</span>
               </button>
             </div>
 
-            <div className="relative w-full sm:w-auto sm:min-w-[220px] flex-1 max-w-full sm:max-w-xs">
+            <div className="relative w-full sm:w-[220px] shrink-0">
               <Search
-                className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2"
+                className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2"
                 style={{ color: 'var(--dl-text-muted)' }}
               />
               <input
@@ -1719,10 +1742,10 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                 aria-label="检索知识卡片"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="检索结论、来源、DOI 或避坑规则…"
-                className="w-full rounded-xl pl-8 pr-8 py-1.5 text-[13px] border outline-none focus:border-[var(--dl-accent)]"
+                placeholder="检索结论、DOI 或规则…"
+                className="w-full h-[30px] rounded-md pl-8 pr-7 text-[12.5px] border outline-none focus:border-[var(--dl-accent)]"
                 style={{
-                  backgroundColor: 'var(--dl-card)',
+                  backgroundColor: 'var(--dl-wash-bg)',
                   borderColor: 'var(--dl-border)',
                   color: 'var(--dl-text)',
                 }}
@@ -1732,76 +1755,59 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                   type="button"
                   aria-label="清空检索"
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-[var(--dl-hover)]"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-[var(--dl-hover)]"
                   style={{ color: 'var(--dl-text-muted)' }}
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-3 w-3" />
                 </button>
               )}
             </div>
           </div>
 
           {cardsError && (
-            <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[13px] text-rose-300">
-              <span>加载知识列表失败：{cardsError}</span>
-              <button
-                type="button"
-                onClick={() => void loadKnowledgeCards()}
-                className="px-2.5 py-1 rounded-lg border border-rose-500/40 hover:bg-rose-500/10 text-[12px]"
-              >
-                重试
-              </button>
-            </div>
+            <StatusBanner variant="error" onRetry={() => void loadKnowledgeCards()}>
+              加载知识列表失败：{cardsError}
+            </StatusBanner>
           )}
 
           {/* Epistemic Knowledge Cards List */}
           {cardsLoading ? (
-            <div className="py-10 flex items-center justify-center gap-2 text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+            <div className="py-10 flex items-center justify-center gap-2 text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
               <Loader2 className="h-4 w-4 animate-spin" /> 正在加载知识卡片…
             </div>
           ) : displayedCards.length === 0 ? (
-            <div
-              className="dl-card rounded-xl p-8 sm:p-10 text-center space-y-3 border-dashed"
-              style={{ borderColor: 'var(--dl-border)' }}
-            >
-              <div className="text-[15px] font-medium" style={{ color: 'var(--dl-text)' }}>
-                {pinnedOnly
-                  ? '当前筛选下没有已置顶的知识卡片'
-                  : knowledgeFilter === 'candidate'
-                    ? '当前没有待复核候选结论'
+            <div className="rounded-lg" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
+              <EmptyState
+                title={
+                  pinnedOnly
+                    ? '当前筛选下没有已置顶的知识卡片'
+                    : knowledgeFilter === 'candidate'
+                      ? '当前没有待复核候选结论'
+                      : knowledgeFilter === 'rejected'
+                        ? '当前没有已驳回的结论记录'
+                        : knowledgeFilter === 'archived'
+                          ? '暂无已归档或被替代的知识卡片'
+                          : '当前筛选下暂无活跃知识卡片'
+                }
+                description={
+                  knowledgeFilter === 'candidate'
+                    ? '运行脚本计算、图件解析、头脑风暴或智能提炼后，新抽取的候选结论会出现在这里等待人工确认或驳回。'
                     : knowledgeFilter === 'rejected'
-                      ? '当前没有已驳回的结论记录'
-                      : knowledgeFilter === 'archived'
-                        ? '暂无已归档或被替代的知识卡片'
-                        : '当前筛选下暂无活跃知识卡片'}
-              </div>
-              <p className="text-[13.5px] max-w-lg mx-auto" style={{ color: 'var(--dl-text-muted)' }}>
-                {knowledgeFilter === 'candidate'
-                  ? '运行脚本计算、图件解析、头脑风暴或智能提炼后，新抽取的候选结论会出现在这里等待人工确认或驳回。'
-                  : knowledgeFilter === 'rejected'
-                    ? '被人工驳回的候选结论会留存审计记录，不会再被自动重新采集复活或注入下一轮提示词。'
-                    : '可通过「代谢同步全部资产」汇集会话、文献与图件记录，或在完成证据核验后手动沉淀知识卡片。'}
-              </p>
-              {knowledgeFilter !== 'archived' && knowledgeFilter !== 'rejected' && !pinnedOnly && (
-                <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleMetabolize()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[13.5px] font-medium"
-                    style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" /> 立即代谢同步
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNewCardOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[13.5px] border hover:bg-[var(--dl-hover)]"
-                    style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                  >
-                    <Plus className="h-3.5 w-3.5" /> 手动沉淀知识卡
-                  </button>
-                </div>
-              )}
+                      ? '被人工驳回的候选结论会留存审计记录，不会再被自动重新采集复活或注入下一轮提示词。'
+                      : '可通过「更多 → 代谢同步全部资产」汇集记录，或在核验后手动沉淀知识卡片。'
+                }
+                action={
+                  knowledgeFilter !== 'archived' && knowledgeFilter !== 'rejected' && !pinnedOnly ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleMetabolize()}
+                      className="dl-btn dl-btn-primary dl-btn-sm"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" /> 立即代谢同步
+                    </button>
+                  ) : undefined
+                }
+              />
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 min-w-0">
@@ -1946,9 +1952,9 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     style={{
                       opacity: isArchived ? 0.72 : 1,
                       borderColor: isCandidate
-                        ? 'rgba(217, 119, 6, 0.42)'
+                        ? 'var(--dl-status-warn-border)'
                         : isRejected
-                          ? 'rgba(225, 29, 72, 0.35)'
+                          ? 'var(--dl-status-err-border)'
                           : card.pinned
                             ? 'var(--dl-accent-border)'
                             : 'var(--dl-border)',
@@ -1958,40 +1964,40 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                           {isCandidate ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11.5px] font-medium border bg-amber-500/14 text-amber-300 border-amber-500/35">
+                            <span className="dl-status-warn inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] text-[11.5px] font-medium border">
                               <Clock className="h-3 w-3 shrink-0" /> 待审结论候选
                             </span>
                           ) : isRejected ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11.5px] font-medium border bg-rose-500/14 text-rose-300 border-rose-500/35">
+                            <span className="dl-status-err inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] text-[11.5px] font-medium border">
                               <Ban className="h-3 w-3 shrink-0" /> 已驳回结论
                             </span>
                           ) : (
-                            <span className={`px-2.5 py-0.5 rounded-full text-[11.5px] font-medium border ${tMeta.badgeClass}`}>
+                            <span className={`px-2 py-0.5 rounded-[5px] text-[11.5px] font-medium ${tMeta.badgeClass}`}>
                               {tMeta.label}
                             </span>
                           )}
 
                           {(card.card_type === 'verified_finding' || isCandidate || isRejected) && (
-                            <span className={`px-2.5 py-0.5 rounded-full text-[11.5px] font-medium border ${vBadge.className}`}>
+                            <span className={`px-2 py-0.5 rounded-[5px] text-[11.5px] font-medium ${vBadge.className}`}>
                               {vBadge.label}
                             </span>
                           )}
 
                           {card.pinned && (
                             <span
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11.5px] font-medium"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] text-[11.5px] font-medium"
                               style={{ backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
                             >
                               <Pin className="h-3 w-3" /> 置顶注入
                             </span>
                           )}
                           {isArchived && (
-                            <span className="px-2 py-0.5 rounded-full text-[11.5px] bg-zinc-500/15 text-zinc-600 dark:text-zinc-400">
+                            <span className="dl-pill-quiet px-2 py-0.5 rounded-[5px] text-[11.5px]">
                               {card.status === 'superseded' ? '已被更新版本替代' : '已弃用'}
                             </span>
                           )}
                         </div>
-                        <span className="text-[12px] font-mono shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+                        <span className="text-[11.5px] font-mono dl-tabular shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
                           置信度 {Math.round((card.confidence || 0.8) * 100)}%
                         </span>
                       </div>
@@ -2007,9 +2013,9 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                       )}
 
                       {card.avoid_rule && (
-                        <div className="rounded-xl px-3.5 py-2.5 bg-rose-500/8 border border-rose-500/25 flex items-start gap-2">
-                          <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-                          <div className="text-[13px] leading-relaxed text-rose-800 dark:text-rose-200 break-words min-w-0">
+                        <div className="dl-status-err rounded-lg px-3 py-2 flex items-start gap-2">
+                          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                          <div className="text-[12.5px] leading-relaxed break-words min-w-0">
                             <span className="font-semibold">避坑约束：</span>
                             {card.avoid_rule}
                           </div>
@@ -2068,10 +2074,10 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                       {/* Latest Review Verdict & Audit History */}
                       {(card.review_note || history.length > 0) && (
                         <div
-                          className="rounded-xl border px-3 py-2 space-y-1.5 text-[12px]"
+                          className="rounded-lg border px-3 py-2 space-y-1.5 text-[12px]"
                           style={{
-                            borderColor: isRejected ? 'rgba(225,29,72,0.28)' : 'var(--dl-border)',
-                            backgroundColor: isRejected ? 'rgba(225,29,72,0.05)' : 'var(--dl-subtle)',
+                            borderColor: isRejected ? 'var(--dl-status-err-border)' : 'var(--dl-border)',
+                            backgroundColor: isRejected ? 'var(--dl-status-err-bg)' : 'var(--dl-wash-bg)',
                           }}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2082,7 +2088,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                               </span>
                             </span>
                             {card.reviewed_at ? (
-                              <span className="font-mono text-[11px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+                              <span className="font-mono text-[11.5px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
                                 {card.reviewed_by || 'researcher'} · {formatTs(card.reviewed_at)}
                               </span>
                             ) : null}
@@ -2106,10 +2112,13 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                                   {[...history].reverse().map((h, hIdx) => (
                                     <div key={`${card.id}-h-${hIdx}`} className="text-[11.5px] space-y-0.5" style={{ color: 'var(--dl-text-secondary)' }}>
                                       <div className="flex flex-wrap items-center justify-between gap-1">
-                                        <span className={`font-medium ${h.decision === 'confirm' ? 'text-emerald-300' : 'text-rose-300'}`}>
+                                        <span
+                                          className="font-medium"
+                                          style={{ color: h.decision === 'confirm' ? 'var(--dl-status-ok)' : 'var(--dl-status-err)' }}
+                                        >
                                           {h.decision === 'confirm' ? '确认通过' : '驳回'} ({h.prev_status} → {h.next_status})
                                         </span>
-                                        <span className="font-mono text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                        <span className="font-mono text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                                           {h.actor} · {formatTs(h.ts)}
                                         </span>
                                       </div>
@@ -2127,16 +2136,16 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                       {/* Dedicated Inline Review Composer */}
                       {isReviewOpen && reviewComposer && (
                         <div
-                          className="rounded-xl border p-3 space-y-2.5 dl-fade-up"
+                          className="rounded-lg border p-3 space-y-2.5 dl-fade-up"
                           style={{
                             borderColor:
                               reviewComposer.decision === 'confirm'
-                                ? 'rgba(16, 185, 129, 0.45)'
-                                : 'rgba(225, 29, 72, 0.45)',
+                                ? 'var(--dl-status-ok-border)'
+                                : 'var(--dl-status-err-border)',
                             backgroundColor:
                               reviewComposer.decision === 'confirm'
-                                ? 'rgba(16, 185, 129, 0.06)'
-                                : 'rgba(225, 29, 72, 0.06)',
+                                ? 'var(--dl-status-ok-bg)'
+                                : 'var(--dl-status-err-bg)',
                           }}
                           onKeyDown={(e) => {
                             if (e.key === 'Escape') {
@@ -2146,7 +2155,11 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                           }}
                         >
                           <div className="flex items-center justify-between gap-2 text-[12.5px] font-semibold">
-                            <span className={reviewComposer.decision === 'confirm' ? 'text-emerald-300' : 'text-rose-300'}>
+                            <span
+                              style={{
+                                color: reviewComposer.decision === 'confirm' ? 'var(--dl-status-ok)' : 'var(--dl-status-err)',
+                              }}
+                            >
                               {reviewComposer.decision === 'confirm'
                                 ? '人工确认纳入已确认结论（需填写理由或证据说明）'
                                 : '人工驳回该结论（驳回后不会进入上下文与台账）'}
@@ -2206,15 +2219,14 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                           />
 
                           {reviewComposer.error && (
-                            <div className="text-[12px] text-rose-300">{reviewComposer.error}</div>
+                            <div className="text-[12px]" style={{ color: 'var(--dl-status-err)' }}>{reviewComposer.error}</div>
                           )}
 
                           <div className="flex flex-wrap items-center justify-end gap-2">
                             <button
                               type="button"
                               onClick={() => setReviewComposer(null)}
-                              className="px-2.5 py-1 rounded-lg text-[12px] border hover:bg-[var(--dl-hover)]"
-                              style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                              className="dl-btn dl-btn-sm dl-btn-outline"
                             >
                               取消
                             </button>
@@ -2222,10 +2234,9 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                               type="button"
                               disabled={isBusy}
                               onClick={() => void handleSubmitReview(card)}
-                              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-[12px] font-medium text-white disabled:opacity-50"
-                              style={{
-                                backgroundColor: reviewComposer.decision === 'confirm' ? '#059669' : '#e11d48',
-                              }}
+                              className={`dl-btn dl-btn-sm inline-flex items-center gap-1 border font-medium disabled:opacity-50 ${
+                                reviewComposer.decision === 'confirm' ? 'dl-status-ok' : 'dl-status-err'
+                              }`}
                             >
                               {isBusy ? (
                                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -2279,7 +2290,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleOpenReviewComposer(card, 'confirm')}
-                            className="px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/18 transition inline-flex items-center gap-1 font-medium disabled:opacity-45"
+                            className="dl-status-ok px-2.5 py-1 rounded-lg border transition hover:opacity-90 inline-flex items-center gap-1 font-medium disabled:opacity-45"
                           >
                             <UserCheck className="h-3.5 w-3.5" />
                             <span>{isRejected ? '重新确认' : '人工确认'}</span>
@@ -2291,7 +2302,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleOpenReviewComposer(card, 'reject')}
-                            className="px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/18 transition inline-flex items-center gap-1 font-medium disabled:opacity-45"
+                            className="dl-status-err px-2.5 py-1 rounded-lg border transition hover:opacity-90 inline-flex items-center gap-1 font-medium disabled:opacity-45"
                           >
                             <XCircle className="h-3.5 w-3.5" />
                             <span>{card.status === 'active' ? '撤销驳回' : '驳回'}</span>
@@ -2387,7 +2398,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleDeleteCard(card)}
-                          className="p-1 rounded-lg hover:text-rose-500 transition disabled:opacity-45 ml-auto"
+                          className="p-1 rounded-lg hover:bg-[var(--dl-status-err-bg)] hover:text-[var(--dl-status-err)] transition disabled:opacity-45 ml-auto"
                           style={{ color: 'var(--dl-text-muted)' }}
                           title="删除知识卡"
                           aria-label={`删除知识卡 ${card.title}`}
@@ -2402,6 +2413,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
             </div>
           )}
         </section>
+      </div>
       </div>
     </div>
   );

@@ -1,15 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   FileCheck2,
   FolderSync,
   KanbanSquare,
   Loader2,
+  MoreHorizontal,
   Play,
   Plus,
   RefreshCw,
-  ShieldCheck,
-  X,
 } from 'lucide-react';
 import { api } from '../api';
 import type {
@@ -20,6 +18,7 @@ import type {
   ReadyPreviewResponse,
   ResearchBoardItem,
 } from '../types';
+import { EmptyState, IconButton, SegmentedControl, StatusBanner } from '../components/ui';
 import { BoardCardView } from '../components/board/BoardCardView';
 import { RunReadyModal } from '../components/board/RunReadyModal';
 
@@ -41,10 +40,10 @@ const COLUMNS: {
   subtitle: string;
   dot: string;
 }[] = [
-  { id: 'todo', title: '待办', shortTitle: '待办', subtitle: '待派发或等待依赖的任务', dot: '#94a3b8' },
-  { id: 'doing', title: '进行中', shortTitle: '进行中', subtitle: '绑定运行线程实时执行', dot: '#3b82f6' },
-  { id: 'review', title: '审阅', shortTitle: '审阅', subtitle: '等待研究者核验或返工', dot: '#f59e0b' },
-  { id: 'done', title: '完成', shortTitle: '完成', subtitle: '已通过门控或手工归档', dot: '#10b981' },
+  { id: 'todo', title: '待办', shortTitle: '待办', subtitle: '待派发或等待依赖的任务', dot: 'var(--dl-text-muted)' },
+  { id: 'doing', title: '进行中', shortTitle: '进行中', subtitle: '绑定运行线程实时执行', dot: 'var(--dl-status-info)' },
+  { id: 'review', title: '审阅', shortTitle: '审阅', subtitle: '等待研究者核验或返工', dot: 'var(--dl-status-warn)' },
+  { id: 'done', title: '完成', shortTitle: '完成', subtitle: '已通过门控或手工归档', dot: 'var(--dl-status-ok)' },
 ];
 
 type NarrowFilter = 'all' | BoardColumnStatus;
@@ -86,10 +85,23 @@ export const ResearchBoard: React.FC<Props> = ({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Inline create board composer
+  // Inline create board composer & header more menu
   const [creatingBoard, setCreatingBoard] = useState(false);
   const [newBoardTitle, setNewBoardTitle] = useState('');
   const [submittingBoard, setSubmittingBoard] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [moreMenuOpen]);
 
   // Inline add manual card composer
   const [addingOpen, setAddingOpen] = useState(false);
@@ -234,18 +246,19 @@ export const ResearchBoard: React.FC<Props> = ({
     };
   }, [hasRunning, currentBoardId, effectivePid]);
 
-  // Escape closes inline composers when modal is not open
+  // Escape closes inline composers and menus when modal is not open
   useEffect(() => {
-    if (!addingOpen && !creatingBoard) return;
+    if (!addingOpen && !creatingBoard && !moreMenuOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !runReadyOpen) {
         setAddingOpen(false);
         setCreatingBoard(false);
+        setMoreMenuOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [addingOpen, creatingBoard, runReadyOpen]);
+  }, [addingOpen, creatingBoard, moreMenuOpen, runReadyOpen]);
 
   const engineOptions = useMemo(() => {
     const opts: { key: string; label: string }[] = [
@@ -559,89 +572,63 @@ export const ResearchBoard: React.FC<Props> = ({
       className="h-full flex flex-col overflow-hidden min-w-0"
       style={{ backgroundColor: 'var(--dl-bg)' }}
     >
-      {/* Top Board Bar */}
-      <div
+      {/* Single-line compact Board Header */}
+      <header
         data-testid="board-header"
-        className="px-4 sm:px-5 py-3 border-b flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 shrink-0"
-        style={{ borderColor: 'var(--dl-border)' }}
+        className="h-11 px-4 border-b flex items-center justify-between gap-2 shrink-0"
+        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-bg)' }}
       >
-        <div className="flex items-start gap-2.5 min-w-0">
-          <div
-            className="h-9 w-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5"
-            style={{ backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
-          >
-            <KanbanSquare className="h-4 w-4" />
-          </div>
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 min-w-0">
-              <select
-                aria-label="选择科研看板"
-                value={activeBoard?.id || ''}
-                onChange={(e) => setActiveBoardId(e.target.value)}
-                className="text-[15px] sm:text-[15.5px] font-semibold bg-transparent outline-none cursor-pointer max-w-full min-w-0 truncate"
-                style={{ color: 'var(--dl-text)' }}
-              >
-                {boards.map((b) => (
-                  <option key={b.id} value={b.id} style={{ background: 'var(--dl-card)', color: 'var(--dl-text)' }}>
-                    {b.title}
-                  </option>
-                ))}
-              </select>
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <KanbanSquare className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
+          {boards.length > 0 ? (
+            <select
+              aria-label="选择科研看板"
+              value={activeBoard?.id || ''}
+              onChange={(e) => setActiveBoardId(e.target.value)}
+              className="dl-interactive rounded-md px-1.5 py-1 text-[13.5px] font-semibold bg-transparent hover:bg-[var(--dl-hover)] outline-none cursor-pointer max-w-[260px] min-w-0 truncate"
+              style={{ color: 'var(--dl-text)' }}
+            >
+              {boards.map((b) => (
+                <option key={b.id} value={b.id} style={{ background: 'var(--dl-card)', color: 'var(--dl-text)' }}>
+                  {b.title}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="text-[13.5px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
+              科研看板
+            </span>
+          )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setCreatingBoard((v) => !v);
-                  setAddingOpen(false);
-                }}
-                className="text-[12px] px-2 py-0.5 rounded-lg border hover:bg-[var(--dl-hover)] transition shrink-0"
-                style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
-              >
-                + 新建看板
-              </button>
+          {activeBoard && (
+            <span
+              data-testid="board-concurrency-badge"
+              title="仅限当前本机单服务实例内同项目并发占位（覆盖看板与方案编排入口）"
+              className="dl-pill-quiet hidden sm:inline-flex items-center gap-1 text-[11.5px] px-2 h-5 rounded-full shrink-0 dl-tabular"
+            >
+              <span>并发 {activeCount}/{maxParallel}</span>
+            </span>
+          )}
 
-              {activeBoard && (
-                <span
-                  data-testid="board-concurrency-badge"
-                  title="仅限当前本机单服务实例内同项目并发占位（覆盖看板与方案编排入口）"
-                  className="inline-flex items-center gap-1 text-[11.5px] px-2 py-0.5 rounded-full border shrink-0"
-                  style={{
-                    borderColor: 'var(--dl-border)',
-                    backgroundColor: 'var(--dl-subtle)',
-                    color: 'var(--dl-text-secondary)',
-                  }}
-                >
-                  <ShieldCheck className="h-3 w-3 text-emerald-300 shrink-0" />
-                  <span>
-                    项目并发 <strong className="font-mono">{activeCount}/{maxParallel}</strong>
-                  </span>
-                </span>
-              )}
-
-              {activeBoard?.source_plan_id && onOpenPlan && (
-                <button
-                  type="button"
-                  onClick={() => onOpenPlan(activeBoard.source_plan_id!)}
-                  className="inline-flex items-center gap-1 text-[11.5px] px-2 py-0.5 rounded-full border bg-violet-500/12 text-violet-300 border-violet-500/30 hover:bg-violet-500/20 transition shrink-0"
-                >
-                  <FileCheck2 className="h-3 w-3 shrink-0" />
-                  <span>关联方案 v{activeBoard.source_plan_version || 1}</span>
-                </button>
-              )}
-            </div>
-            <p className="text-[12px] line-clamp-2 lg:truncate" style={{ color: 'var(--dl-text-muted)' }}>
-              {activeBoard?.description || '方案任务块共享原子依赖与审阅门控；手工卡片保持独立，互不冒充。'}
-            </p>
-          </div>
+          {activeBoard?.source_plan_id && onOpenPlan && (
+            <button
+              type="button"
+              onClick={() => onOpenPlan(activeBoard.source_plan_id!)}
+              className="dl-pill-quiet dl-interactive hidden md:inline-flex items-center gap-1 text-[11.5px] px-2 h-5 rounded-full hover:bg-[var(--dl-sel)] shrink-0"
+            >
+              <FileCheck2 className="h-3 w-3 shrink-0" />
+              <span>方案 v{activeBoard.source_plan_version || 1}</span>
+            </button>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             data-testid="open-run-ready-btn"
             disabled={!activeBoard}
             onClick={handleOpenRunReady}
-            className="dl-interactive dl-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-45"
+            className="dl-btn dl-btn-sm dl-btn-primary"
           >
             <Play className="h-3.5 w-3.5 shrink-0" />
             <span>运行就绪任务{readyCount > 0 ? ` (${readyCount})` : ''}</span>
@@ -654,44 +641,101 @@ export const ResearchBoard: React.FC<Props> = ({
               setCreatingBoard(false);
             }}
             disabled={!activeBoard}
-            className="dl-interactive inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[12.5px] hover:bg-[var(--dl-hover)] disabled:opacity-45"
-            style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+            className="dl-btn dl-btn-sm dl-btn-outline hidden sm:inline-flex"
           >
             <Plus className="h-3.5 w-3.5 shrink-0" />
             <span>新增卡片</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => void handleGather()}
-            disabled={!activeBoard || gathering}
-            className="dl-interactive inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[12.5px] hover:bg-[var(--dl-hover)] disabled:opacity-45"
-            style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
-            title="把当前项目已有的活跃科研会话收拢为手工看板卡片"
-          >
-            {gathering ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderSync className="h-3.5 w-3.5" />}
-            <span className="hidden sm:inline">收拢线程</span>
-          </button>
-
-          <button
-            type="button"
-            aria-label="刷新看板状态"
-            onClick={() => void loadBoards(false)}
-            className="dl-interactive h-8 w-8 rounded-xl border flex items-center justify-center hover:bg-[var(--dl-hover)]"
-            style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
-            title="刷新看板状态"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </button>
+          <div ref={moreMenuRef} className="relative">
+            <IconButton
+              icon={<MoreHorizontal className="h-4 w-4" />}
+              label="更多看板操作"
+              variant="ghost"
+              size="sm"
+              active={moreMenuOpen}
+              onClick={() => setMoreMenuOpen((v) => !v)}
+            />
+            {moreMenuOpen && (
+              <div
+                role="menu"
+                aria-label="更多看板操作"
+                className="dl-popover absolute right-0 top-full mt-1 w-44 py-1 z-30"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setCreatingBoard(true);
+                    setAddingOpen(false);
+                  }}
+                  className="dl-interactive w-full flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
+                  style={{ color: 'var(--dl-text)' }}
+                >
+                  <Plus className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+                  <span>新建看板</span>
+                </button>
+                {activeBoard && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setAddingOpen(true);
+                      setCreatingBoard(false);
+                    }}
+                    className="dl-interactive w-full sm:hidden flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
+                    style={{ color: 'var(--dl-text)' }}
+                  >
+                    <Plus className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+                    <span>新增卡片</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!activeBoard || gathering}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    void handleGather();
+                  }}
+                  className="dl-interactive w-full flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)] disabled:opacity-45"
+                  style={{ color: 'var(--dl-text)' }}
+                >
+                  {gathering ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <FolderSync className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+                  )}
+                  <span>收拢线程</span>
+                </button>
+                <div className="my-1 border-t" style={{ borderColor: 'var(--dl-border-soft)' }} />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    void loadBoards(false);
+                  }}
+                  className="dl-interactive w-full flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
+                  style={{ color: 'var(--dl-text)' }}
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} style={{ color: 'var(--dl-text-muted)' }} />
+                  <span>刷新看板状态</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      </header>
 
       {/* Inline Create Board Form */}
       {creatingBoard && (
         <form
           onSubmit={handleCreateBoard}
-          className="px-4 sm:px-5 py-3 border-b flex flex-wrap items-center gap-2 dl-fade-up shrink-0"
-          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
+          className="px-4 py-2.5 border-b flex flex-wrap items-center gap-2 dl-fade-up shrink-0"
+          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-wash-bg)' }}
         >
           <input
             autoFocus
@@ -700,21 +744,20 @@ export const ResearchBoard: React.FC<Props> = ({
             value={newBoardTitle}
             onChange={(e) => setNewBoardTitle(e.target.value)}
             placeholder="输入新科研看板名称（如：实验验证与盲审看板）"
-            className="flex-1 min-w-[200px] max-w-md rounded-xl border px-3 py-1.5 text-[13px] outline-none"
+            className="flex-1 min-w-[200px] max-w-md rounded-md border px-2.5 py-1.5 text-[12.5px] outline-none"
             style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
           />
           <button
             type="submit"
             disabled={submittingBoard || !newBoardTitle.trim()}
-            className="dl-interactive dl-btn-primary rounded-xl px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-45"
+            className="dl-btn dl-btn-sm dl-btn-primary"
           >
             {submittingBoard ? '创建中…' : '创建看板'}
           </button>
           <button
             type="button"
             onClick={() => setCreatingBoard(false)}
-            className="rounded-xl border px-3 py-1.5 text-[12.5px] hover:bg-[var(--dl-hover)]"
-            style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+            className="dl-btn dl-btn-sm dl-btn-ghost"
           >
             取消
           </button>
@@ -725,10 +768,10 @@ export const ResearchBoard: React.FC<Props> = ({
       {addingOpen && activeBoard && (
         <form
           onSubmit={handleAddCard}
-          className="px-4 sm:px-5 py-3.5 border-b dl-fade-up shrink-0"
-          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
+          className="px-4 py-3 border-b dl-fade-up shrink-0"
+          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-wash-bg)' }}
         >
-          <div className="max-w-4xl grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+          <div className="max-w-4xl grid grid-cols-1 md:grid-cols-12 gap-2.5 items-start">
             <div className="md:col-span-5 space-y-2">
               <input
                 autoFocus
@@ -737,7 +780,7 @@ export const ResearchBoard: React.FC<Props> = ({
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 placeholder="手工任务标题（独立执行，不冒充方案通过）"
-                className="w-full rounded-xl border px-3 py-2 text-[13px] outline-none"
+                className="w-full rounded-md border px-2.5 py-1.5 text-[12.5px] outline-none"
                 style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
               />
               <textarea
@@ -746,7 +789,7 @@ export const ResearchBoard: React.FC<Props> = ({
                 value={newBrief}
                 onChange={(e) => setNewBrief(e.target.value)}
                 placeholder="执行简报（给该 Agent / CLI 的明确输入、验证指标或交付要求）"
-                className="w-full rounded-xl border px-3 py-2 text-[12.5px] outline-none resize-none"
+                className="w-full rounded-md border px-2.5 py-1.5 text-[12.5px] outline-none resize-none"
                 style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
               />
             </div>
@@ -758,7 +801,7 @@ export const ResearchBoard: React.FC<Props> = ({
               <select
                 value={newEngineKey}
                 onChange={(e) => setNewEngineKey(e.target.value)}
-                className="w-full rounded-xl border px-3 py-2 text-[12.5px] outline-none"
+                className="w-full rounded-md border px-2.5 py-1.5 text-[12.5px] outline-none"
                 style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
               >
                 {engineOptions.map((o) => (
@@ -767,30 +810,28 @@ export const ResearchBoard: React.FC<Props> = ({
                   </option>
                 ))}
               </select>
-              <label className="flex items-center gap-2 text-[12px] cursor-pointer pt-1" style={{ color: 'var(--dl-text-secondary)' }}>
+              <label className="flex items-center gap-2 text-[12px] cursor-pointer pt-0.5" style={{ color: 'var(--dl-text-secondary)' }}>
                 <input
                   type="checkbox"
                   checked={newIsolated}
                   onChange={(e) => setNewIsolated(e.target.checked)}
-                  style={{ accentColor: 'var(--dl-accent)' }}
                 />
                 <span>独立盲审隔离：屏蔽项目历史记忆</span>
               </label>
             </div>
 
-            <div className="md:col-span-3 flex md:flex-col justify-end gap-2 md:pt-5">
+            <div className="md:col-span-3 flex md:flex-col justify-end gap-1.5 md:pt-5">
               <button
                 type="submit"
                 disabled={submittingCard || !newTitle.trim()}
-                className="dl-interactive dl-btn-primary rounded-xl px-4 py-2 text-[12.5px] font-medium disabled:opacity-45"
+                className="dl-btn dl-btn-sm dl-btn-primary"
               >
                 {submittingCard ? '创建中…' : '加入待办列'}
               </button>
               <button
                 type="button"
                 onClick={() => setAddingOpen(false)}
-                className="rounded-xl border px-4 py-1.5 text-[12.5px] hover:bg-[var(--dl-hover)]"
-                style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                className="dl-btn dl-btn-sm dl-btn-ghost"
               >
                 取消
               </button>
@@ -801,91 +842,68 @@ export const ResearchBoard: React.FC<Props> = ({
 
       {/* Inline Load Error Banner */}
       {loadError && (
-        <div className="mx-4 sm:mx-5 mt-3 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 flex items-center justify-between gap-2 text-[12.5px] text-rose-300 shrink-0">
-          <span className="inline-flex items-center gap-1.5">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>{loadError}</span>
-          </span>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => void loadBoards(false)}
-              className="px-2.5 py-1 rounded-lg border border-rose-500/40 text-[12px] hover:bg-rose-500/15"
-            >
-              重试
-            </button>
-            <button type="button" aria-label="关闭错误提示" onClick={() => setLoadError('')}>
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
+        <div className="px-4 pt-3 shrink-0">
+          <StatusBanner
+            variant="error"
+            onRetry={() => void loadBoards(false)}
+            onDismiss={() => setLoadError('')}
+            dismissLabel="关闭错误提示"
+          >
+            {loadError}
+          </StatusBanner>
         </div>
       )}
 
       {/* Main Board Area */}
       <div
         data-testid="board-scroll"
-        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 sm:px-5 py-4"
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3.5 py-3"
       >
         {loading && !activeBoard ? (
-          <div className="h-full flex items-center justify-center gap-2 text-[14px]" style={{ color: 'var(--dl-text-muted)' }}>
+          <div className="h-full flex items-center justify-center gap-2 text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
             <Loader2 className="h-4 w-4 animate-spin" /> 正在同步科研看板…
           </div>
         ) : !activeBoard ? (
-          <div className="h-full flex flex-col items-center justify-center gap-2 text-center px-4">
-            <div className="text-[14px] font-medium" style={{ color: 'var(--dl-text)' }}>
-              当前项目暂无科研看板
-            </div>
-            <p className="text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-              您可以从「方案编排」一键导出，或点击上方「+ 新建看板」开始手工管理。
-            </p>
+          <div className="h-full flex items-center justify-center">
+            <EmptyState
+              icon={<KanbanSquare className="h-6 w-6" />}
+              title="当前项目暂无科研看板"
+              description="您可以从「方案编排」一键导出，或新建看板开始管理任务。"
+              action={
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreatingBoard(true);
+                    setAddingOpen(false);
+                  }}
+                  className="dl-btn dl-btn-primary"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>新建看板</span>
+                </button>
+              }
+            />
           </div>
         ) : isNarrow ? (
           /* Narrow-Screen Accessible Status Filter + Single-Column Layout (< 768px) */
           <div className="space-y-3 min-w-0">
-            <div
-              role="tablist"
-              aria-label="看板状态筛选"
-              className="flex items-center gap-1.5 overflow-x-auto pb-1"
-            >
-              {narrowTabs.map((tab, idx) => {
-                const selected = narrowFilter === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    tabIndex={selected ? 0 : -1}
-                    onClick={() => setNarrowFilter(tab.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'ArrowRight') {
-                        e.preventDefault();
-                        setNarrowFilter(narrowTabs[(idx + 1) % narrowTabs.length].id);
-                      } else if (e.key === 'ArrowLeft') {
-                        e.preventDefault();
-                        setNarrowFilter(narrowTabs[(idx - 1 + narrowTabs.length) % narrowTabs.length].id);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[12.5px] font-medium shrink-0 transition"
-                    style={{
-                      borderColor: selected ? 'var(--dl-accent)' : 'var(--dl-border)',
-                      backgroundColor: selected ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
-                      color: selected ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
-                    }}
-                  >
-                    <span>{tab.label}</span>
-                    <span className="font-mono text-[11px] opacity-80">{tab.count}</span>
-                  </button>
-                );
-              })}
+            <div className="overflow-x-auto no-scrollbar pb-0.5">
+              <SegmentedControl
+                options={narrowTabs.map((tab) => ({
+                  value: tab.id,
+                  label: tab.label,
+                  count: tab.count,
+                }))}
+                value={narrowFilter}
+                onChange={setNarrowFilter}
+                ariaLabel="看板状态筛选"
+                size="sm"
+              />
             </div>
 
-            <div className="space-y-2.5 min-w-0">
+            <div className="space-y-2 min-w-0">
               {narrowVisibleCards.length === 0 ? (
-                <div
-                  className="rounded-xl border border-dashed py-10 px-4 text-center text-[12.5px]"
-                  style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
-                >
+                <div className="py-12 px-4 text-center text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                   当前筛选下暂无科研卡片
                 </div>
               ) : (
@@ -894,8 +912,8 @@ export const ResearchBoard: React.FC<Props> = ({
             </div>
           </div>
         ) : (
-          /* Wide-Screen 4-Column Kanban Grid (>= 768px) */
-          <div className="grid grid-cols-2 xl:grid-cols-4 gap-3.5 h-full min-h-[420px]">
+          /* Wide-Screen 4-Column Borderless Wash Kanban Grid */
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 h-full min-h-[420px]">
             {COLUMNS.map((col) => {
               const cards = sortColumnCards(
                 col.id,
@@ -905,40 +923,42 @@ export const ResearchBoard: React.FC<Props> = ({
                 <section
                   key={col.id}
                   data-testid={`board-col-${col.id}`}
-                  className="rounded-xl border flex flex-col min-h-0 min-w-0 overflow-hidden"
-                  style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
+                  className="rounded-[10px] flex flex-col min-h-0 min-w-0 overflow-hidden"
+                  style={{ backgroundColor: 'var(--dl-wash-bg)' }}
                 >
-                  <div
-                    className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2 shrink-0"
-                    style={{ borderColor: 'var(--dl-border)' }}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                        <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: col.dot }} />
-                        <span className="truncate">{col.title}</span>
-                      </div>
-                      <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--dl-text-muted)' }}>
-                        {col.subtitle}
-                      </div>
-                    </div>
-                    <span
-                      className="px-2 py-0.5 rounded-full text-[11.5px] font-mono shrink-0"
-                      style={{ backgroundColor: 'var(--dl-card)', color: 'var(--dl-text-secondary)' }}
-                    >
-                      {cards.length}
+                  <div className="h-[34px] px-3 flex items-center gap-2 shrink-0">
+                    <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: col.dot }} />
+                    <span className="text-[12.5px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
+                      {col.title}
                     </span>
+                    {cards.length > 0 && (
+                      <span className="dl-tabular text-[12px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+                        {cards.length}
+                      </span>
+                    )}
                   </div>
 
-                  <div className="flex-1 overflow-y-auto p-2 space-y-2.5 min-w-0">
+                  <div className="flex-1 overflow-y-auto px-1.5 pb-1.5 space-y-1.5 min-w-0">
                     {cards.length === 0 ? (
-                      <div
-                        className="rounded-xl border border-dashed py-8 px-3 text-center text-[12px]"
-                        style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
-                      >
-                        {col.id === 'todo' ? '点击上方「新增卡片」或从方案导出任务' : '暂无卡片'}
+                      <div className="py-10 px-3 text-center text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                        {col.id === 'todo' ? '暂无待办卡片' : '暂无卡片'}
                       </div>
                     ) : (
                       cards.map(renderCard)
+                    )}
+                    {col.id === 'todo' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAddingOpen(true);
+                          setCreatingBoard(false);
+                        }}
+                        className="dl-interactive w-full h-[30px] px-2 rounded-md flex items-center gap-1.5 text-[12.5px] hover:bg-[var(--dl-hover)]"
+                        style={{ color: 'var(--dl-text-muted)' }}
+                      >
+                        <Plus className="h-3.5 w-3.5 shrink-0" />
+                        <span>新增卡片</span>
+                      </button>
                     )}
                   </div>
                 </section>

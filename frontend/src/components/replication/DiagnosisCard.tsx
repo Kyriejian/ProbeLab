@@ -24,27 +24,27 @@ const SEVERITY_STYLE: Record<
   { border: string; bg: string; titleColor: string; Icon: React.FC<{ className?: string }> }
 > = {
   ok: {
-    border: 'rgba(16, 185, 129, 0.35)',
-    bg: 'rgba(16, 185, 129, 0.08)',
-    titleColor: '#059669',
+    border: 'var(--dl-status-ok-border)',
+    bg: 'var(--dl-status-ok-bg)',
+    titleColor: 'var(--dl-status-ok)',
     Icon: CheckCircle2,
   },
   warning: {
-    border: 'rgba(245, 158, 11, 0.38)',
-    bg: 'rgba(245, 158, 11, 0.08)',
-    titleColor: '#d97706',
+    border: 'var(--dl-status-warn-border)',
+    bg: 'var(--dl-status-warn-bg)',
+    titleColor: 'var(--dl-status-warn)',
     Icon: AlertTriangle,
   },
   error: {
-    border: 'rgba(244, 63, 94, 0.38)',
-    bg: 'rgba(244, 63, 94, 0.08)',
-    titleColor: '#e11d48',
+    border: 'var(--dl-status-err-border)',
+    bg: 'var(--dl-status-err-bg)',
+    titleColor: 'var(--dl-status-err)',
     Icon: ShieldAlert,
   },
   info: {
-    border: 'rgba(14, 165, 233, 0.35)',
-    bg: 'rgba(14, 165, 233, 0.08)',
-    titleColor: '#0284c7',
+    border: 'var(--dl-status-info-border)',
+    bg: 'var(--dl-status-info-bg)',
+    titleColor: 'var(--dl-status-info)',
     Icon: Info,
   },
 };
@@ -73,7 +73,7 @@ export const DiagnosisCard: React.FC<Props> = ({ diagnosis, compact = false, onA
       data-testid="diagnosis-card"
       data-diagnosis-code={diagnosis.code}
       aria-label={`自动诊断：${diagnosis.category_label}`}
-      className="rounded-xl border p-3.5 space-y-2.5 min-w-0"
+      className="rounded-lg border p-3 space-y-2 min-w-0"
       style={{ borderColor: meta.border, backgroundColor: meta.bg }}
     >
       <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
@@ -117,8 +117,8 @@ export const DiagnosisCard: React.FC<Props> = ({ diagnosis, compact = false, onA
       )}
 
       <div
-        className="rounded-lg border px-2.5 py-1.5 text-[11.5px] leading-relaxed break-words"
-        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)', color: 'var(--dl-text-secondary)' }}
+        className="rounded-md px-2.5 py-1.5 text-[11.5px] leading-relaxed break-words"
+        style={{ backgroundColor: 'var(--dl-card)', color: 'var(--dl-text-secondary)' }}
       >
         <span className="font-medium" style={{ color: 'var(--dl-text)' }}>
           系统无法判定：

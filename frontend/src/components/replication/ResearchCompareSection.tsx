@@ -66,7 +66,8 @@ export const ResearchCompareSection: React.FC<Props> = ({
     return (
       <section
         data-testid="research-compare-empty"
-        className="dl-card rounded-2xl p-4 space-y-1.5 min-w-0"
+        className="rounded-lg p-4 space-y-1.5 min-w-0"
+        style={{ backgroundColor: 'var(--dl-wash-bg)' }}
       >
         <div className="text-[13.5px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
           <Layers className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
@@ -82,7 +83,7 @@ export const ResearchCompareSection: React.FC<Props> = ({
   return (
     <section
       data-testid="research-compare-section"
-      className="dl-card rounded-2xl p-4 space-y-3.5 min-w-0"
+      className="dl-card rounded-lg p-4 space-y-3 min-w-0"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-[14px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
@@ -108,10 +109,10 @@ export const ResearchCompareSection: React.FC<Props> = ({
       </div>
 
       <div
-        className="rounded-xl border px-3 py-2 text-[12px] flex items-start gap-2"
-        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+        className="rounded-md px-3 py-2 text-[12px] flex items-start gap-2"
+        style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-secondary)' }}
       >
-        <Info className="h-3.5 w-3.5 shrink-0 mt-0.5" style={{ color: 'var(--dl-accent)' }} />
+        <Info className="h-3.5 w-3.5 shrink-0 mt-0.5" style={{ color: 'var(--dl-text-muted)' }} />
         <span>模型多角色研究对照仅展示流程、证据覆盖、独立复核与诊断差异，不构成新的数值复算实验，亦不生成模型排名。</span>
       </div>
 
@@ -165,7 +166,7 @@ export const ResearchCompareSection: React.FC<Props> = ({
       </div>
 
       {error && (
-        <div role="alert" className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-500 dark:text-rose-300">
+        <div role="alert" className="dl-status-err rounded-lg border px-3 py-2 text-[12px]">
           {error}
         </div>
       )}
@@ -183,56 +184,56 @@ export const ResearchCompareSection: React.FC<Props> = ({
           )}
 
           <div className="overflow-x-auto">
-            <table className="w-full text-[12px] border-collapse tabular-nums">
+            <table className="dl-table text-[12px]">
               <thead>
-                <tr className="border-b text-left" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}>
-                  <th className="py-2 pr-3">研究维度</th>
-                  <th className="py-2 pr-3">研究 A（基线）</th>
-                  <th className="py-2">研究 B（对照）</th>
+                <tr>
+                  <th>研究维度</th>
+                  <th>研究 A（基线）</th>
+                  <th>研究 B（对照）</th>
                 </tr>
               </thead>
-              <tbody style={{ color: 'var(--dl-text)' }}>
-                <tr className="border-b" style={{ borderColor: 'var(--dl-border)' }}>
-                  <td className="py-2 pr-3" style={{ color: 'var(--dl-text-muted)' }}>源复算 ID</td>
-                  <td className="py-2 pr-3 font-mono">{result.run_a.source_replication_run_id || '未绑定'}</td>
-                  <td className="py-2 font-mono">{result.run_b.source_replication_run_id || '未绑定'}</td>
+              <tbody>
+                <tr>
+                  <td style={{ color: 'var(--dl-text-muted)' }}>源复算 ID</td>
+                  <td className="font-mono">{result.run_a.source_replication_run_id || '未绑定'}</td>
+                  <td className="font-mono">{result.run_b.source_replication_run_id || '未绑定'}</td>
                 </tr>
-                <tr className="border-b" style={{ borderColor: 'var(--dl-border)' }}>
-                  <td className="py-2 pr-3" style={{ color: 'var(--dl-text-muted)' }}>模型与角色</td>
-                  <td className="py-2 pr-3 break-words">
+                <tr>
+                  <td style={{ color: 'var(--dl-text-muted)' }}>模型与角色</td>
+                  <td className="break-words">
                     <div className="font-mono">{result.run_a.model || '未知'}</div>
-                    <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+                    <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                       {result.run_a.roles.join(' / ') || '无角色记录'}
                     </div>
                   </td>
-                  <td className="py-2 break-words">
+                  <td className="break-words">
                     <div className="font-mono">{result.run_b.model || '未知'}</div>
-                    <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+                    <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                       {result.run_b.roles.join(' / ') || '无角色记录'}
                     </div>
                   </td>
                 </tr>
-                <tr className="border-b" style={{ borderColor: 'var(--dl-border)' }}>
-                  <td className="py-2 pr-3" style={{ color: 'var(--dl-text-muted)' }}>轮次与调用</td>
-                  <td className="py-2 pr-3 font-mono">
+                <tr>
+                  <td style={{ color: 'var(--dl-text-muted)' }}>轮次与调用</td>
+                  <td className="font-mono">
                     {result.run_a.rounds_executed} 轮 / {result.run_a.calls} 次
                   </td>
-                  <td className="py-2 font-mono">
+                  <td className="font-mono">
                     {result.run_b.rounds_executed} 轮 / {result.run_b.calls} 次
                   </td>
                 </tr>
-                <tr className="border-b" style={{ borderColor: 'var(--dl-border)' }}>
-                  <td className="py-2 pr-3" style={{ color: 'var(--dl-text-muted)' }}>独立复核裁定</td>
-                  <td className="py-2 pr-3 font-semibold">
+                <tr>
+                  <td style={{ color: 'var(--dl-text-muted)' }}>独立复核裁定</td>
+                  <td className="font-semibold">
                     {result.run_a.review_verdict_label} ({result.run_a.review_verdict})
                   </td>
-                  <td className="py-2 font-semibold">
+                  <td className="font-semibold">
                     {result.run_b.review_verdict_label} ({result.run_b.review_verdict})
                   </td>
                 </tr>
-                <tr className="border-b" style={{ borderColor: 'var(--dl-border)' }}>
-                  <td className="py-2 pr-3" style={{ color: 'var(--dl-text-muted)' }}>证据覆盖</td>
-                  <td className="py-2 pr-3">
+                <tr>
+                  <td style={{ color: 'var(--dl-text-muted)' }}>证据覆盖</td>
+                  <td>
                     <div>
                       引用 {result.run_a.evidence_cited} / 已登记 {result.run_a.evidence_registered} 条
                     </div>
@@ -243,7 +244,7 @@ export const ResearchCompareSection: React.FC<Props> = ({
                             key={`a-${eid}`}
                             type="button"
                             onClick={(e) => onInspectEvidence(result.run_a.conversation_id, eid, result.run_a.run_id, e.currentTarget)}
-                            className="rounded border px-1.5 py-0.5 text-[11px] font-mono hover:bg-[var(--dl-hover)]"
+                            className="dl-interactive rounded border px-1.5 py-0.5 text-[11.5px] font-mono hover:bg-[var(--dl-hover)]"
                             style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-accent)' }}
                           >
                             [{eid}]
@@ -252,7 +253,7 @@ export const ResearchCompareSection: React.FC<Props> = ({
                       </div>
                     )}
                   </td>
-                  <td className="py-2">
+                  <td>
                     <div>
                       引用 {result.run_b.evidence_cited} / 已登记 {result.run_b.evidence_registered} 条
                     </div>
@@ -263,7 +264,7 @@ export const ResearchCompareSection: React.FC<Props> = ({
                             key={`b-${eid}`}
                             type="button"
                             onClick={(e) => onInspectEvidence(result.run_b.conversation_id, eid, result.run_b.run_id, e.currentTarget)}
-                            className="rounded border px-1.5 py-0.5 text-[11px] font-mono hover:bg-[var(--dl-hover)]"
+                            className="dl-interactive rounded border px-1.5 py-0.5 text-[11.5px] font-mono hover:bg-[var(--dl-hover)]"
                             style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-accent)' }}
                           >
                             [{eid}]
@@ -273,28 +274,28 @@ export const ResearchCompareSection: React.FC<Props> = ({
                     )}
                   </td>
                 </tr>
-                <tr className="border-b" style={{ borderColor: 'var(--dl-border)' }}>
-                  <td className="py-2 pr-3" style={{ color: 'var(--dl-text-muted)' }}>诊断分类</td>
-                  <td className="py-2 pr-3 break-words">
+                <tr>
+                  <td style={{ color: 'var(--dl-text-muted)' }}>诊断分类</td>
+                  <td className="break-words">
                     <div>{result.run_a.diagnosis_label}</div>
-                    <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+                    <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                       {result.run_a.diagnosis_domain}
                     </div>
                   </td>
-                  <td className="py-2 break-words">
+                  <td className="break-words">
                     <div>{result.run_b.diagnosis_label}</div>
-                    <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+                    <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                       {result.run_b.diagnosis_domain}
                     </div>
                   </td>
                 </tr>
                 <tr>
-                  <td className="py-2 pr-3" style={{ color: 'var(--dl-text-muted)' }}>耗时与 HTTP 并发</td>
-                  <td className="py-2 pr-3 font-mono">
+                  <td style={{ color: 'var(--dl-text-muted)' }}>耗时与 HTTP 并发</td>
+                  <td className="font-mono">
                     {result.run_a.elapsed_seconds.toFixed(1)}s · 并发 {result.run_a.max_concurrent_http}
                     {result.run_a.http_overlap_detected ? ` (重叠 ${Math.round(result.run_a.max_overlap_ms)}ms)` : ''}
                   </td>
-                  <td className="py-2 font-mono">
+                  <td className="font-mono">
                     {result.run_b.elapsed_seconds.toFixed(1)}s · 并发 {result.run_b.max_concurrent_http}
                     {result.run_b.http_overlap_detected ? ` (重叠 ${Math.round(result.run_b.max_overlap_ms)}ms)` : ''}
                   </td>

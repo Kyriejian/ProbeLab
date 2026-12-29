@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Blocks,
-  CheckCircle2,
+  ChevronDown,
   FolderPlus,
   Github,
   Loader2,
@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
+import { PageHeader, StatusBanner } from '../components/ui';
 import type { SkillImportPreview, SkillItem, SuggestedSkillDir } from '../types';
 
 interface Props {
@@ -27,8 +28,28 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
   const [githubUrl, setGithubUrl] = useState('');
   const [customDir, setCustomDir] = useState('');
   const [preview, setPreview] = useState<SkillImportPreview | null>(null);
+  const [importMenuOpen, setImportMenuOpen] = useState(false);
+  const importMenuRef = useRef<HTMLDivElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!importMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (importMenuRef.current && !importMenuRef.current.contains(e.target as Node)) {
+        setImportMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setImportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [importMenuOpen]);
 
   const loadSkills = async () => {
     const res = await api.listSkills(search);
@@ -111,297 +132,351 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
   };
 
   return (
-    <div className="max-w-5xl mx-auto px-6 py-10 space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div className="space-y-1.5">
-          <h1 className="dl-page-title">
-            技能中心
-          </h1>
-          <p className="text-[15px]" style={{ color: 'var(--dl-text-secondary)' }}>
-            已载入 {skills.length} 个标准 SKILL.md 科研技能。在对话中键入 <code className="font-mono">@</code> 或点击即可装载。
-          </p>
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          {(
-            [
-              ['mount', '挂载本地目录', FolderPlus],
-              ['github', 'GitHub 导入', Github],
-              ['zip', '上传 ZIP', Upload],
-            ] as const
-          ).map(([id, label, Icon]) => {
-            const active = importTab === id;
-            return (
+    <div className="h-full flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--dl-bg)' }}>
+      <PageHeader
+        size="compact"
+        icon={<Blocks className="h-4 w-4" />}
+        title="技能中心"
+        subtitle={`已载入 ${skills.length} 个 SKILL.md 技能 · 对话中输入 @ 即可装载`}
+        actions={
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setImportTab((t) => (t === 'mount' ? 'none' : 'mount'));
+                setPreview(null);
+              }}
+              className="dl-btn dl-btn-primary dl-btn-sm"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+              挂载本地目录
+            </button>
+            <div ref={importMenuRef} className="relative">
               <button
-                key={id}
                 type="button"
-                onClick={() => {
-                  setImportTab(active ? 'none' : id);
-                  setPreview(null);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-[13.5px] font-medium transition hover:bg-[var(--dl-hover)]"
-                style={{
-                  background: active ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
-                  borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border-strong)',
-                  color: 'var(--dl-text)',
-                }}
+                aria-expanded={importMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setImportMenuOpen((v) => !v)}
+                className="dl-btn dl-btn-outline dl-btn-sm"
               >
-                <Icon className="h-4 w-4" />
-                {label}
+                <span>导入…</span>
+                <ChevronDown className="h-3.5 w-3.5 opacity-70" />
               </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Expandable Drawers */}
-      {importTab === 'mount' && (
-        <div className="dl-card dl-fade-up rounded-xl p-5 space-y-4">
-          <div className="text-[15px] font-semibold">挂载本机 SKILL.md 技能目录</div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {suggestedDirs.map((d) => {
-              const isMounted = mountedDirs.some((m) => m.toLowerCase() === d.path.toLowerCase());
-              const isBuiltin = d.label.includes('Project Built-in');
-              return (
+              {importMenuOpen && (
                 <div
-                  key={d.path}
-                  className="rounded-xl border p-3.5 flex items-center justify-between gap-3"
-                  style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-subtle)' }}
+                  role="menu"
+                  className="dl-popover absolute right-0 top-full mt-1.5 w-40 rounded-lg p-1 z-30"
                 >
-                  <div className="min-w-0">
-                    <div className="text-[14px] font-medium truncate">
-                      {d.label} <span style={{ color: 'var(--dl-text-muted)' }}>({d.skill_count})</span>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setImportTab('github');
+                      setPreview(null);
+                      setImportMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
+                    style={{ color: 'var(--dl-text)' }}
+                  >
+                    <Github className="h-3.5 w-3.5 opacity-75" />
+                    GitHub 导入
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setImportTab('zip');
+                      setPreview(null);
+                      setImportMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
+                    style={{ color: 'var(--dl-text)' }}
+                  >
+                    <Upload className="h-3.5 w-3.5 opacity-75" />
+                    上传 ZIP
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        }
+      />
+
+      <div className="flex-1 overflow-y-auto">
+        <div className="max-w-5xl mx-auto px-5 py-6 space-y-5">
+          {/* Expandable Drawers */}
+          {importTab === 'mount' && (
+            <div className="dl-card dl-fade-up rounded-lg p-4 space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[14px] font-semibold">挂载本机 SKILL.md 技能目录</div>
+                <button
+                  type="button"
+                  onClick={() => setImportTab('none')}
+                  className="p-1 rounded hover:bg-[var(--dl-hover)]"
+                  aria-label="收起面板"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {suggestedDirs.map((d) => {
+                  const isMounted = mountedDirs.some((m) => m.toLowerCase() === d.path.toLowerCase());
+                  const isBuiltin = d.label.includes('Project Built-in');
+                  return (
+                    <div
+                      key={d.path}
+                      className="rounded-lg p-3 flex items-center justify-between gap-3"
+                      style={{ background: 'var(--dl-wash-bg)' }}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[13.5px] font-medium truncate">
+                          {d.label} <span style={{ color: 'var(--dl-text-muted)' }}>({d.skill_count})</span>
+                        </div>
+                        <div className="text-[12px] font-mono truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                          {d.path}
+                        </div>
+                      </div>
+                      {isBuiltin ? (
+                        <span className="text-[12px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+                          默认内置
+                        </span>
+                      ) : isMounted ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await api.unmountSkillDir(d.path);
+                            loadSkills();
+                          }}
+                          className="dl-btn dl-btn-danger-ghost dl-btn-sm border shrink-0"
+                          style={{ borderColor: 'var(--dl-status-err-border)' }}
+                        >
+                          卸载
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleMount(d.path)}
+                          className="dl-btn dl-btn-primary dl-btn-sm shrink-0"
+                        >
+                          挂载
+                        </button>
+                      )}
                     </div>
-                    <div className="text-[12.5px] font-mono truncate" style={{ color: 'var(--dl-text-muted)' }}>
-                      {d.path}
+                  );
+                })}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={customDir}
+                  onChange={(e) => setCustomDir(e.target.value)}
+                  placeholder="输入其他本地技能目录绝对路径…"
+                  className="flex-1 rounded-md border px-3 py-1.5 text-[13px] font-mono outline-none"
+                  style={{ background: 'var(--dl-wash-bg)', borderColor: 'var(--dl-border)' }}
+                />
+                <button
+                  type="button"
+                  onClick={() => customDir.trim() && handleMount(customDir.trim())}
+                  className="dl-btn dl-btn-primary dl-btn-sm"
+                >
+                  挂载
+                </button>
+              </div>
+            </div>
+          )}
+
+          {importTab === 'github' && (
+            <div className="dl-card dl-fade-up rounded-lg p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[14px] font-semibold">从公开 GitHub 仓库拉取技能</div>
+                <button
+                  type="button"
+                  onClick={() => setImportTab('none')}
+                  className="p-1 rounded hover:bg-[var(--dl-hover)]"
+                  aria-label="收起面板"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={githubUrl}
+                  onChange={(e) => setGithubUrl(e.target.value)}
+                  placeholder="https://github.com/owner/repo"
+                  className="flex-1 rounded-md border px-3 py-1.5 text-[13px] font-mono outline-none"
+                  style={{ background: 'var(--dl-wash-bg)', borderColor: 'var(--dl-border)' }}
+                />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleGithubPull}
+                  className="dl-btn dl-btn-primary dl-btn-sm"
+                >
+                  {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  拉取预览
+                </button>
+              </div>
+            </div>
+          )}
+
+          {importTab === 'zip' && (
+            <div className="dl-card dl-fade-up rounded-lg p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[14px] font-semibold">上传技能 ZIP 压缩包（≤ 16 MiB）</div>
+                <button
+                  type="button"
+                  onClick={() => setImportTab('none')}
+                  className="p-1 rounded hover:bg-[var(--dl-hover)]"
+                  aria-label="收起面板"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <label
+                className="flex items-center justify-center gap-2 rounded-lg py-6 text-[13px] cursor-pointer transition hover:bg-[var(--dl-hover)]"
+                style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-secondary)' }}
+              >
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                点击选择 .zip 文件并预览清单
+                <input type="file" accept=".zip" className="hidden" onChange={handleZipUpload} />
+              </label>
+            </div>
+          )}
+
+          {preview && (
+            <div className="dl-card rounded-lg p-4 space-y-3">
+              <div className="flex items-center justify-between flex-wrap gap-2 text-[13px]">
+                <div>
+                  识别 <strong>{preview.total}</strong> 个，可安装 <strong>{preview.installable}</strong> 个，跳过 {preview.skipped} 个
+                </div>
+                {preview.installable > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleInstallPreview()}
+                    className="dl-btn dl-btn-primary dl-btn-sm"
+                  >
+                    全部安装 ({preview.installable})
+                  </button>
+                )}
+              </div>
+              <div className="max-h-60 overflow-y-auto dl-hairline-list">
+                {preview.skills.map((s, idx) => (
+                  <div key={idx} className="py-2 flex items-center justify-between gap-3 text-[13px]">
+                    <div className="min-w-0">
+                      <div className="font-mono font-medium">{s.slug || s.name}</div>
+                      <div className="truncate" style={{ color: 'var(--dl-text-secondary)' }}>
+                        {s.description || s.reason}
+                      </div>
                     </div>
+                    {s.status === 'installable' ? (
+                      <button
+                        type="button"
+                        onClick={() => handleInstallPreview([s.slug])}
+                        className="dl-btn dl-btn-outline dl-btn-sm shrink-0"
+                      >
+                        安装
+                      </button>
+                    ) : (
+                      <span className="text-[12px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+                        {s.reason || s.status}
+                      </span>
+                    )}
                   </div>
-                  {isBuiltin ? (
-                    <span className="text-[13px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
-                      默认内置
-                    </span>
-                  ) : isMounted ? (
+                ))}
+              </div>
+            </div>
+          )}
+
+          {message && (
+            <StatusBanner variant={message.ok ? 'success' : 'error'} onDismiss={() => setMessage(null)}>
+              {message.text}
+            </StatusBanner>
+          )}
+
+          {/* Search */}
+          <div className="relative max-w-md">
+            <Search className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--dl-text-muted)' }} />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索技能名称或学科关键词（如 rdkit / scanpy / slides）…"
+              className="w-full h-[32px] rounded-lg border pl-9 pr-3 text-[13px] outline-none"
+              style={{ background: 'var(--dl-wash-bg)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+            />
+          </div>
+
+          {/* Skills List (2-col clean hairline/wash grid) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {skills.map((sk) => (
+              <div
+                key={sk.slug}
+                className={`rounded-lg p-3.5 flex flex-col justify-between gap-2.5 transition ${
+                  sk.enabled ? '' : 'opacity-55'
+                }`}
+                style={{ backgroundColor: 'var(--dl-wash-bg)' }}
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-start justify-between gap-2">
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.unmountSkillDir(d.path);
-                        loadSkills();
+                        const res = await api.getSkillDetail(sk.slug);
+                        setDetail(res.skill);
                       }}
-                      className="rounded-xl border border-rose-500/40 px-3 py-1.5 text-[13px] text-rose-600 dark:text-rose-300 shrink-0"
+                      className="text-left group min-w-0 flex-1"
                     >
-                      卸载
+                      <div
+                        className="font-mono text-[13.5px] font-semibold group-hover:underline break-words"
+                        style={{ color: 'var(--dl-text)' }}
+                      >
+                        /{sk.slug}
+                      </div>
+                      <div className="text-[12px] mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
+                        {sk.source === 'builtin' ? '内置科研技能' : '本地挂载'} · {sk.files.length} 文件
+                      </div>
                     </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleMount(d.path)}
-                      className="rounded-xl px-3.5 py-1.5 text-[13px] font-medium shrink-0"
-                      style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
-                    >
-                      一键挂载
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-          <div className="flex gap-2">
-            <input
-              value={customDir}
-              onChange={(e) => setCustomDir(e.target.value)}
-              placeholder="输入其他本地技能目录绝对路径…"
-              className="flex-1 rounded-xl border px-3.5 py-2 text-[14px] font-mono outline-none"
-              style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border-strong)' }}
-            />
-            <button
-              type="button"
-              onClick={() => customDir.trim() && handleMount(customDir.trim())}
-              className="rounded-xl px-4 py-2 text-[14px] font-medium"
-              style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
-            >
-              挂载
-            </button>
-          </div>
-        </div>
-      )}
-
-      {importTab === 'github' && (
-        <div className="dl-card dl-fade-up rounded-xl p-5 space-y-3">
-          <div className="text-[15px] font-semibold">从公开 GitHub 仓库拉取技能</div>
-          <div className="flex gap-2">
-            <input
-              value={githubUrl}
-              onChange={(e) => setGithubUrl(e.target.value)}
-              placeholder="https://github.com/owner/repo"
-              className="flex-1 rounded-xl border px-3.5 py-2 text-[14px] font-mono outline-none"
-              style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border-strong)' }}
-            />
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleGithubPull}
-              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-[14px] font-medium"
-              style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
-            >
-              {busy && <Loader2 className="h-4 w-4 animate-spin" />}
-              拉取预览
-            </button>
-          </div>
-        </div>
-      )}
-
-      {importTab === 'zip' && (
-        <div className="dl-card dl-fade-up rounded-xl p-5 space-y-3">
-          <div className="text-[15px] font-semibold">上传技能 ZIP 压缩包（≤ 16 MiB）</div>
-          <label
-            className="flex items-center justify-center gap-2 rounded-xl border border-dashed py-7 text-[14px] cursor-pointer transition hover:bg-[var(--dl-hover)]"
-            style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text-secondary)' }}
-          >
-            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-            点击选择 .zip 文件并预览清单
-            <input type="file" accept=".zip" className="hidden" onChange={handleZipUpload} />
-          </label>
-        </div>
-      )}
-
-      {preview && (
-        <div className="dl-card rounded-xl p-5 space-y-3.5">
-          <div className="flex items-center justify-between flex-wrap gap-2 text-[14px]">
-            <div>
-              识别 <strong>{preview.total}</strong> 个，可安装 <strong>{preview.installable}</strong> 个，跳过 {preview.skipped} 个
-            </div>
-            {preview.installable > 0 && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => handleInstallPreview()}
-                className="rounded-xl px-4 py-1.5 text-[13.5px] font-medium"
-                style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
-              >
-                全部安装 ({preview.installable})
-              </button>
-            )}
-          </div>
-          <div className="max-h-60 overflow-y-auto divide-y" style={{ borderColor: 'var(--dl-border)' }}>
-            {preview.skills.map((s, idx) => (
-              <div key={idx} className="py-2.5 flex items-center justify-between gap-3 text-[13.5px]">
-                <div className="min-w-0">
-                  <div className="font-mono font-medium">{s.slug || s.name}</div>
-                  <div className="truncate" style={{ color: 'var(--dl-text-secondary)' }}>
-                    {s.description || s.reason}
+                    <input
+                      type="checkbox"
+                      aria-label={`启用技能 ${sk.slug}`}
+                      checked={sk.enabled}
+                      onChange={() => handleToggle(sk)}
+                      className="h-4 w-4 cursor-pointer mt-0.5 shrink-0"
+                      style={{ accentColor: 'var(--dl-accent)' }}
+                    />
                   </div>
+                  <p className="text-[12.5px] line-clamp-2 break-words leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
+                    {sk.description}
+                  </p>
                 </div>
-                {s.status === 'installable' ? (
+                <div
+                  className="flex items-center justify-between pt-2 border-t text-[12.5px]"
+                  style={{ borderColor: 'var(--dl-border-soft)' }}
+                >
                   <button
                     type="button"
-                    onClick={() => handleInstallPreview([s.slug])}
-                    className="rounded-lg border px-3 py-1 text-[13px] shrink-0"
-                    style={{ borderColor: 'var(--dl-border-strong)' }}
+                    onClick={async () => {
+                      const res = await api.getSkillDetail(sk.slug);
+                      setDetail(res.skill);
+                    }}
+                    className="hover:underline"
+                    style={{ color: 'var(--dl-text-secondary)' }}
                   >
-                    安装
+                    查看文档
                   </button>
-                ) : (
-                  <span className="text-[13px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
-                    {s.reason || s.status}
-                  </span>
-                )}
+                  <button
+                    type="button"
+                    onClick={() => onUseSkillInChat(sk.slug)}
+                    className="inline-flex items-center gap-1 font-medium hover:underline"
+                    style={{ color: 'var(--dl-accent)' }}
+                  >
+                    <Blocks className="h-3.5 w-3.5" /> 使用技能
+                  </button>
+                </div>
               </div>
             ))}
           </div>
         </div>
-      )}
-
-      {message && (
-        <div
-          className={`rounded-xl border px-4 py-3 text-[14px] flex items-center gap-2 ${
-            message.ok
-              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-              : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-          }`}
-        >
-          {message.ok && <CheckCircle2 className="h-4 w-4 shrink-0" />}
-          <span>{message.text}</span>
-        </div>
-      )}
-
-      {/* Search */}
-      <div className="relative max-w-md">
-        <Search className="h-4 w-4 absolute left-3.5 top-3" style={{ color: 'var(--dl-text-muted)' }} />
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="搜索技能名称或学科关键词（如 rdkit / scanpy / slides）…"
-          className="w-full rounded-xl border pl-10 pr-4 py-2.5 text-[14px] outline-none"
-          style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-        />
-      </div>
-
-      {/* Skills Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-        {skills.map((sk) => (
-          <div
-            key={sk.slug}
-            className={`dl-card rounded-xl p-4 flex flex-col justify-between gap-3.5 transition ${
-              sk.enabled ? 'hover:border-[var(--dl-border-strong)]' : 'opacity-55'
-            }`}
-          >
-            <div className="space-y-2">
-              <div className="flex items-start justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const res = await api.getSkillDetail(sk.slug);
-                    setDetail(res.skill);
-                  }}
-                  className="text-left group min-w-0"
-                >
-                  <div className="font-mono text-[14px] font-semibold group-hover:underline truncate" style={{ color: 'var(--dl-text)' }}>
-                    /{sk.slug}
-                  </div>
-                  <div className="text-[12.5px] mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
-                    {sk.source === 'builtin' ? '内置科研技能' : '本地挂载'} · {sk.files.length} 文件
-                  </div>
-                </button>
-                <input
-                  type="checkbox"
-                  checked={sk.enabled}
-                  onChange={() => handleToggle(sk)}
-                  className="h-4 w-4 cursor-pointer mt-0.5 shrink-0"
-                  style={{ accentColor: 'var(--dl-accent)' }}
-                />
-              </div>
-              <p className="text-[13.5px] line-clamp-3 leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
-                {sk.description}
-              </p>
-            </div>
-            <div
-              className="flex items-center justify-between pt-2.5 border-t text-[13px]"
-              style={{ borderColor: 'var(--dl-border)' }}
-            >
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await api.getSkillDetail(sk.slug);
-                  setDetail(res.skill);
-                }}
-                className="hover:underline"
-                style={{ color: 'var(--dl-text-secondary)' }}
-              >
-                查看文档
-              </button>
-              <button
-                type="button"
-                onClick={() => onUseSkillInChat(sk.slug)}
-                className="inline-flex items-center gap-1 font-medium hover:underline"
-                style={{ color: 'var(--dl-accent)' }}
-              >
-                <Blocks className="h-3.5 w-3.5" /> 使用技能
-              </button>
-            </div>
-          </div>
-        ))}
       </div>
 
       {/* Skill Detail Modal */}
@@ -415,12 +490,12 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
             className="dl-popover dl-pop-in w-full max-w-3xl max-h-[84vh] rounded-xl flex flex-col overflow-hidden"
           >
             <div
-              className="flex items-center justify-between px-6 py-4 border-b"
+              className="flex items-center justify-between px-5 py-3.5 border-b"
               style={{ borderColor: 'var(--dl-border)' }}
             >
               <div>
-                <div className="font-mono font-semibold text-[16px]">/{detail.slug}</div>
-                <div className="text-[12.5px] font-mono mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
+                <div className="font-mono font-semibold text-[15px]">/{detail.slug}</div>
+                <div className="text-[12px] font-mono mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
                   {detail.directory}
                 </div>
               </div>
@@ -430,16 +505,16 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
                 className="p-1.5 rounded-lg hover:bg-[var(--dl-hover)]"
                 style={{ color: 'var(--dl-text-secondary)' }}
               >
-                <X className="h-5 w-5" />
+                <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
               <div className="flex flex-wrap gap-1.5">
                 {detail.files.map((f) => (
                   <span
                     key={f}
-                    className="rounded-lg px-2.5 py-1 font-mono text-[12px]"
-                    style={{ background: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+                    className="rounded-[5px] px-2 py-0.5 font-mono text-[12px]"
+                    style={{ background: 'var(--dl-wash-bg)', color: 'var(--dl-text-secondary)' }}
                   >
                     {f}
                   </span>
