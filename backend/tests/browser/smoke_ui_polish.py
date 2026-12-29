@@ -393,12 +393,12 @@ def main() -> int:
             clean_page.route("**/*", _guard_clean)
             clean_page.goto(base_url, wait_until="networkidle", timeout=30000)
             clean_page.locator('[data-testid="app-sidebar"]').wait_for(state="visible", timeout=15000)
-            clean_splash = clean_page.locator('[aria-label*="启动过渡画面"], [aria-label*="Splash"]')
+            clean_splash = clean_page.locator('[aria-label*="启动过渡"], [aria-label*="Splash"]')
             first_visit_splash = clean_splash.count() > 0 and clean_splash.first.is_visible()
             clean_page.reload(wait_until="networkidle", timeout=30000)
             clean_page.locator('[data-testid="app-sidebar"]').wait_for(state="visible", timeout=15000)
             clean_page.wait_for_timeout(150)
-            clean_splash_after = clean_page.locator('[aria-label*="启动过渡画面"], [aria-label*="Splash"]')
+            clean_splash_after = clean_page.locator('[aria-label*="启动过渡"], [aria-label*="Splash"]')
             reload_splash = clean_splash_after.count() > 0 and clean_splash_after.first.is_visible()
             audit.check(
                 "C1b",
