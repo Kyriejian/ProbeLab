@@ -2,22 +2,32 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --dl-base-font: 15px;
+  --dl-base-font: 14.5px;
+  --dl-reading-max-w: 820px;
+
+  /* Neutral light canvas & hairline-first surface hierarchy */
   --dl-bg: #ffffff;
-  --dl-sidebar: #fafafa;
+  --dl-sidebar: #f4f4f6;
   --dl-card: #ffffff;
-  --dl-subtle: #f4f4f5;
-  --dl-hover: rgba(0, 0, 0, 0.045);
-  --dl-border: rgba(0, 0, 0, 0.08);
-  --dl-border-strong: rgba(0, 0, 0, 0.15);
-  --dl-text: #18181b;
-  --dl-text-secondary: #52525b;
-  --dl-text-muted: #71717a;
+  --dl-popover: #ffffff;
+  --dl-subtle: #f1f1f4;
+  --dl-sel: #ececef;
+  --dl-hover: rgba(28, 28, 33, 0.045);
+  --dl-border: #e3e3e8;
+  --dl-border-strong: #d1d1d9;
+  --dl-text: #1c1c21;
+  --dl-text-secondary: #4b4b53;
+  --dl-text-muted: #767680;
   --dl-accent: #18181b;
   --dl-accent-fg: #ffffff;
-  --dl-accent-soft: rgba(24, 24, 27, 0.07);
+  --dl-accent-soft: rgba(24, 24, 27, 0.065);
   --dl-accent-border: rgba(24, 24, 27, 0.18);
-  --dl-focus-ring: rgba(24, 24, 27, 0.35);
+  --dl-focus-ring: rgba(24, 24, 27, 0.2);
+
+  /* Code surface: borderless soft wash */
+  --dl-code-bg: rgba(28, 28, 33, 0.035);
+  --dl-code-inline-bg: rgba(28, 28, 33, 0.06);
+  --dl-scrollbar: #b9b9c2;
 
   /* Semantic status palette (light default) */
   --dl-status-ok: #047857;
@@ -26,9 +36,9 @@
   --dl-status-warn: #b45309;
   --dl-status-warn-bg: #fffbeb;
   --dl-status-warn-border: #fde68a;
-  --dl-status-err: #be123c;
-  --dl-status-err-bg: #fff1f2;
-  --dl-status-err-border: #fecdd3;
+  --dl-status-err: #c93b3b;
+  --dl-status-err-bg: #fef2f2;
+  --dl-status-err-border: #fecaca;
   --dl-status-info: #0369a1;
   --dl-status-info-bg: #f0f9ff;
   --dl-status-info-border: #bae6fd;
@@ -39,26 +49,46 @@
   --dl-radius-lg: 12px;
   --dl-radius-xl: 16px;
 
-  /* Subtle elevation (no heavy glow) */
-  --dl-composer-shadow: 0 2px 10px -2px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
-  --dl-popover-shadow: 0 10px 28px -6px rgba(15, 23, 42, 0.12), 0 2px 8px -2px rgba(15, 23, 42, 0.06);
+  /* Hairlines over shadows: composer stays flat; popovers keep minimal depth */
+  --dl-composer-shadow: none;
+  --dl-popover-shadow: 0 8px 24px -6px rgba(20, 22, 30, 0.14), 0 1px 3px rgba(20, 22, 30, 0.06);
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
 }
 
 .dark {
-  --dl-focus-ring: rgba(244, 244, 245, 0.4);
+  --dl-bg: #1a1a1e;
+  --dl-sidebar: #16161a;
+  --dl-card: #232327;
+  --dl-popover: #26262b;
+  --dl-subtle: #2d2d33;
+  --dl-sel: #2f3035;
+  --dl-hover: rgba(237, 237, 241, 0.06);
+  --dl-border: #333339;
+  --dl-border-strong: #42424a;
+  --dl-text: #ededf1;
+  --dl-text-secondary: #b9b9c1;
+  --dl-text-muted: #8b8b94;
+  --dl-focus-ring: rgba(237, 237, 241, 0.28);
+
+  --dl-code-bg: rgba(237, 237, 241, 0.05);
+  --dl-code-inline-bg: rgba(237, 237, 241, 0.085);
+  --dl-scrollbar: #56565f;
+
   --dl-status-ok: #6ee7b7;
   --dl-status-ok-bg: rgba(16, 185, 129, 0.12);
-  --dl-status-ok-border: rgba(16, 185, 129, 0.3);
+  --dl-status-ok-border: rgba(16, 185, 129, 0.28);
   --dl-status-warn: #fcd34d;
   --dl-status-warn-bg: rgba(245, 158, 11, 0.12);
-  --dl-status-warn-border: rgba(245, 158, 11, 0.3);
-  --dl-status-err: #fda4af;
-  --dl-status-err-bg: rgba(244, 63, 94, 0.12);
-  --dl-status-err-border: rgba(244, 63, 94, 0.3);
+  --dl-status-warn-border: rgba(245, 158, 11, 0.28);
+  --dl-status-err: #f28b82;
+  --dl-status-err-bg: rgba(242, 139, 130, 0.12);
+  --dl-status-err-border: rgba(242, 139, 130, 0.28);
   --dl-status-info: #7dd3fc;
   --dl-status-info-bg: rgba(14, 165, 233, 0.12);
-  --dl-status-info-border: rgba(14, 165, 233, 0.3);
+  --dl-status-info-border: rgba(14, 165, 233, 0.28);
+
+  --dl-composer-shadow: none;
+  --dl-popover-shadow: 0 12px 28px -8px rgba(0, 0, 0, 0.52), 0 1px 4px rgba(0, 0, 0, 0.35);
 }
 
 body {
@@ -89,7 +119,7 @@ html.dl-switching *::after {
 }
 
 ::selection {
-  background: var(--dl-accent-soft);
+  background: var(--dl-sel);
   color: var(--dl-text);
 }
 
@@ -121,7 +151,7 @@ html.light .bg-amber-300 {
 
 /* Unified typography hierarchy utilities */
 .dl-page-title {
-  font-size: 1.25rem; /* 20px */
+  font-size: 1.125rem; /* 18px compact professional heading */
   font-weight: 600;
   line-height: 1.3;
   letter-spacing: -0.015em;
@@ -129,16 +159,71 @@ html.light .bg-amber-300 {
 }
 
 .dl-section-title {
-  font-size: 0.9375rem; /* 15px */
+  font-size: 0.9375rem;
   font-weight: 600;
   line-height: 1.4;
   color: var(--dl-text);
 }
 
+.dl-section-caption {
+  font-size: 0.75rem; /* 12px quiet caption aligned with card text */
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--dl-text-muted);
+  padding-inline: 15px;
+}
+
 .dl-meta {
-  font-size: 0.75rem; /* 12px */
+  font-size: 0.75rem;
   line-height: 1.45;
   color: var(--dl-text-muted);
+}
+
+/* Unified compact button helpers */
+.dl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--dl-radius-sm);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
+}
+
+.dl-btn-sm {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.dl-btn-secondary {
+  background-color: var(--dl-subtle);
+  color: var(--dl-text);
+}
+.dl-btn-secondary:hover:not(:disabled) {
+  background-color: var(--dl-sel);
+}
+
+.dl-btn-ghost {
+  background-color: transparent;
+  color: var(--dl-text-secondary);
+}
+.dl-btn-ghost:hover:not(:disabled) {
+  background-color: var(--dl-subtle);
+  color: var(--dl-text);
+}
+
+/* Hover-reveal helper for quiet lists */
+.dl-hover-reveal {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.group:hover .dl-hover-reveal,
+.group:focus-within .dl-hover-reveal {
+  opacity: 1;
 }
 
 /* Unified status pill helpers */
@@ -281,21 +366,21 @@ html.light .bg-amber-300 {
   scrollbar-width: none;
 }
 
-/* Reusable semantic surfaces */
+/* Reusable semantic surfaces — hairlines in place of heavy shadows */
 .dl-composer {
   background-color: var(--dl-card);
-  border: 1px solid var(--dl-border-strong);
+  border: 1px solid var(--dl-border);
   box-shadow: var(--dl-composer-shadow);
-  transition: border-color 0.12s ease;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 .dl-composer:focus-within {
-  border-color: var(--dl-accent);
+  border-color: var(--dl-border-strong);
 }
 
 .dl-popover {
-  background-color: var(--dl-card);
+  background-color: var(--dl-popover);
   color: var(--dl-text);
-  border: 1px solid var(--dl-border-strong);
+  border: 1px solid var(--dl-border);
   box-shadow: var(--dl-popover-shadow);
 }
 
@@ -319,75 +404,77 @@ html.light .bg-amber-300 {
   color: #ffffff !important;
 }
 
-/* Custom sleek scrollbars */
+/* Crisp 4px visible scrollbar (8px hit target with 2px transparent gutter) */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.28);
+  background-color: var(--dl-scrollbar);
+  border: 2px solid transparent;
+  background-clip: padding-box;
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.45);
+  background-color: var(--dl-text-muted);
 }
 
-/* Markdown academic typography */
+/* Reading-first Markdown typography */
 .research-prose {
-  font-size: 0.95rem;
-  line-height: 1.7;
+  font-size: 0.94rem;
+  line-height: 1.72;
   color: var(--dl-text);
 }
 .research-prose h1 {
-  font-size: 1.42rem;
-  font-weight: 700;
-  margin-top: 1.2rem;
-  margin-bottom: 0.6rem;
+  font-size: 1.38rem;
+  font-weight: 600;
+  margin-top: 1.25rem;
+  margin-bottom: 0.55rem;
   letter-spacing: -0.02em;
 }
 .research-prose h2 {
-  font-size: 1.18rem;
+  font-size: 1.15rem;
   font-weight: 600;
   margin-top: 1.1rem;
-  margin-bottom: 0.5rem;
-  letter-spacing: -0.01em;
+  margin-bottom: 0.45rem;
+  letter-spacing: -0.015em;
 }
 .research-prose h3 {
-  font-size: 1.04rem;
+  font-size: 1.02rem;
   font-weight: 600;
   margin-top: 0.9rem;
   margin-bottom: 0.4rem;
 }
 .research-prose p {
-  margin-bottom: 0.7rem;
-  line-height: 1.7;
+  margin-bottom: 0.72rem;
+  line-height: 1.72;
 }
 .research-prose ul {
   list-style: disc;
-  padding-left: 1.45rem;
-  margin-bottom: 0.7rem;
+  padding-left: 1.4rem;
+  margin-bottom: 0.72rem;
 }
 .research-prose ol {
   list-style: decimal;
-  padding-left: 1.45rem;
-  margin-bottom: 0.7rem;
+  padding-left: 1.4rem;
+  margin-bottom: 0.72rem;
 }
 .research-prose li {
   margin-bottom: 0.28rem;
-  line-height: 1.65;
+  line-height: 1.66;
 }
 .research-prose pre {
-  background: var(--dl-subtle);
+  background: var(--dl-code-bg);
   color: var(--dl-text);
-  border: 1px solid var(--dl-border);
-  border-radius: var(--dl-radius-md);
-  padding: 0.85rem 1rem;
+  border: none;
+  border-radius: 10px;
+  padding: 0.875rem 1rem;
   overflow-x: auto;
-  margin: 0.8rem 0;
-  font-size: 0.86rem;
+  margin: 0.85rem 0;
+  font-size: 0.8125rem; /* 13px crisp mono */
   line-height: 1.58;
 }
 .research-prose code {
@@ -395,9 +482,9 @@ html.light .bg-amber-300 {
   font-size: 0.88em;
 }
 .research-prose :not(pre) > code {
-  background: var(--dl-accent-soft);
+  background: var(--dl-code-inline-bg);
   color: var(--dl-text);
-  padding: 0.12rem 0.36rem;
+  padding: 0.12rem 0.34rem;
   border-radius: 4px;
 }
 .research-prose table {
@@ -406,21 +493,25 @@ html.light .bg-amber-300 {
   width: 100%;
   border-collapse: collapse;
   margin: 0.9rem 0;
-  font-size: 0.88rem;
+  font-size: 0.86rem;
 }
 .research-prose th,
 .research-prose td {
   white-space: nowrap;
-  border: 1px solid var(--dl-border-strong);
-  padding: 0.45rem 0.7rem;
+  border-bottom: 1px solid var(--dl-border);
+  padding: 0.48rem 0.7rem;
   text-align: left;
 }
 .research-prose th {
-  background: var(--dl-subtle);
+  border-bottom: 1px solid var(--dl-border-strong);
   font-weight: 600;
+  color: var(--dl-text);
+}
+.research-prose tr:last-child td {
+  border-bottom: none;
 }
 .research-prose blockquote {
-  border-left: 3px solid var(--dl-border-strong);
+  border-left: 2px solid var(--dl-border-strong);
   padding-left: 0.9rem;
   margin: 0.8rem 0;
   color: var(--dl-text-secondary);
@@ -428,7 +519,11 @@ html.light .bg-amber-300 {
 .research-prose a {
   color: var(--dl-status-info);
   text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--dl-status-info) 45%, transparent);
   text-underline-offset: 3px;
+}
+.research-prose a:hover {
+  text-decoration-color: var(--dl-status-info);
 }
 
 /* Global reduced-motion respect */
