@@ -16,8 +16,8 @@ export interface ThemePreset {
 export const THEME_PRESETS: ThemePreset[] = [
   {
     id: 'percho',
-    name: '极简纯白',
-    desc: '留白纯粹、墨黑点缀，极简桌面原生质感',
+    name: '中性墨黑',
+    desc: '高对比中性白底与墨黑强调，默认科研工作台风格',
     recommendedMode: 'light',
     accent: '#18181b',
     surfaceTint: 'pure',
@@ -26,8 +26,8 @@ export const THEME_PRESETS: ThemePreset[] = [
   },
   {
     id: 'warm',
-    name: '温润宣纸',
-    desc: '柔和暖白护眼底色，适合长时间文献精读',
+    name: '柔和暖白',
+    desc: '低蓝光暖灰底色，适合长时间文献阅读',
     recommendedMode: 'light',
     accent: '#9a3412',
     surfaceTint: 'warm',
@@ -36,56 +36,55 @@ export const THEME_PRESETS: ThemePreset[] = [
   },
   {
     id: 'indigo',
-    name: '学术靛蓝',
-    desc: '现代清爽冷白搭配理性靛蓝强调色',
+    name: '冷灰靛蓝',
+    desc: '冷白中性灰配深靛蓝强调色',
     recommendedMode: 'light',
-    accent: '#4f46e5',
+    accent: '#3730a3',
     surfaceTint: 'soft',
     customBg: '#f9fafb',
-    swatches: ['#f9fafb', '#eef2ff', '#4f46e5'],
+    swatches: ['#f9fafb', '#eef2ff', '#3730a3'],
   },
   {
     id: 'emerald',
-    name: '生命科学',
-    desc: '自然清透森林绿，契合生物与医药科研',
+    name: '深林青绿',
+    desc: '中性白底配深绿强调，适合生科与环境分析',
     recommendedMode: 'light',
-    accent: '#059669',
+    accent: '#047857',
     surfaceTint: 'pure',
     customBg: '#ffffff',
-    swatches: ['#ffffff', '#ecfdf5', '#059669'],
+    swatches: ['#ffffff', '#ecfdf5', '#047857'],
   },
   {
     id: 'ocean',
-    name: '深海青蓝',
-    desc: '通透科技蓝青色调，层次清晰锐利',
+    name: '板岩蓝灰',
+    desc: '冷灰底色配沉稳蓝色强调',
     recommendedMode: 'light',
-    accent: '#0284c7',
+    accent: '#0369a1',
     surfaceTint: 'soft',
     customBg: '#f8fafc',
-    swatches: ['#f8fafc', '#e0f2fe', '#0284c7'],
+    swatches: ['#f8fafc', '#e0f2fe', '#0369a1'],
   },
   {
     id: 'obsidian',
-    name: '静谧暗夜',
-    desc: '中性碳黑深色工作台，夜间代码与实验专注',
+    name: '中性石墨',
+    desc: '低眩光深灰背景，适合夜间代码与实验分析',
     recommendedMode: 'dark',
     accent: '#3b82f6',
     surfaceTint: 'pure',
-    customBg: '#0e0f12',
-    swatches: ['#0e0f12', '#1a1c23', '#3b82f6'],
+    customBg: '#0f1115',
+    swatches: ['#0f1115', '#1c1f26', '#3b82f6'],
   },
 ];
 
 export const ACCENT_SWATCHES = [
-  { label: '曜石墨', color: '#18181b' },
-  { label: '理性蓝', color: '#2563eb' },
-  { label: '学术靛', color: '#4f46e5' },
-  { label: '深海青', color: '#0284c7' },
-  { label: '生科绿', color: '#059669' },
-  { label: '青碧色', color: '#0d9488' },
-  { label: '紫晶色', color: '#7c3aed' },
+  { label: '墨黑', color: '#18181b' },
+  { label: '石板蓝', color: '#1d4ed8' },
+  { label: '深海蓝', color: '#0369a1' },
+  { label: '深靛蓝', color: '#3730a3' },
+  { label: '深林绿', color: '#047857' },
+  { label: '青碧色', color: '#0f766e' },
   { label: '赭石棕', color: '#9a3412' },
-  { label: '朱砂红', color: '#e11d48' },
+  { label: '暗酒红', color: '#be123c' },
 ];
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
@@ -94,9 +93,9 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   surface_tint: 'pure',
   custom_bg: '#ffffff',
   font_scale: 'normal',
-  splash_enabled: true,
+  splash_enabled: false,
   brand_name: 'ProbeLab',
-  hero_slogan: '做你所想，严谨致知',
+  hero_slogan: '严谨、可复现的科研工作台',
 };
 
 const APPEARANCE_STORAGE_KEY = 'probelab-appearance-v2';
@@ -119,6 +118,10 @@ export function loadStoredAppearance(): { mode: ThemeMode; appearance: Appearanc
       // Smoothly migrate old default brand name to ProbeLab
       if (!localStorage.getItem(APPEARANCE_STORAGE_KEY) && appearance.brand_name === 'DeepLab') {
         appearance.brand_name = 'ProbeLab';
+      }
+      // Migrate legacy empty slogan if unmodified
+      if (appearance.hero_slogan === '做你所想，严谨致知') {
+        appearance.hero_slogan = DEFAULT_APPEARANCE.hero_slogan;
       }
     }
   } catch {
@@ -200,14 +203,14 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
   // Font scale (drives rem across all views cleanly)
   const basePx =
     appearance.font_scale === 'compact'
-      ? '14.5px'
+      ? '14px'
       : appearance.font_scale === 'comfortable'
-        ? '16.5px'
-        : '15.5px';
+        ? '16px'
+        : '15px';
   root.style.fontSize = basePx;
   root.style.setProperty('--dl-base-font', basePx);
 
-  // Resolve effective accent (in dark mode, if accent is very dark ink like #18181b, lift it to crisp light ink for visibility)
+  // Resolve effective accent (ensure sufficient contrast in dark/light modes)
   let rawAccent = appearance.accent_color || '#18181b';
   const rawRgb = hexToRgb(rawAccent);
   const rawLum = relativeLuminance(rawRgb);
@@ -222,10 +225,10 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
 
   // Resolve canvas & surface colors
   let bg = '#ffffff';
-  let sidebar = '#ffffff';
+  let sidebar = '#fafafa';
   let card = '#ffffff';
-  let subtle = '#f6f6f7';
-  let hover = 'rgba(0, 0, 0, 0.04)';
+  let subtle = '#f4f4f5';
+  let hover = 'rgba(0, 0, 0, 0.045)';
 
   if (!isDark) {
     if (appearance.surface_tint === 'warm') {
@@ -244,11 +247,6 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
       sidebar = mixRgb(cRgb, [0, 0, 0], 0.025);
       card = mixRgb(cRgb, [255, 255, 255], 0.55);
       subtle = mixRgb(cRgb, [0, 0, 0], 0.045);
-    } else {
-      bg = '#ffffff';
-      sidebar = '#fcfcfc';
-      card = '#ffffff';
-      subtle = '#f4f4f5';
     }
   } else {
     if (appearance.surface_tint === 'warm') {
@@ -263,43 +261,74 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
       card = mixRgb(cRgb, [255, 255, 255], 0.055);
       subtle = mixRgb(cRgb, [255, 255, 255], 0.09);
     } else {
-      bg = '#0e0f12';
-      sidebar = '#131418';
-      card = '#17191e';
-      subtle = '#20232a';
+      bg = '#0f1115';
+      sidebar = '#14161b';
+      card = '#181b21';
+      subtle = '#22262f';
     }
-    hover = 'rgba(255, 255, 255, 0.055)';
+    hover = 'rgba(255, 255, 255, 0.06)';
   }
 
-  // Set semantic DeepLab CSS variables
+  // Core surface & ink tokens
   root.style.setProperty('--dl-bg', bg);
   root.style.setProperty('--dl-sidebar', sidebar);
   root.style.setProperty('--dl-card', card);
-  root.style.setProperty('--dl-subtle', isDark && subtle === '#20232a' ? '#232630' : subtle);
+  root.style.setProperty('--dl-subtle', subtle);
   root.style.setProperty('--dl-hover', hover);
-  root.style.setProperty('--dl-border', isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(0, 0, 0, 0.075)');
-  root.style.setProperty('--dl-border-strong', isDark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(0, 0, 0, 0.14)');
+  root.style.setProperty('--dl-border', isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(0, 0, 0, 0.08)');
+  root.style.setProperty('--dl-border-strong', isDark ? 'rgba(255, 255, 255, 0.19)' : 'rgba(0, 0, 0, 0.15)');
   root.style.setProperty('--dl-text', isDark ? '#f4f4f5' : '#18181b');
   root.style.setProperty('--dl-text-secondary', isDark ? '#d4d4d8' : '#52525b');
-  root.style.setProperty('--dl-text-muted', isDark ? '#9ca3af' : '#9ca3af');
+  root.style.setProperty('--dl-text-muted', isDark ? '#9ca3af' : '#71717a');
   root.style.setProperty('--dl-accent', rawAccent);
   root.style.setProperty('--dl-accent-fg', accentFg);
-  root.style.setProperty('--dl-accent-soft', `rgba(${accRgb[0]}, ${accRgb[1]}, ${accRgb[2]}, ${isDark ? 0.24 : 0.08})`);
-  root.style.setProperty('--dl-accent-border', `rgba(${accRgb[0]}, ${accRgb[1]}, ${accRgb[2]}, ${isDark ? 0.45 : 0.22})`);
+  root.style.setProperty('--dl-accent-soft', `rgba(${accRgb[0]}, ${accRgb[1]}, ${accRgb[2]}, ${isDark ? 0.22 : 0.07})`);
+  root.style.setProperty('--dl-accent-border', `rgba(${accRgb[0]}, ${accRgb[1]}, ${accRgb[2]}, ${isDark ? 0.42 : 0.2})`);
+  root.style.setProperty('--dl-focus-ring', `rgba(${accRgb[0]}, ${accRgb[1]}, ${accRgb[2]}, ${isDark ? 0.38 : 0.24})`);
+
+  // Semantic status tokens
+  if (isDark) {
+    root.style.setProperty('--dl-status-ok', '#6ee7b7');
+    root.style.setProperty('--dl-status-ok-bg', 'rgba(16, 185, 129, 0.12)');
+    root.style.setProperty('--dl-status-ok-border', 'rgba(16, 185, 129, 0.3)');
+    root.style.setProperty('--dl-status-warn', '#fcd34d');
+    root.style.setProperty('--dl-status-warn-bg', 'rgba(245, 158, 11, 0.12)');
+    root.style.setProperty('--dl-status-warn-border', 'rgba(245, 158, 11, 0.3)');
+    root.style.setProperty('--dl-status-err', '#fda4af');
+    root.style.setProperty('--dl-status-err-bg', 'rgba(244, 63, 94, 0.12)');
+    root.style.setProperty('--dl-status-err-border', 'rgba(244, 63, 94, 0.3)');
+    root.style.setProperty('--dl-status-info', '#7dd3fc');
+    root.style.setProperty('--dl-status-info-bg', 'rgba(14, 165, 233, 0.12)');
+    root.style.setProperty('--dl-status-info-border', 'rgba(14, 165, 233, 0.3)');
+  } else {
+    root.style.setProperty('--dl-status-ok', '#047857');
+    root.style.setProperty('--dl-status-ok-bg', '#ecfdf5');
+    root.style.setProperty('--dl-status-ok-border', '#a7f3d0');
+    root.style.setProperty('--dl-status-warn', '#b45309');
+    root.style.setProperty('--dl-status-warn-bg', '#fffbeb');
+    root.style.setProperty('--dl-status-warn-border', '#fde68a');
+    root.style.setProperty('--dl-status-err', '#be123c');
+    root.style.setProperty('--dl-status-err-bg', '#fff1f2');
+    root.style.setProperty('--dl-status-err-border', '#fecdd3');
+    root.style.setProperty('--dl-status-info', '#0369a1');
+    root.style.setProperty('--dl-status-info-bg', '#f0f9ff');
+    root.style.setProperty('--dl-status-info-border', '#bae6fd');
+  }
+
   root.style.setProperty(
     '--dl-composer-shadow',
     isDark
-      ? '0 10px 36px -8px rgba(0, 0, 0, 0.55), 0 2px 10px -2px rgba(0, 0, 0, 0.35)'
-      : '0 6px 28px -6px rgba(0, 0, 0, 0.06), 0 2px 8px -2px rgba(0, 0, 0, 0.03)',
+      ? '0 4px 16px -4px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3)'
+      : '0 2px 10px -2px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04)',
   );
   root.style.setProperty(
     '--dl-popover-shadow',
     isDark
-      ? '0 18px 48px -8px rgba(0, 0, 0, 0.65), 0 4px 16px -2px rgba(0, 0, 0, 0.4)'
-      : '0 16px 42px -8px rgba(15, 23, 42, 0.12), 0 4px 14px -4px rgba(15, 23, 42, 0.06)',
+      ? '0 12px 32px -6px rgba(0, 0, 0, 0.55), 0 2px 10px -2px rgba(0, 0, 0, 0.35)'
+      : '0 10px 28px -6px rgba(15, 23, 42, 0.12), 0 2px 8px -2px rgba(15, 23, 42, 0.06)',
   );
 
-  // Also harmonize Tailwind v4 slate & sky palette tokens so every sub-component adapts cleanly!
+  // Harmonize Tailwind v4 slate & sky palette tokens for remaining utility classes
   const uiAccent =
     !isDark && rawLum < 0.08
       ? '#27272a'
@@ -313,7 +342,7 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
     root.style.setProperty('--color-slate-900', subtle);
     root.style.setProperty('--color-slate-800', mixRgb(hexToRgb(bg), [0, 0, 0], 0.09));
     root.style.setProperty('--color-slate-700', mixRgb(hexToRgb(bg), [0, 0, 0], 0.15));
-    root.style.setProperty('--color-slate-600', '#71717a');
+    root.style.setProperty('--color-slate-600', '#52525b');
     root.style.setProperty('--color-slate-500', '#71717a');
     root.style.setProperty('--color-slate-400', '#52525b');
     root.style.setProperty('--color-slate-300', '#3f3f46');
@@ -342,7 +371,6 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
     root.style.setProperty('--color-sky-950', mixRgb(uiRgb, [0, 0, 0], 0.72));
   }
 
-  // Force immediate style commit with transitions disabled, then re-enable transitions
   void root.offsetHeight;
   if (typeof requestAnimationFrame !== 'undefined') {
     requestAnimationFrame(() => root.classList.remove('dl-switching'));
