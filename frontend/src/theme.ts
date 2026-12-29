@@ -236,11 +236,15 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
   let sidebar = '#f4f4f6';
   let card = '#ffffff';
   let popover = '#ffffff';
+  let elevated = '#ffffff';
   let subtle = '#f1f1f4';
   let sel = '#ececef';
   let hover = 'rgba(28, 28, 33, 0.045)';
   let border = '#e3e3e8';
+  let borderSoft = '#ececf0';
   let borderStrong = '#d1d1d9';
+  let switchOff = '#d8d8df';
+  let kbdBg = '#f4f4f6';
   let text = '#1c1c21';
   let textSecondary = '#4b4b53';
   let textMuted = '#767680';
@@ -252,29 +256,41 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
       sidebar = '#f2efe7';
       card = '#ffffff';
       popover = '#ffffff';
+      elevated = '#fffefb';
       subtle = '#f0ede5';
       sel = '#e7e3d8';
       border = '#e2ddd1';
+      borderSoft = '#ebe7dc';
       borderStrong = '#cfc9ba';
+      switchOff = '#d5cfc0';
+      kbdBg = '#f2efe7';
     } else if (appearance.surface_tint === 'soft') {
       bg = '#f8f9fb';
       sidebar = '#f0f2f6';
       card = '#ffffff';
       popover = '#ffffff';
+      elevated = '#ffffff';
       subtle = '#edf0f5';
       sel = '#e4e8f0';
       border = '#dfe3ec';
+      borderSoft = '#eaedf3';
       borderStrong = '#cbd1de';
+      switchOff = '#d0d6e2';
+      kbdBg = '#f0f2f6';
     } else if (appearance.surface_tint === 'custom' && appearance.custom_bg) {
       const cRgb = hexToRgb(appearance.custom_bg);
       bg = appearance.custom_bg;
       sidebar = mixRgb(cRgb, [0, 0, 0], 0.04);
       card = mixRgb(cRgb, [255, 255, 255], 0.6);
       popover = '#ffffff';
+      elevated = '#ffffff';
       subtle = mixRgb(cRgb, [0, 0, 0], 0.055);
       sel = mixRgb(cRgb, [0, 0, 0], 0.08);
       border = mixRgb(cRgb, [0, 0, 0], 0.11);
+      borderSoft = mixRgb(cRgb, [0, 0, 0], 0.075);
       borderStrong = mixRgb(cRgb, [0, 0, 0], 0.18);
+      switchOff = mixRgb(cRgb, [0, 0, 0], 0.15);
+      kbdBg = mixRgb(cRgb, [0, 0, 0], 0.045);
     }
   } else {
     text = '#ededf1';
@@ -287,10 +303,14 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
       sidebar = '#151412';
       card = '#23211e';
       popover = '#272521';
+      elevated = '#2a2824';
       subtle = '#2c2925';
       sel = '#33302b';
       border = '#35322d';
+      borderSoft = '#2e2b26';
       borderStrong = '#46423b';
+      switchOff = '#413d36';
+      kbdBg = '#2c2925';
     } else if (
       appearance.surface_tint === 'custom' &&
       appearance.custom_bg &&
@@ -301,10 +321,14 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
       sidebar = mixRgb(cRgb, [0, 0, 0], 0.12);
       card = mixRgb(cRgb, [255, 255, 255], 0.045);
       popover = mixRgb(cRgb, [255, 255, 255], 0.065);
+      elevated = mixRgb(cRgb, [255, 255, 255], 0.08);
       subtle = mixRgb(cRgb, [255, 255, 255], 0.085);
       sel = mixRgb(cRgb, [255, 255, 255], 0.11);
       border = mixRgb(cRgb, [255, 255, 255], 0.12);
+      borderSoft = mixRgb(cRgb, [255, 255, 255], 0.075);
       borderStrong = mixRgb(cRgb, [255, 255, 255], 0.2);
+      switchOff = mixRgb(cRgb, [255, 255, 255], 0.16);
+      kbdBg = mixRgb(cRgb, [255, 255, 255], 0.07);
       text = '#e2e2e7';
       textMuted = '#96969f';
       scrollbar = '#5c5c66';
@@ -313,10 +337,14 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
       sidebar = '#16161a';
       card = '#232327';
       popover = '#26262b';
+      elevated = '#28282e';
       subtle = '#2d2d33';
       sel = '#2f3035';
       border = '#333339';
+      borderSoft = '#2c2c32';
       borderStrong = '#42424a';
+      switchOff = '#3f3f47';
+      kbdBg = '#2b2b32';
     }
   }
 
@@ -324,11 +352,15 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
   root.style.setProperty('--dl-sidebar', sidebar);
   root.style.setProperty('--dl-card', card);
   root.style.setProperty('--dl-popover', popover);
+  root.style.setProperty('--dl-elevated', elevated);
   root.style.setProperty('--dl-subtle', subtle);
   root.style.setProperty('--dl-sel', sel);
   root.style.setProperty('--dl-hover', hover);
   root.style.setProperty('--dl-border', border);
+  root.style.setProperty('--dl-border-soft', borderSoft);
   root.style.setProperty('--dl-border-strong', borderStrong);
+  root.style.setProperty('--dl-switch-off', switchOff);
+  root.style.setProperty('--dl-kbd-bg', kbdBg);
   root.style.setProperty('--dl-text', text);
   root.style.setProperty('--dl-text-secondary', textSecondary);
   root.style.setProperty('--dl-text-muted', textMuted);
@@ -369,13 +401,12 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
     root.style.setProperty('--dl-status-info-border', '#bae6fd');
   }
 
+  const popoverShadow = isDark
+    ? '0 12px 28px -8px rgba(0, 0, 0, 0.52), 0 1px 4px rgba(0, 0, 0, 0.35)'
+    : '0 8px 24px -6px rgba(20, 22, 30, 0.14), 0 1px 3px rgba(20, 22, 30, 0.06)';
   root.style.setProperty('--dl-composer-shadow', 'none');
-  root.style.setProperty(
-    '--dl-popover-shadow',
-    isDark
-      ? '0 12px 28px -8px rgba(0, 0, 0, 0.52), 0 1px 4px rgba(0, 0, 0, 0.35)'
-      : '0 8px 24px -6px rgba(20, 22, 30, 0.14), 0 1px 3px rgba(20, 22, 30, 0.06)',
-  );
+  root.style.setProperty('--dl-popover-shadow', popoverShadow);
+  root.style.setProperty('--dl-elevated-shadow', popoverShadow);
 
   // Harmonize Tailwind v4 slate & sky palette tokens for remaining utility classes
   const uiAccent =
