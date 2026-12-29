@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, Maximize2, Minimize2, RotateCcw } from 'lucide-react';
+import { Badge, IconButton } from '../ui';
 
 declare global {
   interface Window {
@@ -162,15 +163,15 @@ export const MoleculeViewer: React.FC<Props> = ({ url, filename }) => {
   };
 
   return (
-    <div className="flex flex-col h-full min-h-[540px] space-y-3">
-      <div className="dl-card flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 text-[13px]">
-        <div className="flex items-center gap-2">
-          <span
-            className="rounded-lg px-2 py-0.5 font-mono text-[12px] font-medium"
-            style={{ backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
-          >
+    <div className="flex flex-col h-full min-h-[540px] space-y-2.5">
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12.5px]"
+        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <Badge mono size="sm">
             Mol* 3D
-          </span>
+          </Badge>
           <span className="font-mono truncate max-w-[200px]" style={{ color: 'var(--dl-text)' }}>
             {filename}
           </span>
@@ -178,58 +179,50 @@ export const MoleculeViewer: React.FC<Props> = ({ url, filename }) => {
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              ['cartoon', 'Cartoon 飘带'],
-              ['ball-and-stick', '球棍模型'],
-              ['molecular-surface', '分子表面'],
+              ['cartoon', 'Cartoon'],
+              ['ball-and-stick', '球棍'],
+              ['molecular-surface', '表面'],
             ] as const
           ).map(([mode, label]) => (
             <button
               key={mode}
               type="button"
               onClick={() => applyRepresentation(mode)}
-              className="rounded-lg border px-2.5 py-1 text-[12.5px] hover:bg-[var(--dl-hover)]"
-              style={{
-                borderColor: 'var(--dl-border-strong)',
-                backgroundColor: 'var(--dl-subtle)',
-                color: 'var(--dl-text)',
-              }}
+              className="dl-btn dl-btn-sm dl-btn-outline"
             >
               {label}
             </button>
           ))}
-          <button
-            type="button"
+          <IconButton
+            size="sm"
+            variant="outline"
+            label="重置视角"
+            icon={<RotateCcw className="h-3.5 w-3.5" />}
             onClick={resetCamera}
-            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12.5px] hover:bg-[var(--dl-hover)]"
-            style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text-secondary)' }}
-            title="重置视角"
-          >
-            <RotateCcw className="h-3.5 w-3.5" /> 重置
-          </button>
+          />
           <button
             type="button"
             onClick={() => setExpandedUi((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12.5px] hover:bg-[var(--dl-hover)]"
-            style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-accent)' }}
+            className="dl-btn dl-btn-sm dl-btn-outline"
           >
             {expandedUi ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-            {expandedUi ? '精简模式' : '完整面板'}
+            <span>{expandedUi ? '精简' : '完整面板'}</span>
           </button>
         </div>
       </div>
 
       <div
-        className="relative flex-1 min-h-[480px] rounded-2xl overflow-hidden border bg-[#0b1220]"
-        style={{ borderColor: 'var(--dl-border-strong)' }}
+        className="relative flex-1 min-h-[480px] rounded-xl overflow-hidden border bg-[#0b1220]"
+        style={{ borderColor: 'var(--dl-border)' }}
       >
         {loading && (
-          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#0b1220]/90 text-[13.5px] text-sky-300 gap-2">
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#0b1220]/90 text-[12.5px] text-zinc-200 gap-2">
             <Loader2 className="h-5 w-5 animate-spin" />
             <span>正在初始化 Mol* 3D 分子渲染引擎…</span>
           </div>
         )}
         {error && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center p-6 text-[13.5px] text-rose-300 bg-[#0b1220]/95">
+          <div className="absolute inset-0 z-20 flex items-center justify-center p-6 text-[12.5px] text-rose-300 bg-[#0b1220]/95">
             {error}
           </div>
         )}
