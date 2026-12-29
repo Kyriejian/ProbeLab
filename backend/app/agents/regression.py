@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 
+from ..config import read_bundled_agent_script
 from . import fulltext, parallel, pair_regression as stats
 from .research import artifact_events,checkpoint
 
@@ -129,7 +130,7 @@ async def work(state,executor):
         svg=await asyncio.to_thread(scatter,raw,plan,p["regression_runs"]["fit"]["primary"],part["primary"])
         outputs["regression.svg"]=svg.encode()
     else:
-        outputs.update({"data.csv":raw,"regression.py":Path(stats.__file__).read_bytes(),
+        outputs.update({"data.csv":raw,"regression.py":read_bundled_agent_script("pair_regression.py", getattr(stats, "__file__", None)),
                         "experiment.json":json.dumps(plan,ensure_ascii=False,indent=2).encode()})
     outputs[key+".json"]=json.dumps(part,ensure_ascii=False,indent=2,allow_nan=False).encode()
     for path,data in outputs.items():

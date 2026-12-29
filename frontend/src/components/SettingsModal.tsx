@@ -124,6 +124,7 @@ interface EditableModelProfile extends ModelProfileInput {
 interface Props {
   open: boolean;
   initialTab?: SettingsTab;
+  appVersion?: string;
   onClose: () => void;
   config: PublicConfig | null;
   themeMode: ThemeMode;
@@ -140,6 +141,7 @@ const inputCls =
 export const SettingsModal: React.FC<Props> = ({
   open,
   initialTab = 'appearance',
+  appVersion = '2.1.0-rc.1',
   onClose,
   config,
   themeMode,
@@ -802,11 +804,20 @@ export const SettingsModal: React.FC<Props> = ({
             className="sm:w-[236px] shrink-0 flex flex-col border-b sm:border-b-0 sm:border-r select-none"
             style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-sidebar)' }}
           >
-            <div className="px-4 pt-4 pb-2.5 flex items-center justify-between">
-              <div className="text-[16px] font-semibold tracking-tight" style={{ color: 'var(--dl-text)' }}>
-                设置中心
+            <div className="px-4 pt-4 pb-2.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[16px] font-semibold tracking-tight" style={{ color: 'var(--dl-text)' }}>
+                  设置中心
+                </div>
+                <div
+                  data-testid="settings-app-version"
+                  className="text-[11px] font-mono mt-0.5"
+                  style={{ color: 'var(--dl-text-muted)' }}
+                >
+                  ProbeLab v{appVersion}
+                </div>
               </div>
-              <span className="text-[11px] font-mono px-1.5 py-0.5 rounded-md border" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}>
+              <span className="text-[11px] font-mono px-1.5 py-0.5 rounded-md border shrink-0" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}>
                 Ctrl+,
               </span>
             </div>
@@ -1224,8 +1235,19 @@ export const SettingsModal: React.FC<Props> = ({
                     科研对话与推理大模型
                   </h3>
                   <p className="text-[13.5px] mt-1" style={{ color: 'var(--dl-text-muted)' }}>
-                    兼容 OpenAI / Anthropic 接口，支持任意中转与本机推理服务。
+                    兼容 OpenAI / Anthropic 接口，支持云端中转及用户自备本机 OpenAI 兼容服务。
                   </p>
+                  <div
+                    data-testid="local-openai-hint"
+                    className="mt-2.5 rounded-xl border px-3 py-2 text-[12px] leading-relaxed"
+                    style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+                  >
+                    <strong style={{ color: 'var(--dl-text)' }}>连接自备本机服务（如 llama.cpp / Ollama）：</strong>
+                    先自行启动本地 OpenAI 兼容服务（例如 <span className="font-mono">llama-server --host 127.0.0.1 --port 8080</span>），
+                    再将下方接口协议设为「OpenAI 兼容」、API Base URL 填为{' '}
+                    <span className="font-mono">http://127.0.0.1:8080/v1</span>（Ollama 默认{' '}
+                    <span className="font-mono">http://127.0.0.1:11434/v1</span>）并填写对应模型 ID（本机回环地址的 API Key 可留空）。便携包不包含任何模型权重或推理程序。
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

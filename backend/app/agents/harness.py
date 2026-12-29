@@ -57,9 +57,9 @@ def search_references(
             return True
         return q in f"{label} {subtitle}".lower()
 
-    # 1. Knowledge Metabolism Cards (highest scientific value)
+    # 1. Knowledge Metabolism Cards (confirmed/active only — exclude unreviewed candidates & rejected cards)
     if want in {"all", "knowledge"}:
-        for kc in storage.list_knowledge_cards(pid, status="active", limit=30):
+        for kc in project_hub.list_active_verified_cards(pid, limit=30):
             lbl = kc["title"][:64]
             sub = f"{kc['card_type']} · {kc.get('summary', '')[:70]}"
             if _match(lbl, sub):
@@ -69,7 +69,7 @@ def search_references(
                         "kind": "knowledge",
                         "label": lbl,
                         "subtitle": sub,
-                        "badge": "避坑" if kc["card_type"] == "failure_lesson" else ("结论" if kc["card_type"] == "verified_finding" else "知识卡"),
+                        "badge": "避坑" if kc["card_type"] == "failure_lesson" else ("已确认结论" if kc["card_type"] == "verified_finding" else "知识卡"),
                         "pinned": bool(kc.get("pinned")),
                     }
                 )
@@ -266,7 +266,12 @@ def resolve_reference(uri: str, *, full: bool = False) -> dict[str, Any] | None:
         kc = storage.get_knowledge_card(ident)
         if not kc:
             return None
-        body = f"类型：{kc['card_type']} | 置信度：{int(kc['confidence'] * 100)}%\n摘要：{kc['summary']}"
+        status_note = ""
+        if kc.get("status") == "candidate" or (kc.get("card_type") == "verified_finding" and kc.get("review_state") == "pending"):
+            status_note = " [未审核候选 — 非已验证结论]"
+        elif kc.get("status") == "rejected" or kc.get("review_state") == "rejected":
+            status_note = " [已驳回 — 不可作为有效证据]"
+        body = f"类型：{kc['card_type']}{status_note} | 置信度：{int(kc['confidence'] * 100)}%\n摘要：{kc['summary']}"
         if kc.get("avoid_rule"):
             body += f"\n避坑约束：{kc['avoid_rule']}"
         if full and kc.get("evidence"):
@@ -564,7 +569,7 @@ def compute_context_usage(conversation_id: str) -> dict[str, Any]:
 
     total_tokens = sys_tokens + msg_tokens + tool_tokens
     ratio = min(1.0, round(total_tokens / float(window), 4))
-    active_cards = 0 if isolated else len(storage.list_knowledge_cards(pid, status="active"))
+    active_cards = 0 if isolated else len(project_hub.list_active_verified_cards(pid))
     return {
         "conversation_id": conversation_id,
         "used_tokens": total_tokens,

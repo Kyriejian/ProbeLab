@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronDown, Circle, CircleDashed, Pause, Play, Repeat2, Timer } from 'lucide-react';
+import { Check, ChevronDown, Circle, CircleDashed, Pause, Play, Repeat2, Settings, Timer } from 'lucide-react';
 import { api } from '../api';
 import { Scheduling, TaskTimeline, defaultPolicy, type Policy, type Work } from './Parallel';
+import { EvidenceInspectorDrawer } from './replication/EvidenceInspectorDrawer';
 import type { MessagePart } from '../types';
 
 export type LoopOptions = Policy & {
@@ -20,7 +21,10 @@ export type Progress = MessagePart & LoopOptions & {
   pause_requested: boolean; guidance?: string;
   transport?:string; wait_until?:number; backoffs?:{code:string;phase:string;attempt:number;until:number;retry_after?:number;category?:string}[];
   audit_doi?:string;
-  replication?:{method:string}; routes?:string[];
+  replication?:{method:string;offline_cache?:boolean}; routes?:string[];
+  replication_audit_id?:string;
+  verdict_status?:string;
+  verdict_label?:string;
   document?:{pages:number;characters:number;empty:number[];windows:{page:number;text:string}[];confirmed_page?:number;exact_pages?:number[];ocr_pages?:number[]};
   protocol_summary?:string;
   scan_summary?:string;
@@ -30,6 +34,8 @@ export type Progress = MessagePart & LoopOptions & {
   comparison?:{target:number;observed:number;matches_printed:boolean;method_difference:number;methods_agree:boolean;rounded:number;separate_rounding?:number|null;percent?:boolean};
   reviews: { round: number; verdict: string; evidence: string[]; note: string;
     checks?: {item:string;verdict:string;evidence:string[]}[] }[];
+  last_error?: string;
+  plan_error?: string;
 };
 
 export function LoopSettings({ options, setOptions, discovery, limit, disabled, master, scheduling }: {
@@ -93,15 +99,46 @@ const throttleLabels: Record<string,string> = {
   minute:'分钟配额',daily:'每日配额',parallel:'并发限制',capacity:'服务繁忙',
 };
 
-export function LoopProgress({ progress: p, cid, latest, parts }: {
-  progress: Progress; cid: string; latest: boolean; parts: MessagePart[];
+function inlineDiagnosisBanner(p: Progress, parts: MessagePart[]): { label: string; domain: string; detail: string; openSettings?: boolean } | null {
+  const errPart = parts.find((x) => x.error && x.text)?.text || p.last_error || '';
+  const low = errPart.toLowerCase();
+  if (p.status === 'stopped') {
+    return { label: '用户主动终止', domain: '用户操作', detail: '已保留停止前的阶段结果与文件，未自动重试。' };
+  }
+  if (low.includes('free models only') || low.includes('model_not_found')) {
+    return { label: '网关模型不可用（仅免费限制）', domain: '程序停止 · 外部网关', detail: '所选模型在当前仅免费设置下不可用，系统未更改配置。', openSettings: true };
+  }
+  if (p.backoffs?.some((b) => b.code === '429') || low.includes('429') || low.includes('限流')) {
+    const ra = p.backoffs?.find((b) => b.retry_after)?.retry_after;
+    return { label: '接口限流 (HTTP 429)', domain: '程序停止 · 限流', detail: ra ? `请等待 Retry-After (${ra}s) 后手动重试。` : '触发供应商配额限流，请稍后重试。', openSettings: true };
+  }
+  if (low.includes('输出已达到上限') || low.includes('max_tokens')) {
+    return { label: '模型输出截断', domain: '程序停止 · 协议上限', detail: '模型生成达到长度上限，拒绝将不完整文本映射为通过。', openSettings: true };
+  }
+  if (p.status === 'error') {
+    return { label: '阶段执行中断', domain: '程序停止', detail: errPart ? errPart.slice(0, 180) : '当前阶段未能完成，请检查模型配置或重试。', openSettings: true };
+  }
+  if (p.outcome === 'changed') {
+    return { label: '证据文件已变更', domain: '科研证据不足', detail: '复核引用的工作区文件在读取后发生变化，已阻止通过。' };
+  }
+  if (['blocked', 'unverified', 'round_limit'].includes(p.outcome || '')) {
+    return { label: `独立复核未通过 (${p.outcome})`, domain: '科研证据不足', detail: '科研流程已交付，但部分或全部核对项未获通过，未写入已确认知识库。' };
+  }
+  return null;
+}
+
+export function LoopProgress({ progress: p, cid, latest, parts, projectId, onOpenReplication, onOpenSettings }: {
+  progress: Progress; cid: string; latest: boolean; parts: MessagePart[]; projectId?: string;
+  onOpenReplication?: (runId?: string) => void; onOpenSettings?: (tab?: 'chat' | 'appearance') => void;
 }) {
   const [now, setNow] = useState(Date.now());
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [inspectEv, setInspectEv] = useState<{ eid: string; el: HTMLElement | null } | null>(null);
   const running = p.status === 'running';
   const resume = latest && ['error','interrupted','paused'].includes(p.status || '');
+  const diag = !running ? inlineDiagnosisBanner(p, parts) : null;
   useEffect(() => {
     if (!latest || (!running && !(p.wait_until && p.wait_until>Date.now()/1000))) return;
     const clock = setInterval(() => setNow(Date.now()), 1000);
@@ -140,9 +177,18 @@ export function LoopProgress({ progress: p, cid, latest, parts }: {
         </div>)}
       </div>
       <div className="flex gap-2 items-center flex-wrap">
-        <strong className={p.status === 'completed' ? 'text-emerald-300' : running ? 'text-sky-300' : 'text-amber-300'}>{p.activity}</strong>
+        <strong className={p.verdict_status === 'discrepancy_rounding_explained' ? 'text-amber-300' : p.status === 'completed' ? 'text-emerald-300' : running ? 'text-sky-300' : 'text-amber-300'}>{p.verdict_label || p.activity}</strong>
         <span className="text-slate-400">调用 {p.calls}/{p.max_calls} · {observations.length} 条工具证据
           {p.transport==='cpu'?' · 本机 CPU':p.transport==='json'?' · 非流式':p.transport==='stream'?' · 流式':''}</span>
+        {p.replication_audit_id && onOpenReplication && (
+          <button
+            type="button"
+            onClick={() => onOpenReplication(p.replication_audit_id)}
+            className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20"
+          >
+            打开复算追溯与核查包
+          </button>
+        )}
         {latest && running && !['deliver','done'].includes(p.phase) &&
           <button disabled={busy} onClick={() => control(p.pause_requested ? 'continue' : 'pause')}
             className="ml-auto inline-flex items-center gap-1 px-2 py-1 border border-slate-700 rounded"><Pause size={12}/>{p.pause_requested ? '取消暂停' : '阶段结束后暂停'}</button>}
@@ -200,15 +246,63 @@ export function LoopProgress({ progress: p, cid, latest, parts }: {
         {p.guidance && <p className="pt-1">补充意见　{p.guidance}</p>}
       </details>
       {p.parallel && <TaskTimeline parts={parts} now={now} round={p.round} count={p.parallelism} graph={p.graph||[]}/>}
+      {diag && (
+        <div
+          data-testid="loop-inline-diagnosis"
+          className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <div className="font-semibold">
+              {diag.label} <span className="font-normal opacity-80">[{diag.domain}]</span>
+            </div>
+            <div className="opacity-85 break-words">{diag.detail}</div>
+          </div>
+          {diag.openSettings && onOpenSettings && (
+            <button
+              type="button"
+              onClick={() => onOpenSettings('chat')}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-600 px-2 py-1 hover:bg-slate-800/60 shrink-0"
+            >
+              <Settings size={12} /> 模型配置
+            </button>
+          )}
+        </div>
+      )}
       {p.reviews.map(r => <details className="border-t border-slate-800 pt-2" key={r.round}>
-        <summary className="cursor-pointer flex items-center gap-2">
+        <summary className="cursor-pointer flex items-center gap-2 flex-wrap">
           <ChevronDown size={13}/>第 {r.round} 轮
-          <span className={r.verdict === 'PASS' ? 'text-emerald-300' : 'text-amber-300'}>{verdictNames[r.verdict]}</span>
-          <span className="text-slate-400">{r.evidence.join(' · ')}</span>
+          <span className={r.verdict === 'PASS' ? 'text-emerald-300' : 'text-amber-300'}>{verdictNames[r.verdict] || r.verdict}</span>
+          <span className="text-slate-400">{r.evidence.join(' · ') || '无引用'}</span>
         </summary>
         <p className="whitespace-pre-wrap text-slate-300 leading-5 pt-2">{r.note}</p>
-        {r.checks?.map((c,i)=><p key={i} className="pt-2 text-slate-400">{i+1}. {c.item} · {verdictNames[c.verdict]} {c.evidence.join(' ')}</p>)}
+        {r.checks?.map((c,i)=><div key={i} className="pt-2 text-slate-400 flex flex-wrap items-center gap-1.5">
+          <span>{i+1}. {c.item} · [{verdictNames[c.verdict] || c.verdict}]</span>
+          {c.evidence.map((eid) =>
+            projectId ? (
+              <button
+                key={`${i}-${eid}`}
+                type="button"
+                onClick={(e) => setInspectEv({ eid, el: e.currentTarget })}
+                className="rounded border border-sky-500/40 px-1.5 py-0.5 font-mono text-[11px] text-sky-400 hover:bg-sky-500/15"
+              >
+                [{eid}]
+              </button>
+            ) : (
+              <span key={`${i}-${eid}`} className="font-mono">[{eid}]</span>
+            )
+          )}
+        </div>)}
       </details>)}
+      {inspectEv && projectId && (
+        <EvidenceInspectorDrawer
+          projectId={projectId}
+          conversationId={cid}
+          evidenceId={inspectEv.eid}
+          runId={p.run_id}
+          returnFocusTo={inspectEv.el}
+          onClose={() => setInspectEv(null)}
+        />
+      )}
       {resume && <div className="space-y-2">
         {p.status !== 'paused' && <p className="text-amber-300">恢复会重新执行未完成的阶段。请先检查该阶段可能已写入的文件。命令需要再次确认。</p>}
         {p.replication?<p>继续时会核对 PDF 和数据版本。调整指标请新建复现任务。</p>:<textarea rows={2} value={note} onChange={e => setNote(e.target.value)} maxLength={1500}

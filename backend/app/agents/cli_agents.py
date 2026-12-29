@@ -51,17 +51,29 @@ _KIND_DEFAULT_BINARIES: dict[str, list[str]] = {
     "gemini": ["gemini"],
 }
 
-_KIND_FALLBACK_PATHS: dict[str, list[Path]] = {
-    "claude": [Path.home() / ".local" / "bin" / "claude.exe", Path.home() / ".local" / "bin" / "claude"],
-    "codex": [
-        Path.home() / "AppData" / "Local" / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe",
-        Path.home() / ".local" / "bin" / "codex",
-    ],
-    "agy": [Path.home() / ".local" / "agy" / "bin" / "agy.exe", Path.home() / ".local" / "bin" / "agy"],
-    "pi": [Path.home() / ".pi" / "agent" / "bin" / "pi.ps1", Path.home() / ".pi" / "agent" / "bin" / "pi"],
-    "opencode": [Path.home() / ".opencode" / "bin" / "opencode.exe", Path.home() / ".local" / "bin" / "opencode"],
-    "gemini": [Path.home() / "AppData" / "Roaming" / "npm" / "gemini.cmd"],
-}
+def _safe_home() -> Path | None:
+    try:
+        return Path.home()
+    except RuntimeError:
+        return None
+
+
+_HOME = _safe_home()
+_KIND_FALLBACK_PATHS: dict[str, list[Path]] = (
+    {
+        "claude": [_HOME / ".local" / "bin" / "claude.exe", _HOME / ".local" / "bin" / "claude"],
+        "codex": [
+            _HOME / "AppData" / "Local" / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe",
+            _HOME / ".local" / "bin" / "codex",
+        ],
+        "agy": [_HOME / ".local" / "agy" / "bin" / "agy.exe", _HOME / ".local" / "bin" / "agy"],
+        "pi": [_HOME / ".pi" / "agent" / "bin" / "pi.ps1", _HOME / ".pi" / "agent" / "bin" / "pi"],
+        "opencode": [_HOME / ".opencode" / "bin" / "opencode.exe", _HOME / ".local" / "bin" / "opencode"],
+        "gemini": [_HOME / "AppData" / "Roaming" / "npm" / "gemini.cmd"],
+    }
+    if _HOME is not None
+    else {}
+)
 
 _INSTALL_HINTS: dict[str, str] = {
     "claude": "npm install -g @anthropic-ai/claude-code",
@@ -451,7 +463,7 @@ def prepare_bridge_context(
     bridge_dir.mkdir(parents=True, exist_ok=True)
     bridge_file = bridge_dir / "bridge.json"
     payload = {
-        "probelab_version": "2.1.0",
+        "probelab_version": "2.1.0-rc.1",
         "api_base": api_base,
         "project_id": project_id,
         "conversation_id": conversation_id,

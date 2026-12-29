@@ -7,7 +7,7 @@ from typing import Any
 
 import yaml
 
-from ..config import DEFAULT_SKILLS_DIR, load_config, save_config
+from ..config import APP_ROOT, DATA_ROOT, DEFAULT_SKILLS_DIR, USER_SKILLS_DIR, load_config, save_config
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$", re.ASCII)
 EXPLICIT_REF_RE = re.compile(r"@\[skill:(?:(?:local|official):)?([a-z0-9][a-z0-9_-]{0,63})\|[^\]\n|]+\]", re.I)
@@ -45,6 +45,11 @@ def _skill_roots() -> list[tuple[str, Path]]:
     cfg = load_config()
     roots: list[tuple[str, Path]] = [("builtin", DEFAULT_SKILLS_DIR)]
     seen = {DEFAULT_SKILLS_DIR.resolve()}
+    if DATA_ROOT != APP_ROOT and USER_SKILLS_DIR.is_dir():
+        ur = USER_SKILLS_DIR.resolve()
+        if ur not in seen:
+            seen.add(ur)
+            roots.append(("user", USER_SKILLS_DIR))
     for extra in cfg.extra_skill_dirs:
         p = Path(extra).expanduser().resolve()
         if p.is_dir() and p not in seen:

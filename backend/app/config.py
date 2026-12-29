@@ -1,6 +1,7 @@
 """Application configuration, dual-track LLM settings, and hardware detection."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -14,11 +15,96 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-APP_ROOT = Path(__file__).resolve().parents[2]
-DATA_ROOT = Path(os.environ.get("PROBELAB_DATA_DIR") or os.environ.get("DEEPLAB_DATA_DIR") or APP_ROOT).expanduser().resolve()
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+
+
+def default_user_data_root() -> Path:
+    """Return an independent user-writable data root for frozen/portable builds."""
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return (Path(base).expanduser() / "ProbeLab" / "data").resolve()
+    xdg = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return (Path(xdg).expanduser() / "probelab").resolve()
+
+
+def resolve_app_root() -> Path:
+    if IS_FROZEN:
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return Path(meipass).resolve()
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parents[2]
+
+
+def resolve_data_root(app_root: Path | None = None) -> Path:
+    explicit = (os.environ.get("PROBELAB_DATA_DIR") or os.environ.get("DEEPLAB_DATA_DIR") or "").strip()
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    if IS_FROZEN:
+        return default_user_data_root()
+    return (app_root or resolve_app_root()).expanduser().resolve()
+
+
+def data_root_fingerprint(root: Path | None = None) -> str:
+    target = str((root or DATA_ROOT).expanduser().resolve())
+    if os.name == "nt":
+        target = target.lower()
+    return hashlib.sha256(target.encode("utf-8")).hexdigest()[:16]
+
+
+def resolve_external_python() -> str | None:
+    """Return a real Python interpreter path, NEVER the frozen ProbeLab host executable."""
+    if not IS_FROZEN:
+        return sys.executable
+    self_exe = Path(sys.executable).resolve()
+    candidates: list[str] = []
+    env_py = (os.environ.get("PROBELAB_PYTHON") or "").strip()
+    if env_py:
+        candidates.append(env_py)
+    for name in ("python", "python3"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(found)
+    for cand in candidates:
+        p = Path(cand)
+        if not p.is_file():
+            continue
+        try:
+            rp = p.resolve()
+        except OSError:
+            continue
+        if rp == self_exe:
+            continue
+        # Skip Microsoft Store zero-byte execution alias stub
+        if "windowsapps" in str(rp).lower():
+            try:
+                if rp.stat().st_size == 0:
+                    continue
+            except OSError:
+                continue
+        return str(rp)
+    return None
+
+
+def read_bundled_agent_script(filename: str, fallback_file: str | None = None) -> bytes:
+    """Read standalone .py source for exported audit scripts in both source and frozen builds."""
+    bundled = APP_ROOT / "bundled_scripts" / filename
+    if bundled.is_file():
+        return bundled.read_bytes()
+    if fallback_file:
+        fb = Path(fallback_file)
+        if fb.is_file() and fb.suffix.lower() == ".py":
+            return fb.read_bytes()
+    raise FileNotFoundError(f"无法读取内置复算脚本源码：{filename}")
+
+
+APP_ROOT = resolve_app_root()
+DATA_ROOT = resolve_data_root(APP_ROOT)
+DATA_ROOT_FINGERPRINT = data_root_fingerprint(DATA_ROOT)
 RUNTIME_DIR = DATA_ROOT / "runtime"
 WORKSPACES_DIR = DATA_ROOT / "workspaces"
 DEFAULT_SKILLS_DIR = APP_ROOT / "skills"
+USER_SKILLS_DIR = DATA_ROOT / "skills"
 IMAGE_HISTORY_DIR = RUNTIME_DIR / "image_history"
 CONFIG_PATH = RUNTIME_DIR / "config.json"
 
@@ -306,7 +392,10 @@ def ensure_directories() -> None:
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     WORKSPACES_DIR.mkdir(parents=True, exist_ok=True)
     (WORKSPACES_DIR / "default").mkdir(parents=True, exist_ok=True)
-    DEFAULT_SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+    if not IS_FROZEN:
+        DEFAULT_SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+    if DATA_ROOT != APP_ROOT:
+        USER_SKILLS_DIR.mkdir(parents=True, exist_ok=True)
     IMAGE_HISTORY_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -498,16 +587,27 @@ def public_config_dict(cfg: AppConfig) -> dict[str, Any]:
 
 def detect_suggested_skill_dirs() -> list[dict[str, Any]]:
     """Detect existing local standard SKILL.md repositories the user can mount."""
-    home = Path.home()
-    candidates = [
-        ("Project Built-in Skills", DEFAULT_SKILLS_DIR),
-        ("DeepLab Local Skills (198+)", home / "AppData" / "Local" / "DeepLab" / "ExternalAPI" / "local_skills"),
-        ("User Shared .agents Skills", home / ".agents" / "skills"),
-        ("Antigravity Global Skills", home / ".gemini" / "config" / "skills"),
-    ]
+    if IS_FROZEN:
+        candidates = [
+            ("内置科研技能", DEFAULT_SKILLS_DIR),
+            ("用户数据目录技能", USER_SKILLS_DIR),
+        ]
+    else:
+        home = Path.home()
+        candidates = [
+            ("Project Built-in Skills", DEFAULT_SKILLS_DIR),
+            ("DeepLab Local Skills (198+)", home / "AppData" / "Local" / "DeepLab" / "ExternalAPI" / "local_skills"),
+            ("User Shared .agents Skills", home / ".agents" / "skills"),
+            ("Antigravity Global Skills", home / ".gemini" / "config" / "skills"),
+        ]
     results: list[dict[str, Any]] = []
+    seen: set[Path] = set()
     for label, path in candidates:
         if path.is_dir():
+            resolved = path.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
             count = sum(1 for p in path.iterdir() if p.is_dir() and (p / "SKILL.md").is_file())
             results.append({"label": label, "path": str(path), "skill_count": count})
     return results
@@ -531,6 +631,7 @@ def detect_hardware() -> dict[str, Any]:
                 gpu_name = proc.stdout.strip().splitlines()[0].strip()
         except Exception:
             pass
+    ext_py = resolve_external_python()
     return {
         "os": f"{platform.system()} {platform.release()}",
         "arch": platform.machine(),
@@ -538,4 +639,6 @@ def detect_hardware() -> dict[str, Any]:
         "cpu_count": os.cpu_count() or 1,
         "gpu_available": gpu_available,
         "gpu_name": gpu_name,
+        "frozen": IS_FROZEN,
+        "external_python_available": bool(ext_py),
     }

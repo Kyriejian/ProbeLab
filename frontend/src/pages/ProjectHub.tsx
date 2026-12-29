@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Archive,
   ArrowRight,
+  Ban,
   BookOpen,
   Check,
   CheckCircle2,
@@ -10,12 +11,15 @@ import {
   ChevronRight,
   Circle,
   ClipboardCheck,
+  Clock,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   FileBarChart2,
   FlaskConical,
   FolderKanban,
+  History,
   Lightbulb,
   Loader2,
   Pencil,
@@ -26,10 +30,13 @@ import {
   Save,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Target,
   Trash2,
+  UserCheck,
   X,
+  XCircle,
 } from 'lucide-react';
 import { api } from '../api';
 import type {
@@ -81,22 +88,22 @@ const STAGE_STATUS_META: Record<
 > = {
   completed: {
     label: '已完成',
-    badgeClass: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
+    badgeClass: 'bg-emerald-500/12 text-emerald-300 border-emerald-500/25',
     dotColor: '#10b981',
   },
   in_progress: {
     label: '进行中',
-    badgeClass: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25',
-    dotColor: '#0284c7',
+    badgeClass: 'bg-indigo-500/12 text-indigo-300 border-indigo-500/25',
+    dotColor: '#4f46e5',
   },
   blocked: {
     label: '受阻',
-    badgeClass: 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25',
+    badgeClass: 'bg-rose-500/12 text-rose-300 border-rose-500/25',
     dotColor: '#e11d48',
   },
   not_started: {
     label: '待启动',
-    badgeClass: 'bg-zinc-500/10 text-zinc-600 dark:text-zinc-400 border-zinc-500/20',
+    badgeClass: 'bg-zinc-500/12 text-[var(--dl-text-secondary)] border-zinc-500/25',
     dotColor: '#71717a',
   },
 };
@@ -106,35 +113,37 @@ const CARD_TYPE_META: Record<
   { label: string; short: string; badgeClass: string; accentColor: string }
 > = {
   verified_finding: {
-    label: '已验证结论',
+    label: '已确认结论',
     short: '结论',
-    badgeClass: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
+    badgeClass: 'bg-emerald-500/12 text-emerald-300 border-emerald-500/25',
     accentColor: '#10b981',
   },
   literature_evidence: {
     label: '文献证据卡',
     short: '文献',
-    badgeClass: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25',
-    accentColor: '#0284c7',
+    badgeClass: 'bg-indigo-500/12 text-indigo-300 border-indigo-500/25',
+    accentColor: '#4f46e5',
   },
   failure_lesson: {
     label: '失败实验教训',
     short: '避坑',
-    badgeClass: 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25',
+    badgeClass: 'bg-rose-500/12 text-rose-300 border-rose-500/25',
     accentColor: '#e11d48',
   },
   method_decision: {
     label: '方法与方向共识',
     short: '共识',
-    badgeClass: 'bg-violet-500/12 text-violet-700 dark:text-violet-300 border-violet-500/25',
+    badgeClass: 'bg-violet-500/12 text-violet-300 border-violet-500/25',
     accentColor: '#7c3aed',
   },
 };
 
-type KnowledgeFilter = 'all_active' | KnowledgeCardType | 'archived';
+type KnowledgeFilter = 'candidate' | 'all_active' | KnowledgeCardType | 'rejected' | 'archived';
 
 interface CardEditDraft {
   id: string;
+  original_type: KnowledgeCardType;
+  revision?: number;
   card_type: KnowledgeCardType;
   title: string;
   summary: string;
@@ -142,6 +151,50 @@ interface CardEditDraft {
   avoid_rule: string;
   doi_or_ref: string;
   confidence: number;
+}
+
+interface ReviewComposerState {
+  cardId: string;
+  decision: 'confirm' | 'reject';
+  reason: string;
+  evidenceNote: string;
+  error: string;
+}
+
+function getVerificationBadgeStyle(card: KnowledgeCard): { label: string; className: string } {
+  const label = card.verification_source_label || card.source_label || card.source_type || '项目来源';
+  if (card.status === 'rejected' || card.review_state === 'rejected') {
+    return {
+      label,
+      className: 'bg-rose-500/14 text-rose-300 border-rose-500/35',
+    };
+  }
+  if (card.status === 'candidate' || card.review_state === 'pending') {
+    return {
+      label,
+      className: 'bg-amber-500/14 text-amber-300 border-amber-500/35',
+    };
+  }
+  if (card.verification_source === 'mission_llm_blind') {
+    return {
+      label,
+      className: 'bg-violet-500/14 text-violet-300 border-violet-500/35',
+    };
+  }
+  if (
+    card.verification_source === 'manual_review' ||
+    card.verification_source === 'manual_create' ||
+    card.verification_source === 'mission_manual_verdict'
+  ) {
+    return {
+      label,
+      className: 'bg-emerald-500/14 text-emerald-300 border-emerald-500/35',
+    };
+  }
+  return {
+    label,
+    className: 'bg-zinc-500/12 text-[var(--dl-text-secondary)] border-zinc-500/25',
+  };
 }
 
 const formatTs = (ts?: number) => {
@@ -172,6 +225,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
 }) => {
   const [pipeline, setPipeline] = useState<ProjectPipelineState | null>(null);
   const [loading, setLoading] = useState(true);
+  const [pipelineError, setPipelineError] = useState('');
   const [selectedStageId, setSelectedStageId] = useState<PipelineStage['id']>('ideation');
 
   // Editable project metadata
@@ -196,12 +250,16 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [cards, setCards] = useState<KnowledgeCard[]>([]);
   const [cardsLoading, setCardsLoading] = useState(false);
+  const [cardsError, setCardsError] = useState('');
   const [metabolizing, setMetabolizing] = useState(false);
   const [distilling, setDistilling] = useState(false);
   const [distillModelId, setDistillModelId] = useState('');
 
-  // Card evidence expand & inline edit state
+  // Card evidence expand, review history expand, review composer, busy lock & inline edit state
   const [expandedEvidenceIds, setExpandedEvidenceIds] = useState<Record<string, boolean>>({});
+  const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<string, boolean>>({});
+  const [reviewComposer, setReviewComposer] = useState<ReviewComposerState | null>(null);
+  const [busyCardId, setBusyCardId] = useState<string | null>(null);
   const [editingCard, setEditingCard] = useState<CardEditDraft | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
@@ -219,58 +277,119 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
 
   const knowledgeSectionRef = useRef<HTMLElement>(null);
   const effectivePid = activeProjectId && activeProjectId !== 'all' ? activeProjectId : 'default';
+  const activePidRef = useRef(effectivePid);
+  const pipelineReqRef = useRef(0);
+  const cardsReqRef = useRef(0);
+  const ctxReqRef = useRef(0);
+  const metaDirtyRef = useRef(false);
+
+  useEffect(() => {
+    activePidRef.current = effectivePid;
+    metaDirtyRef.current = false;
+    setPipelineError('');
+    setCardsError('');
+    setEditingCard(null);
+    setReviewComposer(null);
+    setBusyCardId(null);
+    setNewCardOpen(false);
+    setExpandedEvidenceIds({});
+    setExpandedHistoryIds({});
+    setPinnedOnly(false);
+    setCtxPreview(null);
+  }, [effectivePid]);
 
   const loadPipeline = useCallback(
     async (silent = false) => {
+      const pid = effectivePid;
+      const reqId = ++pipelineReqRef.current;
       if (!silent) setLoading(true);
+      setPipelineError('');
       try {
-        const res = await api.getProjectPipeline(effectivePid);
+        const res = await api.getProjectPipeline(pid);
+        if (reqId !== pipelineReqRef.current || activePidRef.current !== pid) return;
         setPipeline(res.pipeline);
-        setGoalDraft(res.pipeline.goal || '');
-        setVenueDraft(res.pipeline.target_venue_id || '');
+        if (!silent || !metaDirtyRef.current) {
+          setGoalDraft(res.pipeline.goal || '');
+          setVenueDraft(res.pipeline.target_venue_id || '');
+        }
       } catch (err: any) {
-        onShowToast(err.message || '加载项目管道失败');
+        if (reqId !== pipelineReqRef.current || activePidRef.current !== pid) return;
+        const msg = err.message || '加载项目管道失败';
+        setPipelineError(msg);
+        onShowToast(msg);
       } finally {
-        setLoading(false);
+        if (reqId === pipelineReqRef.current && activePidRef.current === pid) {
+          setLoading(false);
+        }
       }
     },
     [effectivePid, onShowToast],
   );
 
   const loadKnowledgeCards = useCallback(async () => {
+    const pid = effectivePid;
+    const reqId = ++cardsReqRef.current;
     setCardsLoading(true);
+    setCardsError('');
     try {
       if (knowledgeFilter === 'archived') {
         const [sup, dep] = await Promise.all([
-          api.listProjectKnowledge(effectivePid, { status: 'superseded', query: searchQuery }),
-          api.listProjectKnowledge(effectivePid, { status: 'deprecated', query: searchQuery }),
+          api.listProjectKnowledge(pid, { status: 'superseded', query: searchQuery }),
+          api.listProjectKnowledge(pid, { status: 'deprecated', query: searchQuery }),
         ]);
+        if (reqId !== cardsReqRef.current || activePidRef.current !== pid) return;
         const merged = [...sup.cards, ...dep.cards].sort((a, b) => b.updated_at - a.updated_at);
         setCards(merged);
+      } else if (knowledgeFilter === 'candidate') {
+        const res = await api.listProjectKnowledge(pid, {
+          status: 'candidate',
+          query: searchQuery,
+        });
+        if (reqId !== cardsReqRef.current || activePidRef.current !== pid) return;
+        setCards(res.cards);
+      } else if (knowledgeFilter === 'rejected') {
+        const res = await api.listProjectKnowledge(pid, {
+          status: 'rejected',
+          query: searchQuery,
+        });
+        if (reqId !== cardsReqRef.current || activePidRef.current !== pid) return;
+        setCards(res.cards);
       } else {
-        const res = await api.listProjectKnowledge(effectivePid, {
+        const res = await api.listProjectKnowledge(pid, {
           card_type: knowledgeFilter === 'all_active' ? 'all' : knowledgeFilter,
           status: 'active',
           query: searchQuery,
         });
+        if (reqId !== cardsReqRef.current || activePidRef.current !== pid) return;
         setCards(res.cards);
       }
     } catch (err: any) {
-      onShowToast(err.message || '加载知识卡片失败');
+      if (reqId !== cardsReqRef.current || activePidRef.current !== pid) return;
+      const msg = err.message || '加载知识卡片失败';
+      setCardsError(msg);
+      onShowToast(msg);
     } finally {
-      setCardsLoading(false);
+      if (reqId === cardsReqRef.current && activePidRef.current === pid) {
+        setCardsLoading(false);
+      }
     }
   }, [effectivePid, knowledgeFilter, searchQuery, onShowToast]);
 
   const loadContextPreview = useCallback(async () => {
+    const pid = effectivePid;
+    const reqId = ++ctxReqRef.current;
     setCtxLoading(true);
     try {
-      const res = await api.previewKnowledgeContext(effectivePid, ctxTarget, 2400);
+      const res = await api.previewKnowledgeContext(pid, ctxTarget, 2400);
+      if (reqId !== ctxReqRef.current || activePidRef.current !== pid) return;
       setCtxPreview(res);
     } catch (err: any) {
+      if (reqId !== ctxReqRef.current || activePidRef.current !== pid) return;
       onShowToast(err.message || '加载注入上下文失败');
     } finally {
-      setCtxLoading(false);
+      if (reqId === ctxReqRef.current && activePidRef.current === pid) {
+        setCtxLoading(false);
+      }
     }
   }, [effectivePid, ctxTarget, onShowToast]);
 
@@ -303,6 +422,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   const metaDirty = Boolean(
     pipeline && (goalDraft !== (pipeline.goal || '') || venueDraft !== (pipeline.target_venue_id || '')),
   );
+  metaDirtyRef.current = metaDirty;
 
   const handleSaveMeta = async () => {
     if (!pipeline) return;
@@ -446,8 +566,11 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   };
 
   const handleStartEditCard = (card: KnowledgeCard) => {
+    setReviewComposer(null);
     setEditingCard({
       id: card.id,
+      original_type: card.card_type,
+      revision: card.revision,
       card_type: card.card_type,
       title: card.title,
       summary: card.summary,
@@ -460,7 +583,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
 
   const handleSaveEditCard = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingCard || !editingCard.title.trim()) return;
+    if (!editingCard || !editingCard.title.trim() || savingEdit) return;
     setSavingEdit(true);
     try {
       const res = await api.updateProjectKnowledge(effectivePid, editingCard.id, {
@@ -471,6 +594,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
         avoid_rule: editingCard.avoid_rule.trim(),
         doi_or_ref: editingCard.doi_or_ref.trim(),
         confidence: editingCard.confidence,
+        expected_revision: editingCard.revision,
       });
       setPipeline(res.pipeline);
       setEditingCard(null);
@@ -478,43 +602,149 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
       onShowToast('知识卡片已更新并重新同步至记忆台账');
     } catch (err: any) {
       onShowToast(err.message || '保存卡片修改失败');
+      if (err.status === 409) {
+        setEditingCard(null);
+        void loadPipeline(true);
+        void loadKnowledgeCards();
+      }
     } finally {
       setSavingEdit(false);
     }
   };
 
-  const handlePinCard = async (card: KnowledgeCard) => {
+  const handleOpenReviewComposer = (card: KnowledgeCard, decision: 'confirm' | 'reject') => {
+    setEditingCard(null);
+    setReviewComposer((cur) => {
+      if (cur && cur.cardId === card.id && cur.decision === decision) return null;
+      return {
+        cardId: card.id,
+        decision,
+        reason: '',
+        evidenceNote: '',
+        error: '',
+      };
+    });
+  };
+
+  const handleSubmitReview = async (card: KnowledgeCard) => {
+    if (!reviewComposer || reviewComposer.cardId !== card.id || busyCardId === card.id) return;
+    const reason = reviewComposer.reason.trim();
+    const evidenceNote = reviewComposer.evidenceNote.trim();
+    if (!reason && !evidenceNote) {
+      setReviewComposer((cur) => (cur ? { ...cur, error: '请填写复核理由或核验证据说明后再提交。' } : null));
+      return;
+    }
+    const pid = effectivePid;
+    setBusyCardId(card.id);
     try {
-      const res = await api.updateProjectKnowledge(effectivePid, card.id, { pinned: !card.pinned });
+      const res = await api.reviewProjectKnowledge(pid, card.id, {
+        decision: reviewComposer.decision,
+        reason,
+        evidence_note: evidenceNote,
+        expected_revision: card.revision,
+        expected_status: card.status,
+      });
+      if (activePidRef.current !== pid) return;
+      setPipeline(res.pipeline);
+      setReviewComposer(null);
+      await loadKnowledgeCards();
+      if (ctxPreviewOpen) void loadContextPreview();
+      onShowToast(
+        reviewComposer.decision === 'confirm'
+          ? `已人工确认「${card.title}」，现已计入已确认结论与上下文注入`
+          : `已驳回「${card.title}」，该记录已移出待审且不会进入上下文注入`,
+      );
+    } catch (err: any) {
+      if (activePidRef.current !== pid) return;
+      onShowToast(err.message || '提交复核裁定失败');
+      if (err.status === 409) {
+        setReviewComposer(null);
+        void loadPipeline(true);
+        void loadKnowledgeCards();
+      } else {
+        setReviewComposer((cur) => (cur ? { ...cur, error: err.message || '提交失败，请重试' } : null));
+      }
+    } finally {
+      setBusyCardId((cur) => (cur === card.id ? null : cur));
+    }
+  };
+
+  const handleJumpCardSource = (card: KnowledgeCard) => {
+    const nav = card.source_nav;
+    if (!nav || !nav.can_jump) {
+      onShowToast(nav?.reason || '该记录无可直接跳转的原始来源');
+      return;
+    }
+    if (nav.kind === 'conversation') {
+      onOpenConversation(nav.target_id);
+    } else if (nav.kind === 'brainstorm') {
+      onOpenBrainstormSession(nav.target_id);
+    } else if (nav.kind === 'paper') {
+      onOpenPaperTarget({ paperId: nav.target_id, tab: nav.paper_tab || 'figures' });
+    } else if (nav.kind === 'mission') {
+      onNavigateView('missions');
+    }
+  };
+
+  const handlePinCard = async (card: KnowledgeCard) => {
+    if (busyCardId === card.id) return;
+    setBusyCardId(card.id);
+    try {
+      const res = await api.updateProjectKnowledge(effectivePid, card.id, {
+        pinned: !card.pinned,
+        expected_revision: card.revision,
+      });
       setPipeline(res.pipeline);
       await loadKnowledgeCards();
     } catch (err: any) {
       onShowToast(err.message || '操作失败');
+      if (err.status === 409) {
+        void loadPipeline(true);
+        void loadKnowledgeCards();
+      }
+    } finally {
+      setBusyCardId((cur) => (cur === card.id ? null : cur));
     }
   };
 
   const handleToggleArchiveCard = async (card: KnowledgeCard) => {
-    const nextStatus = card.status === 'active' ? 'superseded' : 'active';
+    if (busyCardId === card.id) return;
+    const nextStatus = card.status === 'active' || card.status === 'candidate' ? 'superseded' : 'active';
+    setBusyCardId(card.id);
     try {
-      const res = await api.updateProjectKnowledge(effectivePid, card.id, { status: nextStatus });
+      const res = await api.updateProjectKnowledge(effectivePid, card.id, {
+        status: nextStatus,
+        expected_revision: card.revision,
+      });
       setPipeline(res.pipeline);
       await loadKnowledgeCards();
       onShowToast(nextStatus === 'superseded' ? '已归档为「已替代」，不再注入后续提示词' : '已恢复为活跃记忆');
     } catch (err: any) {
       onShowToast(err.message || '更新状态失败');
+      if (err.status === 409) {
+        void loadPipeline(true);
+        void loadKnowledgeCards();
+      }
+    } finally {
+      setBusyCardId((cur) => (cur === card.id ? null : cur));
     }
   };
 
   const handleDeleteCard = async (card: KnowledgeCard) => {
+    if (busyCardId === card.id) return;
     if (!window.confirm(`确定永久删除知识卡「${card.title}」？`)) return;
+    setBusyCardId(card.id);
     try {
       const res = await api.deleteProjectKnowledge(effectivePid, card.id);
       setPipeline(res.pipeline);
       if (editingCard?.id === card.id) setEditingCard(null);
+      if (reviewComposer?.cardId === card.id) setReviewComposer(null);
       await loadKnowledgeCards();
       onShowToast('知识卡片已删除');
     } catch (err: any) {
       onShowToast(err.message || '删除失败');
+    } finally {
+      setBusyCardId((cur) => (cur === card.id ? null : cur));
     }
   };
 
@@ -560,24 +790,40 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   }
 
   return (
-    <div className="h-full w-full overflow-y-auto px-5 sm:px-8 py-6">
-      <div className="max-w-[1280px] mx-auto space-y-6 pb-12">
+    <div data-testid="project-hub-scroll" className="h-full w-full overflow-y-auto overflow-x-hidden px-4 sm:px-8 py-6">
+      <div className="max-w-[1280px] mx-auto space-y-6 pb-12 min-w-0">
+        {pipelineError && (
+          <div className="rounded-2xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-[13px] text-rose-300">
+            <span className="inline-flex items-center gap-2 min-w-0 break-words">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>加载项目总控失败：{pipelineError}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadPipeline(false)}
+              className="px-3 py-1 rounded-lg border border-rose-500/40 hover:bg-rose-500/10 text-[12.5px] font-medium shrink-0"
+            >
+              重新加载
+            </button>
+          </div>
+        )}
+
         {/* Top Command Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-3 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-4 min-w-0">
+          <div className="flex flex-wrap items-center gap-3 min-w-0 max-w-full">
             <div
               className="h-10 w-10 rounded-2xl flex items-center justify-center shrink-0"
               style={{ backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
             >
               <FolderKanban className="h-5 w-5" />
             </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-0 max-w-full">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <select
                   aria-label="选择科研项目"
                   value={effectivePid}
                   onChange={(e) => onSelectProject(e.target.value)}
-                  className="text-[19px] font-semibold bg-transparent outline-none cursor-pointer pr-1"
+                  className="text-[18px] sm:text-[19px] font-semibold bg-transparent outline-none cursor-pointer pr-1 max-w-full min-w-0 truncate"
                   style={{ color: 'var(--dl-text)' }}
                 >
                   {(projects.length ? projects : pipeline ? [pipeline.project] : []).map((p) => (
@@ -618,7 +864,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
               onClick={() => void handleToggleAutoInject()}
               className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-[13px] font-medium border transition ${
                 pipeline?.auto_inject_knowledge
-                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                  ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/30'
                   : 'hover:bg-[var(--dl-hover)]'
               }`}
               style={
@@ -752,6 +998,24 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
               </div>
             </div>
 
+            {ctxPreview && (
+              <div
+                className="rounded-xl px-3.5 py-2 text-[12.5px] border flex flex-wrap items-center gap-2"
+                style={{
+                  borderColor: 'var(--dl-border)',
+                  backgroundColor: 'var(--dl-subtle)',
+                  color: 'var(--dl-text-secondary)',
+                }}
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>
+                  仅注入<strong>已确认结论</strong>与常规活跃卡片；已自动排除{' '}
+                  <strong className="font-mono">{ctxPreview.candidate_count ?? summary?.candidate_total ?? 0}</strong> 条待审候选与{' '}
+                  <strong className="font-mono">{ctxPreview.rejected_count ?? summary?.rejected_total ?? 0}</strong> 条已驳回记录。
+                </span>
+              </div>
+            )}
+
             {ctxLoading ? (
               <div className="py-4 flex items-center gap-2 text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在生成实时注入预览…
@@ -843,7 +1107,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
           {/* Progress Bar + 4 Crisp Epistemic KPI Chips */}
           {pipeline && (
             <div className="pt-1 flex flex-wrap items-center justify-between gap-4 border-t" style={{ borderColor: 'var(--dl-border)' }}>
-              <div className="flex-1 min-w-[220px] pt-3">
+              <div className="flex-1 min-w-0 w-full sm:min-w-[220px] pt-3">
                 <div className="flex items-center justify-between text-[12.5px] mb-1.5">
                   <span style={{ color: 'var(--dl-text-secondary)' }}>6 阶段全流程完成度</span>
                   <span className="font-mono font-medium" style={{ color: 'var(--dl-text)' }}>
@@ -859,17 +1123,37 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 pt-3 text-[13px]">
-                <span className="px-3 py-1 rounded-xl border" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}>
-                  活跃结论 <strong style={{ color: 'var(--dl-text)' }}>{summary?.verified_finding ?? 0}</strong>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setKnowledgeFilter('candidate');
+                    setPinnedOnly(false);
+                    knowledgeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className={`px-3 py-1 rounded-xl border transition cursor-pointer ${
+                    (summary?.candidate_total ?? 0) > 0
+                      ? 'border-amber-500/40 bg-amber-500/12 text-amber-300 hover:bg-amber-500/18'
+                      : 'hover:bg-[var(--dl-hover)]'
+                  }`}
+                  style={
+                    (summary?.candidate_total ?? 0) === 0
+                      ? { borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }
+                      : undefined
+                  }
+                >
+                  待审候选 <strong className="font-mono">{summary?.candidate_total ?? 0}</strong>
+                </button>
+                <span className="px-3 py-1 rounded-xl border border-emerald-500/25 bg-emerald-500/8 text-emerald-300">
+                  已确认结论 <strong className="font-mono">{summary?.verified_finding ?? 0}</strong>
                 </span>
                 <span className="px-3 py-1 rounded-xl border" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}>
-                  文献证据 <strong style={{ color: 'var(--dl-text)' }}>{summary?.literature_evidence ?? 0}</strong>
+                  文献证据 <strong className="font-mono" style={{ color: 'var(--dl-text)' }}>{summary?.literature_evidence ?? 0}</strong>
                 </span>
-                <span className="px-3 py-1 rounded-xl border border-rose-500/25 bg-rose-500/5 text-rose-700 dark:text-rose-300">
-                  避坑教训 <strong>{summary?.failure_lesson ?? 0}</strong>
+                <span className="px-3 py-1 rounded-xl border border-rose-500/25 bg-rose-500/8 text-rose-300">
+                  避坑教训 <strong className="font-mono">{summary?.failure_lesson ?? 0}</strong>
                 </span>
                 <span className="px-3 py-1 rounded-xl border" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}>
-                  投稿清单 <strong style={{ color: 'var(--dl-text)' }}>{checklistDone}/{pipeline.checklist.length}</strong>
+                  投稿清单 <strong className="font-mono" style={{ color: 'var(--dl-text)' }}>{checklistDone}/{pipeline.checklist.length}</strong>
                 </span>
               </div>
             </div>
@@ -1141,7 +1425,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     })}
                   </div>
 
-                  <div className="flex items-center gap-2 flex-1 min-w-[240px] max-w-md">
+                  <div className="flex items-center gap-2 flex-1 min-w-0 w-full sm:min-w-[240px] max-w-md">
                     <input
                       type="text"
                       value={stageNoteDraft}
@@ -1175,11 +1459,11 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <h2 className="text-[16px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                持续知识代谢库（Continuous Knowledge Metabolism）
+                项目知识与证据复核（Knowledge Evidence Review）
               </h2>
               <p className="text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
-                跨会话自动沉淀已验证定量结论、文献证据卡与失败避坑约束，实时同步至工作区{' '}
-                <code className="font-mono text-[12px]">knowledge_metabolism.md</code>
+                自动抽取的数值观测、未选方向、图件推断与 AI 提炼默认进入<strong>待审候选</strong>；仅<strong>已确认结论</strong>与常规活跃记录进入提示词注入与{' '}
+                <code className="font-mono text-[12px] inline-block break-words max-w-full">knowledge_metabolism.md</code>
               </p>
             </div>
 
@@ -1354,42 +1638,59 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
           )}
 
           {/* Filter Chips & Search Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0" role="tablist" aria-label="知识卡状态与分类筛选">
               {(
                 [
+                  { id: 'candidate', label: '待审候选', count: summary?.candidate_total ?? 0, highlight: (summary?.candidate_total ?? 0) > 0 },
                   { id: 'all_active', label: '全部活跃', count: summary?.active_total ?? 0 },
-                  { id: 'verified_finding', label: '已验证结论', count: summary?.verified_finding ?? 0 },
+                  { id: 'verified_finding', label: '已确认结论', count: summary?.verified_finding ?? 0 },
                   { id: 'literature_evidence', label: '文献证据卡', count: summary?.literature_evidence ?? 0 },
                   { id: 'failure_lesson', label: '失败避坑教训', count: summary?.failure_lesson ?? 0 },
                   { id: 'method_decision', label: '方法共识', count: summary?.method_decision ?? 0 },
+                  { id: 'rejected', label: '已驳回', count: summary?.rejected_total ?? 0 },
                   { id: 'archived', label: '已替代 / 归档', count: summary?.archived_total ?? 0 },
-                ] as { id: KnowledgeFilter; label: string; count: number }[]
+                ] as { id: KnowledgeFilter; label: string; count: number; highlight?: boolean }[]
               ).map((tab) => {
                 const active = knowledgeFilter === tab.id;
                 return (
                   <button
                     key={tab.id}
                     type="button"
+                    role="tab"
+                    aria-selected={active}
                     onClick={() => setKnowledgeFilter(tab.id)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[13px] border transition"
-                    style={{
-                      borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
-                      backgroundColor: active ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
-                      color: active ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
-                      fontWeight: active ? 500 : 400,
-                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[13px] border transition focus-visible:outline-none focus-visible:ring-2 ${
+                      tab.highlight && !active ? 'border-amber-500/45 bg-amber-500/12 text-amber-300' : ''
+                    }`}
+                    style={
+                      active
+                        ? {
+                            borderColor: 'var(--dl-accent)',
+                            backgroundColor: 'var(--dl-accent-soft)',
+                            color: 'var(--dl-accent)',
+                            fontWeight: 500,
+                          }
+                        : !tab.highlight
+                          ? {
+                              borderColor: 'var(--dl-border)',
+                              backgroundColor: 'var(--dl-card)',
+                              color: 'var(--dl-text-secondary)',
+                            }
+                          : undefined
+                    }
                   >
                     <span>{tab.label}</span>
-                    <span className="text-[11.5px] opacity-80 font-mono">{tab.count}</span>
+                    <span className="text-[11.5px] opacity-85 font-mono">{tab.count}</span>
                   </button>
                 );
               })}
 
               <button
                 type="button"
+                aria-pressed={pinnedOnly}
                 onClick={() => setPinnedOnly((v) => !v)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[13px] border transition"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[13px] border transition focus-visible:outline-none focus-visible:ring-2"
                 style={{
                   borderColor: pinnedOnly ? 'var(--dl-accent)' : 'var(--dl-border)',
                   backgroundColor: pinnedOnly ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
@@ -1402,17 +1703,18 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
               </button>
             </div>
 
-            <div className="relative min-w-[220px] flex-1 max-w-xs">
+            <div className="relative w-full sm:w-auto sm:min-w-[220px] flex-1 max-w-full sm:max-w-xs">
               <Search
                 className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2"
                 style={{ color: 'var(--dl-text-muted)' }}
               />
               <input
                 type="text"
+                aria-label="检索知识卡片"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="检索结论、DOI 或避坑规则…"
-                className="w-full rounded-xl pl-8 pr-8 py-1.5 text-[13px] border outline-none"
+                placeholder="检索结论、来源、DOI 或避坑规则…"
+                className="w-full rounded-xl pl-8 pr-8 py-1.5 text-[13px] border outline-none focus:border-[var(--dl-accent)]"
                 style={{
                   backgroundColor: 'var(--dl-card)',
                   borderColor: 'var(--dl-border)',
@@ -1422,6 +1724,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
               {searchQuery && (
                 <button
                   type="button"
+                  aria-label="清空检索"
                   onClick={() => setSearchQuery('')}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-[var(--dl-hover)]"
                   style={{ color: 'var(--dl-text-muted)' }}
@@ -1432,6 +1735,19 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
             </div>
           </div>
 
+          {cardsError && (
+            <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[13px] text-rose-300">
+              <span>加载知识列表失败：{cardsError}</span>
+              <button
+                type="button"
+                onClick={() => void loadKnowledgeCards()}
+                className="px-2.5 py-1 rounded-lg border border-rose-500/40 hover:bg-rose-500/10 text-[12px]"
+              >
+                重试
+              </button>
+            </div>
+          )}
+
           {/* Epistemic Knowledge Cards List */}
           {cardsLoading ? (
             <div className="py-10 flex items-center justify-center gap-2 text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
@@ -1439,21 +1755,29 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
             </div>
           ) : displayedCards.length === 0 ? (
             <div
-              className="dl-card rounded-2xl p-10 text-center space-y-3 border-dashed"
+              className="dl-card rounded-2xl p-8 sm:p-10 text-center space-y-3 border-dashed"
               style={{ borderColor: 'var(--dl-border)' }}
             >
               <div className="text-[15px] font-medium" style={{ color: 'var(--dl-text)' }}>
                 {pinnedOnly
                   ? '当前筛选下没有已置顶的知识卡片'
-                  : knowledgeFilter === 'archived'
-                    ? '暂无已归档或被替代的知识卡片'
-                    : '当前筛选下暂无知识卡片'}
+                  : knowledgeFilter === 'candidate'
+                    ? '当前没有待复核候选结论'
+                    : knowledgeFilter === 'rejected'
+                      ? '当前没有已驳回的结论记录'
+                      : knowledgeFilter === 'archived'
+                        ? '暂无已归档或被替代的知识卡片'
+                        : '当前筛选下暂无活跃知识卡片'}
               </div>
               <p className="text-[13.5px] max-w-lg mx-auto" style={{ color: 'var(--dl-text-muted)' }}>
-                运行一次头脑风暴、/search 文献检索、实验会话或论文图件审稿后，ProbeLab 会自动代谢沉淀结论与避坑教训；你也可以点击「代谢同步全部资产」立即汇聚已有成果。
+                {knowledgeFilter === 'candidate'
+                  ? '运行脚本计算、图件解析、头脑风暴或 AI 深度提炼后，新抽取的候选结论会出现在这里等待人工确认或驳回。'
+                  : knowledgeFilter === 'rejected'
+                    ? '被人工驳回的候选结论会留存审计记录，不会再被自动重新采集复活或注入下一轮提示词。'
+                    : '可通过「代谢同步全部资产」汇集会话、文献与图件记录，或在完成证据核验后手动沉淀知识卡片。'}
               </p>
-              {knowledgeFilter !== 'archived' && !pinnedOnly && (
-                <div className="pt-1 flex items-center justify-center gap-2">
+              {knowledgeFilter !== 'archived' && knowledgeFilter !== 'rejected' && !pinnedOnly && (
+                <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
                     onClick={() => void handleMetabolize()}
@@ -1468,25 +1792,40 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[13.5px] border hover:bg-[var(--dl-hover)]"
                     style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                   >
-                    <Plus className="h-3.5 w-3.5" /> 手动沉淀第一张卡片
+                    <Plus className="h-3.5 w-3.5" /> 手动沉淀知识卡
                   </button>
                 </div>
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 min-w-0">
               {displayedCards.map((card) => {
                 const tMeta = CARD_TYPE_META[card.card_type] || CARD_TYPE_META.verified_finding;
-                const isArchived = card.status !== 'active';
+                const isCandidate = card.status === 'candidate';
+                const isRejected = card.status === 'rejected';
+                const isArchived = card.status === 'superseded' || card.status === 'deprecated';
                 const isEditing = editingCard?.id === card.id;
-                const showEvidence = Boolean(expandedEvidenceIds[card.id]);
+                const isBusy = busyCardId === card.id;
+                const showEvidence = expandedEvidenceIds[card.id] ?? isCandidate;
+                const showHistory = Boolean(expandedHistoryIds[card.id]);
+                const history = card.review_history || [];
+                const vBadge = getVerificationBadgeStyle(card);
+                const actions = card.allowed_actions || {
+                  can_confirm: isCandidate || isRejected,
+                  can_reject: isCandidate || (card.card_type === 'verified_finding' && card.status === 'active'),
+                  can_archive: card.status === 'active' || isCandidate,
+                  can_restore: isArchived && (card.card_type !== 'verified_finding' || card.review_state === 'confirmed'),
+                  can_pin: card.status === 'active',
+                  can_edit_type_to_finding: card.card_type === 'verified_finding',
+                };
+                const isReviewOpen = reviewComposer?.cardId === card.id;
 
                 if (isEditing && editingCard) {
                   return (
                     <form
                       key={card.id}
                       onSubmit={handleSaveEditCard}
-                      className="dl-card rounded-2xl p-4 sm:p-5 space-y-3"
+                      className="dl-card rounded-2xl p-4 sm:p-5 space-y-3 min-w-0"
                       style={{ borderColor: 'var(--dl-accent)' }}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1494,12 +1833,15 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                           编辑知识卡
                         </span>
                         <select
+                          aria-label="卡片分类"
                           value={editingCard.card_type}
                           onChange={(e) => setEditingCard({ ...editingCard, card_type: e.target.value as KnowledgeCardType })}
                           className="rounded-lg px-2.5 py-1 text-[12.5px] border outline-none"
                           style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                         >
-                          <option value="verified_finding">已验证结论</option>
+                          {editingCard.original_type === 'verified_finding' && (
+                            <option value="verified_finding">已确认/待审结论</option>
+                          )}
                           <option value="literature_evidence">文献证据卡</option>
                           <option value="failure_lesson">失败实验教训</option>
                           <option value="method_decision">方法与方向共识</option>
@@ -1592,18 +1934,43 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                 return (
                   <article
                     key={card.id}
-                    className="dl-card rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3.5 transition"
+                    data-card-id={card.id}
+                    data-card-status={card.status}
+                    className="dl-card rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3.5 transition min-w-0"
                     style={{
                       opacity: isArchived ? 0.72 : 1,
-                      borderColor: card.pinned ? 'var(--dl-accent-border)' : 'var(--dl-border)',
+                      borderColor: isCandidate
+                        ? 'rgba(217, 119, 6, 0.42)'
+                        : isRejected
+                          ? 'rgba(225, 29, 72, 0.35)'
+                          : card.pinned
+                            ? 'var(--dl-accent-border)'
+                            : 'var(--dl-border)',
                     }}
                   >
-                    <div className="space-y-2.5">
+                    <div className="space-y-2.5 min-w-0">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className={`px-2.5 py-0.5 rounded-full text-[11.5px] font-medium border ${tMeta.badgeClass}`}>
-                            {tMeta.label}
-                          </span>
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          {isCandidate ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11.5px] font-medium border bg-amber-500/14 text-amber-300 border-amber-500/35">
+                              <Clock className="h-3 w-3 shrink-0" /> 待审结论候选
+                            </span>
+                          ) : isRejected ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11.5px] font-medium border bg-rose-500/14 text-rose-300 border-rose-500/35">
+                              <Ban className="h-3 w-3 shrink-0" /> 已驳回结论
+                            </span>
+                          ) : (
+                            <span className={`px-2.5 py-0.5 rounded-full text-[11.5px] font-medium border ${tMeta.badgeClass}`}>
+                              {tMeta.label}
+                            </span>
+                          )}
+
+                          {(card.card_type === 'verified_finding' || isCandidate || isRejected) && (
+                            <span className={`px-2.5 py-0.5 rounded-full text-[11.5px] font-medium border ${vBadge.className}`}>
+                              {vBadge.label}
+                            </span>
+                          )}
+
                           {card.pinned && (
                             <span
                               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11.5px] font-medium"
@@ -1618,17 +1985,17 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                             </span>
                           )}
                         </div>
-                        <span className="text-[12px] font-mono" style={{ color: 'var(--dl-text-muted)' }}>
+                        <span className="text-[12px] font-mono shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
                           置信度 {Math.round((card.confidence || 0.8) * 100)}%
                         </span>
                       </div>
 
-                      <h3 className="text-[15px] font-semibold leading-snug" style={{ color: 'var(--dl-text)' }}>
+                      <h3 className="text-[15px] font-semibold leading-snug break-words" style={{ color: 'var(--dl-text)' }}>
                         {card.title}
                       </h3>
 
                       {card.summary && (
-                        <p className="text-[13.5px] leading-relaxed whitespace-pre-wrap" style={{ color: 'var(--dl-text-secondary)' }}>
+                        <p className="text-[13.5px] leading-relaxed whitespace-pre-wrap break-words" style={{ color: 'var(--dl-text-secondary)' }}>
                           {card.summary}
                         </p>
                       )}
@@ -1636,7 +2003,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                       {card.avoid_rule && (
                         <div className="rounded-xl px-3.5 py-2.5 bg-rose-500/8 border border-rose-500/25 flex items-start gap-2">
                           <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-                          <div className="text-[13px] leading-relaxed text-rose-800 dark:text-rose-200">
+                          <div className="text-[13px] leading-relaxed text-rose-800 dark:text-rose-200 break-words min-w-0">
                             <span className="font-semibold">避坑约束：</span>
                             {card.avoid_rule}
                           </div>
@@ -1647,7 +2014,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                           {card.doi_or_ref && (
                             <span
-                              className="px-2 py-0.5 rounded-lg text-[11.5px] font-mono border"
+                              className="px-2 py-0.5 rounded-lg text-[11.5px] font-mono border max-w-full truncate"
                               style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
                             >
                               Ref: {card.doi_or_ref}
@@ -1665,66 +2032,296 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                         </div>
                       )}
 
-                      {card.evidence && (
-                        <div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedEvidenceIds((prev) => ({ ...prev, [card.id]: !prev[card.id] }))
-                            }
-                            className="inline-flex items-center gap-1 text-[12px] hover:underline"
-                            style={{ color: 'var(--dl-text-muted)' }}
+                      {/* Evidence Original Text */}
+                      <div className="min-w-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedEvidenceIds((prev) => ({ ...prev, [card.id]: !showEvidence }))
+                          }
+                          className="inline-flex items-center gap-1 text-[12px] hover:underline focus-visible:outline-none focus-visible:ring-2 rounded"
+                          style={{ color: 'var(--dl-text-muted)' }}
+                        >
+                          {showEvidence ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                          <span>{showEvidence ? '收起证据原文' : '查看证据原文'}</span>
+                        </button>
+                        {showEvidence && (
+                          <pre
+                            className="mt-1.5 rounded-xl p-2.5 text-[12px] leading-relaxed whitespace-pre-wrap break-words font-mono border max-h-36 overflow-y-auto overflow-x-auto"
+                            style={{
+                              backgroundColor: 'var(--dl-subtle)',
+                              borderColor: 'var(--dl-border)',
+                              color: 'var(--dl-text-secondary)',
+                            }}
                           >
-                            {showEvidence ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                            <span>{showEvidence ? '收起证据溯源' : '查看证据溯源'}</span>
-                          </button>
-                          {showEvidence && (
-                            <pre
-                              className="mt-1.5 rounded-xl p-2.5 text-[12px] leading-relaxed whitespace-pre-wrap font-mono border max-h-40 overflow-y-auto"
+                            {card.evidence || '（暂无附带原始证据文本，复核前请回看来源或补充核验说明）'}
+                          </pre>
+                        )}
+                      </div>
+
+                      {/* Latest Review Verdict & Audit History */}
+                      {(card.review_note || history.length > 0) && (
+                        <div
+                          className="rounded-xl border px-3 py-2 space-y-1.5 text-[12px]"
+                          style={{
+                            borderColor: isRejected ? 'rgba(225,29,72,0.28)' : 'var(--dl-border)',
+                            backgroundColor: isRejected ? 'rgba(225,29,72,0.05)' : 'var(--dl-subtle)',
+                          }}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-medium" style={{ color: 'var(--dl-text)' }}>
+                              {isRejected ? '驳回裁定：' : '复核裁定：'}
+                              <span className="font-normal" style={{ color: 'var(--dl-text-secondary)' }}>
+                                {card.review_note || history[history.length - 1]?.reason}
+                              </span>
+                            </span>
+                            {card.reviewed_at ? (
+                              <span className="font-mono text-[11px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+                                {card.reviewed_by || 'researcher'} · {formatTs(card.reviewed_at)}
+                              </span>
+                            ) : null}
+                          </div>
+
+                          {history.length > 0 && (
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedHistoryIds((prev) => ({ ...prev, [card.id]: !showHistory }))
+                                }
+                                className="inline-flex items-center gap-1 text-[11.5px] hover:underline focus-visible:outline-none focus-visible:ring-2 rounded"
+                                style={{ color: 'var(--dl-accent)' }}
+                              >
+                                <History className="h-3 w-3" />
+                                <span>{showHistory ? '收起历史裁定' : `查看历史裁定 (${history.length})`}</span>
+                              </button>
+                              {showHistory && (
+                                <div className="mt-1.5 space-y-1 border-t pt-1.5" style={{ borderColor: 'var(--dl-border)' }}>
+                                  {[...history].reverse().map((h, hIdx) => (
+                                    <div key={`${card.id}-h-${hIdx}`} className="text-[11.5px] space-y-0.5" style={{ color: 'var(--dl-text-secondary)' }}>
+                                      <div className="flex flex-wrap items-center justify-between gap-1">
+                                        <span className={`font-medium ${h.decision === 'confirm' ? 'text-emerald-300' : 'text-rose-300'}`}>
+                                          {h.decision === 'confirm' ? '确认通过' : '驳回'} ({h.prev_status} → {h.next_status})
+                                        </span>
+                                        <span className="font-mono text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                          {h.actor} · {formatTs(h.ts)}
+                                        </span>
+                                      </div>
+                                      {h.reason && <div className="break-words">理由：{h.reason}</div>}
+                                      {h.evidence_note && <div className="break-words">证据说明：{h.evidence_note}</div>}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Dedicated Inline Review Composer */}
+                      {isReviewOpen && reviewComposer && (
+                        <div
+                          className="rounded-xl border p-3 space-y-2.5 dl-fade-up"
+                          style={{
+                            borderColor:
+                              reviewComposer.decision === 'confirm'
+                                ? 'rgba(16, 185, 129, 0.45)'
+                                : 'rgba(225, 29, 72, 0.45)',
+                            backgroundColor:
+                              reviewComposer.decision === 'confirm'
+                                ? 'rgba(16, 185, 129, 0.06)'
+                                : 'rgba(225, 29, 72, 0.06)',
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              setReviewComposer(null);
+                            }
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[12.5px] font-semibold">
+                            <span className={reviewComposer.decision === 'confirm' ? 'text-emerald-300' : 'text-rose-300'}>
+                              {reviewComposer.decision === 'confirm'
+                                ? '人工确认纳入已确认结论（需填写理由或证据说明）'
+                                : '人工驳回该结论（驳回后不会进入上下文与台账）'}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="关闭复核表单"
+                              onClick={() => setReviewComposer(null)}
+                              className="p-0.5 rounded hover:bg-[var(--dl-hover)]"
+                              style={{ color: 'var(--dl-text-muted)' }}
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+
+                          <input
+                            autoFocus
+                            type="text"
+                            aria-label="复核理由"
+                            value={reviewComposer.reason}
+                            onChange={(e) =>
+                              setReviewComposer((cur) => (cur ? { ...cur, reason: e.target.value, error: '' } : null))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSubmitReview(card);
+                              }
+                            }}
+                            placeholder={
+                              reviewComposer.decision === 'confirm'
+                                ? '复核理由（例如：已核对原始 CSV 与脚本输出一致）'
+                                : '驳回理由（例如：缺少对照基线或仅单次运行观测）'
+                            }
+                            className="w-full rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none"
+                            style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                          />
+
+                          <input
+                            type="text"
+                            aria-label="核验证据说明"
+                            value={reviewComposer.evidenceNote}
+                            onChange={(e) =>
+                              setReviewComposer((cur) =>
+                                cur ? { ...cur, evidenceNote: e.target.value, error: '' } : null,
+                              )
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSubmitReview(card);
+                              }
+                            }}
+                            placeholder="补充核验证据文件路径或备注（可选）"
+                            className="w-full rounded-lg border px-2.5 py-1.5 text-[12px] outline-none"
+                            style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                          />
+
+                          {reviewComposer.error && (
+                            <div className="text-[12px] text-rose-300">{reviewComposer.error}</div>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setReviewComposer(null)}
+                              className="px-2.5 py-1 rounded-lg text-[12px] border hover:bg-[var(--dl-hover)]"
+                              style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleSubmitReview(card)}
+                              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-[12px] font-medium text-white disabled:opacity-50"
                               style={{
-                                backgroundColor: 'var(--dl-subtle)',
-                                borderColor: 'var(--dl-border)',
-                                color: 'var(--dl-text-secondary)',
+                                backgroundColor: reviewComposer.decision === 'confirm' ? '#059669' : '#e11d48',
                               }}
                             >
-                              {card.evidence}
-                            </pre>
-                          )}
+                              {isBusy ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : reviewComposer.decision === 'confirm' ? (
+                                <Check className="h-3 w-3" />
+                              ) : (
+                                <XCircle className="h-3 w-3" />
+                              )}
+                              <span>{reviewComposer.decision === 'confirm' ? '提交确认' : '提交驳回'}</span>
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
 
+                    {/* Card Footer: Source Provenance + Jumpable Link + Guarded Actions */}
                     <div
-                      className="pt-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-[12px]"
+                      className="pt-2.5 border-t space-y-2 text-[12px]"
                       style={{ borderColor: 'var(--dl-border)' }}
                     >
-                      <span className="truncate max-w-[180px]" style={{ color: 'var(--dl-text-muted)' }}>
-                        {card.source_label || card.source_type} · {formatTs(card.updated_at)}
-                      </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="truncate max-w-[220px]" style={{ color: 'var(--dl-text-muted)' }}>
+                            {card.source_label || card.source_type} · {formatTs(card.updated_at)}
+                          </span>
+                          {card.source_nav?.can_jump ? (
+                            <button
+                              type="button"
+                              onClick={() => handleJumpCardSource(card)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11.5px] font-medium hover:bg-[var(--dl-hover)] transition"
+                              style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-accent)' }}
+                            >
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                              <span>{card.source_nav.label || '回看来源'}</span>
+                            </button>
+                          ) : card.source_nav?.reason ? (
+                            <span
+                              className="text-[11.5px] break-words"
+                              style={{ color: 'var(--dl-text-muted)' }}
+                              title={card.source_nav.reason}
+                            >
+                              （{card.source_nav.reason}）
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
 
-                      <div className="flex flex-wrap items-center gap-1">
-                        {!isArchived && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {actions.can_confirm && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleOpenReviewComposer(card, 'confirm')}
+                            className="px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/18 transition inline-flex items-center gap-1 font-medium disabled:opacity-45"
+                          >
+                            <UserCheck className="h-3.5 w-3.5" />
+                            <span>{isRejected ? '重新确认' : '人工确认'}</span>
+                          </button>
+                        )}
+
+                        {actions.can_reject && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleOpenReviewComposer(card, 'reject')}
+                            className="px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/18 transition inline-flex items-center gap-1 font-medium disabled:opacity-45"
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                            <span>{card.status === 'active' ? '撤销驳回' : '驳回'}</span>
+                          </button>
+                        )}
+
+                        {!isArchived && !isRejected && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleStartEditCard(card)}
+                            className="px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)] transition inline-flex items-center gap-1 disabled:opacity-45"
+                            style={{ color: 'var(--dl-text-secondary)' }}
+                            title="编辑知识卡"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>编辑</span>
+                          </button>
+                        )}
+
+                        {actions.can_pin && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handlePinCard(card)}
+                            className="px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)] transition inline-flex items-center gap-1 disabled:opacity-45"
+                            style={{ color: card.pinned ? 'var(--dl-accent)' : 'var(--dl-text-secondary)' }}
+                            title={card.pinned ? '取消置顶' : '置顶优先注入'}
+                          >
+                            <Pin className="h-3.5 w-3.5" />
+                            <span>{card.pinned ? '已置顶' : '置顶'}</span>
+                          </button>
+                        )}
+
+                        {card.status === 'active' && (
                           <>
-                            <button
-                              type="button"
-                              onClick={() => handleStartEditCard(card)}
-                              className="px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)] transition inline-flex items-center gap-1"
-                              style={{ color: 'var(--dl-text-secondary)' }}
-                              title="编辑知识卡"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                              <span>编辑</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handlePinCard(card)}
-                              className="px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)] transition inline-flex items-center gap-1"
-                              style={{ color: card.pinned ? 'var(--dl-accent)' : 'var(--dl-text-secondary)' }}
-                              title={card.pinned ? '取消置顶' : '置顶优先注入'}
-                            >
-                              <Pin className="h-3.5 w-3.5" />
-                              <span>{card.pinned ? '已置顶' : '置顶'}</span>
-                            </button>
                             <button
                               type="button"
                               onClick={() =>
@@ -1751,22 +2348,43 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                             </button>
                           </>
                         )}
+
+                        {actions.can_archive && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleToggleArchiveCard(card)}
+                            className="px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)] transition inline-flex items-center gap-1 disabled:opacity-45"
+                            style={{ color: 'var(--dl-text-secondary)' }}
+                            title="标记为已替代/归档"
+                          >
+                            <Archive className="h-3.5 w-3.5" />
+                            <span>归档</span>
+                          </button>
+                        )}
+
+                        {actions.can_restore && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleToggleArchiveCard(card)}
+                            className="px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)] transition inline-flex items-center gap-1 disabled:opacity-45"
+                            style={{ color: 'var(--dl-text-secondary)' }}
+                            title="恢复为活跃记忆"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            <span>恢复</span>
+                          </button>
+                        )}
+
                         <button
                           type="button"
-                          onClick={() => void handleToggleArchiveCard(card)}
-                          className="px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)] transition inline-flex items-center gap-1"
-                          style={{ color: 'var(--dl-text-secondary)' }}
-                          title={isArchived ? '恢复为活跃记忆' : '标记为已替代/归档'}
-                        >
-                          {isArchived ? <RotateCcw className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}
-                          <span>{isArchived ? '恢复' : '归档'}</span>
-                        </button>
-                        <button
-                          type="button"
+                          disabled={isBusy}
                           onClick={() => void handleDeleteCard(card)}
-                          className="p-1 rounded-lg hover:text-rose-500 transition"
+                          className="p-1 rounded-lg hover:text-rose-500 transition disabled:opacity-45 ml-auto"
                           style={{ color: 'var(--dl-text-muted)' }}
                           title="删除知识卡"
+                          aria-label={`删除知识卡 ${card.title}`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>

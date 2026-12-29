@@ -1,6 +1,6 @@
 {
   "name": "probelab-desktop",
-  "version": "2.0.0",
+  "version": "2.1.0-rc.3",
   "private": true,
   "description": "ProbeLab Scientific Research Agent — Electron Desktop Shell",
   "main": "main.cjs",

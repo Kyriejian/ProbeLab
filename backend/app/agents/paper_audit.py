@@ -164,6 +164,8 @@ def _collect_ground_truth_numbers(paper: dict[str, Any], figures: list[dict[str,
 
         pid = str(paper.get("project_id") or "default")
         for kc in _st.list_knowledge_cards(pid, card_type="verified_finding", status="active", limit=60):
+            if kc.get("review_state") != "confirmed":
+                continue
             _harvest_text(str(kc.get("summary") or ""))
             for mv in kc.get("metrics") or []:
                 try:

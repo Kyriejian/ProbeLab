@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { FileSearch, FlaskConical, Layers, Sigma, X, Cpu, ScanSearch, ChartNetwork } from 'lucide-react';
+import { FileSearch, FlaskConical, Layers, ShieldAlert, ShieldCheck, Sigma, X, Cpu, ScanSearch, ChartNetwork } from 'lucide-react';
+import { api } from '../api';
+import type { ReplicationCacheStatus } from '../types';
 
 const methods=[
   {id:'example',label:'真实案例',icon:FlaskConical},
@@ -16,7 +18,7 @@ export type LabPlan={method:Method;paper:string;identifier:string;data:string;qu
   region_kind:'formula'|'table';region:number[];
   media_probe:boolean;
   ocr:'auto'|'off'|'all'; device:'cpu'|'cuda'; task:'classification'|'regression'; epochs:number;label:string;
-  columns:string[];group:string;target:string;cloud:boolean;sensitivity:boolean};
+  columns:string[];group:string;target:string;cloud:boolean;sensitivity:boolean;offline_cache?:boolean};
 type Props={
   files:string[]; initialURL:string; hasModel:boolean; busy:boolean; candidate?:string;
   close:()=>void; upload:(e:React.ChangeEvent<HTMLInputElement>)=>void;
@@ -46,10 +48,18 @@ export function ReplicationLab({files,initialURL,hasModel,busy,candidate,close,u
   const [batch,setBatch]=useState(128);
   const [label,setLabel]=useState('');
   const [sensitivity,setSensitivity]=useState(true);
+  const [offlineCache,setOfflineCache]=useState(true);
+  const [cacheStatus,setCacheStatus]=useState<ReplicationCacheStatus|null>(null);
   const [pause,setPause]=useState(false);
   const [cloud,setCloud]=useState(false);
   const [link,setLink]=useState(false);
   const [error,setError]=useState('');
+
+  useEffect(()=>{
+    let active=true;
+    api.getReplicationCacheStatus().then(res=>{if(active)setCacheStatus(res)}).catch(()=>{});
+    return ()=>{active=false};
+  },[]);
   const auto=method==='auto';
   const [probe,setProbe]=useState(false);
   const autoMedia=auto&&probe;
@@ -83,13 +93,17 @@ export function ReplicationLab({files,initialURL,hasModel,busy,candidate,close,u
     const rect=ocr!=='off'&&(auto||method==='read')&&region.trim()?region.trim().split(/[,，\s]+/).map(Number):[];
     if(rect.length&&(!Number(page)||rect.length!==4||rect.some(x=>!Number.isFinite(x)||x<0||x>100)||Math.min(rect[2]-rect[0],rect[3]-rect[1])<0.5))
       return setError('请填写 PDF 页码和 4 个百分比坐标，右、下边界应分别大于左、上边界。');
+    if(method==='example'&&offlineCache&&cacheStatus&&!cacheStatus.available)
+      return setError(cacheStatus.reason);
+    if(method==='example'&&offlineCache&&cloud)
+      return setError('离线已验证缓存模式不连接外部云端模型，请取消勾选云端审阅。');
     setError('');
     try{await start({method,paper,data,identifier:paper||sample?'':identifier.trim(),query:sample?'':query.trim(),
       architecture:train?architecture:'mlp',depth,batch_size:batch,media_probe:autoMedia,
       region_kind:regionKind,region:rect,
       page:sample||train?0:Number(page),columns:!vision&&(custom||method==='train'||auto)?selected:[],group:method==='pearson'?group.trim():'',
       ocr:sample?'off':ocr,device:train||autoMedia?device:'cpu',epochs:autoMedia?10:train?epochs:40,task:method==='train'&&!media?task:'classification',label:method==='train'&&!vision?label.trim():'',
-      target:custom?target.trim():'',sensitivity,cloud:model&&cloud&&hasModel},pause,link&&!!candidate)}
+      target:custom?target.trim():'',sensitivity,cloud:model&&cloud&&hasModel&&!(method==='example'&&offlineCache),offline_cache:method==='example'&&offlineCache},pause,link&&!!candidate)}
     catch(e){setError(e instanceof Error?e.message:String(e))}
   }
   return <div className="fixed inset-0 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4 z-50" onClick={()=>{if(!busy)close()}}>
@@ -120,20 +134,36 @@ export function ReplicationLab({files,initialURL,hasModel,busy,candidate,close,u
           <p className="text-sky-300 font-semibold">{vision?'UCI · 手写数字识别':'UCI · 英文评论情感分类'}</p>
           <p>{vision?'原始 8×8 灰度图 · 3,823 张训练，1,797 张独立测试。两个随机种子共用原始划分。':'Amazon、IMDb 与 Yelp 共 3,000 条标注句子。先按分词去重，每轮仅用训练语料构建词表。'}</p>
           <p className="text-slate-400">采用公开数据做架构验证。未对齐方法论文的全部数据和实验条件。</p>
-        </div>:sample?<div className="p-4 rounded-xl border border-sky-500/20 bg-sky-950/30 space-y-2 leading-5">
-          <p className="text-sky-300 font-semibold">The R Journal · 2022 · 企鹅测量数据</p>
-          {train?<p>使用四列测量数据预测企鹅物种。该分类实验用于验证训练流程，属于扩展基线。</p>:<>
-          <p className="text-sm">分组前后，喙长和喙深的相关方向会改变吗？</p>
-          <p className="text-slate-400">核对缺失值、分组相关和前两个主成分的累计解释率。分别用奇异值分解和特征值分解复算。</p>
+        </div>:sample?<div className="p-4 rounded-xl border space-y-2.5 leading-5" style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-subtle)' }}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-semibold" style={{ color: 'var(--dl-text)' }}>The R Journal · 2022 · 企鹅测量数据 (Horst et al.)</p>
+            {!train&&cacheStatus&&<span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11.5px] ${cacheStatus.available?'bg-teal-500/14 text-teal-300 border-teal-500/35':'bg-rose-500/14 text-rose-300 border-rose-500/35'}`}>
+              {cacheStatus.available?<ShieldCheck size={13}/>:<ShieldAlert size={13}/>}
+              {cacheStatus.available?'已验 SHA-256 离线缓存就绪':cacheStatus.state==='missing'?'缓存缺失':'缓存已损坏'}
+            </span>}
+          </div>
+          {train?<p style={{ color: 'var(--dl-text-secondary)' }}>使用四列测量数据预测企鹅物种。该分类实验用于验证训练流程，属于扩展基线。</p>:<>
+          <p className="text-sm" style={{ color: 'var(--dl-text-secondary)' }}>核对缺失值（19/2,752）、分组相关方向与前两主成分累计解释率（论文宣称 88.15%），并分别用 SVD 与特征值分解两路复算。</p>
+          <label className="flex items-start gap-2 rounded-xl border p-2.5 cursor-pointer" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}>
+            <input type="checkbox" className="mt-0.5" checked={offlineCache} onChange={e=>{setOfflineCache(e.target.checked);if(e.target.checked)setCloud(false)}}/>
+            <span className="text-[12.5px] leading-snug" style={{ color: 'var(--dl-text)' }}>
+              <strong>仅离线使用已验证本机缓存（不联网）</strong>
+              <span className="block text-[11.5px] mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
+                {cacheStatus?cacheStatus.reason:'仅使用通过 SHA-256 校验的本地公开固定样本；缓存缺失或损坏时明确停止，绝不悄悄联网或伪造输出。'}
+              </span>
+            </span>
+          </label>
           </>}
-          <p className="text-slate-400">优先使用已校验的本机 PDF 和 CSV，缺少时从期刊与作者的公开仓库下载。</p>
-          <a className="inline-block text-sky-300 hover:underline" target="_blank" rel="noreferrer" href="https://journal.r-project.org/articles/RJ-2022-020/">查看原文 ↗</a>
+          <div className="flex flex-wrap items-center gap-3 text-[12.5px]">
+            <a className="inline-block hover:underline" style={{ color: 'var(--dl-accent)' }} target="_blank" rel="noreferrer" href={cacheStatus?.paper_official_url || 'https://journal.r-project.org/articles/RJ-2022-020/'}>Horst 等论文 ↗</a>
+            <a className="inline-block hover:underline" style={{ color: 'var(--dl-accent)' }} target="_blank" rel="noreferrer" href={cacheStatus?.data_official_url || 'https://allisonhorst.github.io/palmerpenguins/'}>palmerpenguins 数据 ↗</a>
+          </div>
         </div>:<>
-          <div className="flex gap-3 items-center">
-            <label className="cursor-pointer px-3 py-2 rounded-lg bg-slate-800 text-sky-200">{auto?'上传 PDF、表格或 ZIP':vision?'上传 PDF 或 ZIP':'上传 PDF 或数据表'}
+          <div className="flex flex-wrap gap-3 items-center">
+            <label className="cursor-pointer px-3 py-2 rounded-xl border font-medium hover:bg-[var(--dl-hover)]" style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text)' }}>{auto?'上传 PDF、表格或 ZIP':vision?'上传 PDF 或 ZIP':'上传 PDF 或数据表'}
               <input type="file" multiple accept={auto?'.pdf,.csv,.tsv,.zip':vision?'.pdf,.zip':'.pdf,.csv,.tsv'} className="hidden" onChange={upload}/>
             </label>
-            <span className="text-slate-400">文本 PDF ≤ 32 MiB、250 页 · CSV / TSV ≤ 16 MiB</span>
+            <span className="text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>文本 PDF ≤ 32 MiB、250 页 · CSV / TSV ≤ 16 MiB</span>
           </div>
           {pdfs.length>0&&<label className="block">论文 PDF
             <select value={paper} className={field} onChange={e=>setPdf(e.target.value)}>
@@ -181,9 +211,9 @@ export function ReplicationLab({files,initialURL,hasModel,busy,candidate,close,u
             </div>}
             {method==='pearson'&&<label className="block">分组列（可选）<input className={field} value={group} onChange={e=>setGroup(e.target.value)}/></label>}
           </>}
-          <p className="text-slate-400">识别后请对照原图核实数字和公式。只核对所选指标。</p>
+          <p className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>识别后请对照原图核实数字和公式。只核对所选指标。</p>
         </>}
-        {train&&<div className="rounded-xl border border-teal-700/50 p-4 bg-teal-950/20 space-y-3">
+        {train&&<div className="rounded-xl border p-4 space-y-3" style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-subtle)' }}>
           <div className="grid grid-cols-3 gap-3">
             <label>训练设备<select className={field} value={device} onChange={e=>setDevice(e.target.value as LabPlan['device'])}>
               <option value="cpu">CPU</option><option value="cuda">GPU · CUDA</option>
@@ -205,7 +235,7 @@ export function ReplicationLab({files,initialURL,hasModel,busy,candidate,close,u
           </div>
           <p className="text-slate-400 leading-5">{media?'与线性基线同划分 · 1 至 30 轮 · 导出逐样本预测和混淆矩阵。':'与线性模型使用相同的两组留出样本 · 最多 5 万行。'}{media||sample||task==='classification'?'报告准确率和宏平均 F1。':'报告 RMSE 和 MAE。'}{architecture!=='mlp'?'保存权重并用 CPU 复核预测。':'导出权重和标准化参数。'}</p>
         </div>}
-        <div className="space-y-2.5 border-t border-slate-800 pt-3">
+        <div className="space-y-2.5 border-t pt-3" style={{ borderColor: 'var(--dl-border)' }}>
           {model&&<label className="flex items-center gap-2"><input type="checkbox" checked={sensitivity} onChange={e=>setSensitivity(e.target.checked)}/>比较不同缺失值处理策略</label>}
           <label className="flex items-center gap-2"><input type="checkbox" checked={pause} onChange={e=>setPause(e.target.checked)}/>制定计划后暂停，先查看原文位置</label>
           {model&&<label className="flex items-center gap-2"><input type="checkbox" disabled={!hasModel} checked={hasModel&&cloud} onChange={e=>setCloud(e.target.checked)}/>额外请求云端审阅一次，仅发送汇总数字和方法名，限流时保留本机结论</label>}

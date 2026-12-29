@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import time
@@ -80,6 +81,12 @@ def options(params: dict, call_limit: int) -> dict:
         "min_interval": integer("min_interval", 0, 0, 300),
         "table_only": params.get("table_only") is True,
         "pause_after_plan": params.get("pause_after_plan") is True,
+        "replication_grounded": params.get("replication_grounded") is True,
+        "controlled_small_model": params.get("controlled_small_model") is True,
+        "project_id": str(params.get("project_id") or ""),
+        "source_replication_run_id": str(params.get("source_replication_run_id") or ""),
+        "grounded_evidence_hashes": dict(params.get("grounded_evidence_hashes") or {}),
+        "pre_review_remediation": bool(params.get("pre_review_remediation", True)),
     }
 
 
@@ -104,8 +111,11 @@ def reserve_call(state: ActiveRunState, attempt: int):
 def tool_allowed(progress: dict, name: str) -> bool:
     if not progress:
         return True
-    if progress.get("table_only") and name not in READ_ONLY | {"profile_table"}:
-        return False
+    if progress.get("table_only"):
+        if progress.get("phase") in {"plan", "deliver"}:
+            return False
+        if name not in READ_ONLY | {"profile_table"}:
+            return False
     if progress.get("unattended") and name not in {*DATABASE_TOOLS, "search_literature"}:
         return False
     if progress["phase"] in {"plan", "review", "deliver"}:
@@ -124,7 +134,8 @@ def file_stamp(executor, path):
         target = resolve_safe_path(executor.workspace_root, path)
         if target.is_file():
             stat = target.stat()
-            return {"path": path, "bytes": stat.st_size, "modified_ns": stat.st_mtime_ns}
+            sha = hashlib.sha256(target.read_bytes()).hexdigest() if stat.st_size <= 8 * 1024 * 1024 else ""
+            return {"path": path, "bytes": stat.st_size, "modified_ns": stat.st_mtime_ns, "sha256": sha}
     except (ValueError, OSError):
         pass
     return None
@@ -164,12 +175,84 @@ def collect(state):
 
 
 def cites_changed_file(parts, refs, executor):
-    return any(part.get("evidence_id") in refs and part.get("file")
-               and file_stamp(executor, part["file"]["path"]) != part["file"] for part in parts)
+    for part in parts:
+        if part.get("evidence_id") in refs and part.get("file"):
+            recorded = part["file"]
+            live = file_stamp(executor, recorded["path"])
+            if not live:
+                return True
+            if recorded.get("sha256"):
+                if live.get("sha256") != recorded["sha256"]:
+                    return True
+            elif (live.get("bytes"), live.get("modified_ns")) != (recorded.get("bytes"), recorded.get("modified_ns")):
+                return True
+    return False
+
+
+def summarize_http_concurrency(telemetry: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute real HTTP concurrency & overlap strictly from recorded [t_start, t_end] intervals."""
+    valid = [
+        r for r in (telemetry or [])
+        if isinstance(r, dict)
+        and isinstance(r.get("t_start"), (int, float))
+        and isinstance(r.get("t_end"), (int, float))
+        and float(r["t_end"]) >= float(r["t_start"])
+    ]
+    if not valid:
+        return {
+            "total_recorded_calls": 0,
+            "http_overlap_detected": False,
+            "max_concurrent_http": 0,
+            "max_overlap_ms": 0.0,
+            "overlapping_pairs": [],
+        }
+    events: list[tuple[float, int]] = []
+    for r in valid:
+        events.append((float(r["t_start"]), 1))
+        events.append((float(r["t_end"]), -1))
+    # End (-1) before start (+1) at identical timestamps so back-to-back calls aren't miscounted as overlap
+    events.sort(key=lambda e: (e[0], e[1]))
+    cur = 0
+    peak = 0
+    for _t, delta in events:
+        cur += delta
+        if cur > peak:
+            peak = cur
+
+    max_overlap_ms = 0.0
+    pairs: list[dict[str, Any]] = []
+    for i in range(len(valid)):
+        a = valid[i]
+        for j in range(i + 1, len(valid)):
+            b = valid[j]
+            ov = min(float(a["t_end"]), float(b["t_end"])) - max(float(a["t_start"]), float(b["t_start"]))
+            if ov > 0.001:
+                ov_ms = round(ov * 1000.0, 1)
+                if ov_ms > max_overlap_ms:
+                    max_overlap_ms = ov_ms
+                pairs.append(
+                    {
+                        "seq_a": a.get("seq"),
+                        "seq_b": b.get("seq"),
+                        "role_a": a.get("role") or a.get("task_id") or a.get("phase") or "unknown",
+                        "role_b": b.get("role") or b.get("task_id") or b.get("phase") or "unknown",
+                        "overlap_ms": ov_ms,
+                    }
+                )
+    return {
+        "total_recorded_calls": len(valid),
+        "http_overlap_detected": peak >= 2 and max_overlap_ms > 0.0,
+        "max_concurrent_http": peak,
+        "max_overlap_ms": max_overlap_ms,
+        "overlapping_pairs": pairs[:20],
+    }
 
 
 def evaluate(text: str, state: ActiveRunState, executor) -> dict:
-    matches = re.findall(r"(?im)^\s*VERDICT:\s*(PASS|REVISE|BLOCKED)\s*$", text)
+    matches = re.findall(
+        r"(?im)^\s*(?:[-*•]\s*)?(?:\*\*)?VERDICT(?:\*\*)?\s*:(?:\*\*)?\s*(?:\*\*)?(PASS|REVISE|BLOCKED)(?:\*\*)?\s*$",
+        text,
+    )
     verdict = matches[0].upper() if len(matches) == 1 else "UNVERIFIED"
     cited = list(dict.fromkeys(re.findall(r"(?<![a-zA-Z0-9_])E[1-9]\d*(?![a-zA-Z0-9_])", text)))
     available = {p["evidence_id"]: p for p in collect(state)}
@@ -177,7 +260,10 @@ def evaluate(text: str, state: ActiveRunState, executor) -> dict:
     current = state.progress["round"]
     checks = []
     for i, item in enumerate(state.progress.get("checklist", []), 1):
-        lines = re.findall(rf"(?im)^CHECK {i}:[ \t]*(PASS|REVISE|BLOCKED)\b([^\n]*)", text)
+        lines = re.findall(
+            rf"(?im)^\s*(?:[-*•]\s*)?(?:\*\*)?CHECK[ \t]+{i}(?:\*\*)?\s*:(?:\*\*)?[ \t]*(?:\*\*)?(PASS|REVISE|BLOCKED)(?:\*\*)?\b([^\n]*)",
+            text,
+        )
         result, detail = lines[0] if len(lines) == 1 else ("UNVERIFIED", "")
         refs = re.findall(r"\bE[1-9]\d*\b", detail)
         if result.upper() == "PASS" and (not refs or any(ref not in available for ref in refs)
@@ -277,11 +363,55 @@ def finish(state, executor, steps, text):
     entries = [{"id": part["evidence_id"], "round": part["round"], "tool": part["name"],
                 "file": part.get("file"), "stage": part["stage"], "input": part["input"],
                 "output": part["output"], "records":part.get("records")} for part in collect(state)]
+    telemetry = list(p.get("call_telemetry") or [])
+    http_concurrency = summarize_http_concurrency(telemetry)
+    last_cv = None
+    if p.get("reviews"):
+        last_cv = p["reviews"][-1].get("claim_verification")
     manifest = {**p, "status": status, "phase": "done", "reason": reason, "activity": reason,
                 "tasks": [t for t in state.parts if t.get("type") == "parallel_task"],
                 "stages": [{key: a.get(key) for key in ("id", "agent", "model", "label", "round", "seconds")} for a in steps],
+                "call_telemetry": telemetry, "http_concurrency": http_concurrency,
+                "claim_verification": last_cv,
+                "gaps": list((last_cv or {}).get("gaps") or []),
+                "remediation": p.get("remediation"),
                 "files": verified_files(executor), "evidence": entries}
-    body = [f"# 研究报告\n\n**{reason}**", text, "## 工具证据"]
+    body = [f"# 研究报告\n\n**{reason}**", text]
+    if isinstance(last_cv, dict):
+        body.append(
+            "## 独立规则逐条核验摘要\n"
+            f"- 模型原始总判定：`{last_cv.get('model_verdict', 'UNVERIFIED')}` · "
+            f"规则独立裁定：`{last_cv.get('rule_verdict', 'REJECTED')}` · "
+            f"生效终态：`{last_cv.get('effective_verdict', 'UNVERIFIED')}`"
+        )
+        if last_cv.get("gaps"):
+            body.append(
+                "### 规则拦截与可操作缺口\n"
+                + "\n".join(
+                    f"- `{g.get('code')}` (条款 {g.get('check_index') or '-'}): {g.get('detail')} → 建议：{g.get('actionable_hint')}"
+                    for g in last_cv["gaps"][:12]
+                )
+            )
+    rem = p.get("remediation")
+    if isinstance(rem, dict) and (rem.get("actions") or rem.get("stop_reason") or rem.get("researcher_todo")):
+        rem_lines = [
+            "## 有界补证与局部返工记录",
+            f"- 触发补证：`{bool(rem.get('triggered'))}` · 追加轮次：`{rem.get('extra_rounds_used', 0)}/{rem.get('max_extra_rounds', 1)}` · "
+            f"复用角色：`{', '.join(rem.get('reused_workers') or []) or '无'}` · 重跑角色：`{', '.join(rem.get('rerun_workers') or []) or '无'}`",
+        ]
+        if rem.get("stop_reason"):
+            rem_lines.append(f"- 停止原因：`{rem['stop_reason']}`")
+        for act in rem.get("actions") or []:
+            rem_lines.append(
+                f"- [{act.get('action_id')}] ({act.get('stage')} · {act.get('action_type')} · {act.get('status')}) "
+                f"缺口={','.join(act.get('gap_codes') or []) or '无'} · 新增证据={','.join(act.get('added_evidence_ids') or []) or '无'} · {act.get('detail', '')}"
+            )
+        if rem.get("researcher_todo"):
+            rem_lines.append("### 待研究者处理事项")
+            for td in rem["researcher_todo"]:
+                rem_lines.append(f"- **{td.get('title')}** (`{td.get('code')}`): {td.get('detail')} —— 待补材料：{td.get('required_material')}")
+        body.append("\n".join(rem_lines))
+    body.append("## 工具证据")
     for e in entries:
         source = ((e["file"] or {}).get("path") or e["input"].get("doi") or e["input"].get("query") or "")
         body.append(f"- [{e['id']}] 第 {e['round']} 轮 · {e['tool']} {source}")
@@ -289,8 +419,10 @@ def finish(state, executor, steps, text):
         body.append("## 子任务调度")
         for t in manifest["tasks"]:
             deps = "、".join(t["depends_on"]) or "无"
+            pf = t.get("prior_failures") or []
+            pf_note = f" · 历史失败({len(pf)}次)：{pf[-1].get('reason', '')[:80]}" if pf else ""
             body.append(f"- 第 {t['round']} 轮 · {t['task_id']} {t['name']} · 依赖 {deps} · "
-                        f"{t['status']} · {t.get('seconds',0)} 秒 {t.get('reason','')}")
+                        f"{t['status']} · {t.get('seconds',0)} 秒 {t.get('reason','')}{pf_note}")
     body.extend(["", "## 本次已核对文件", *[f"- {f['path']} ({f['bytes']} B)" for f in manifest["files"]]])
     log = "\n\n".join(f"## {a['label']}\n\n{a['model']} · {a['seconds']} 秒\n\n{a['result']}" for a in steps)
     folder = executor.save_bundle("runs", {
@@ -299,9 +431,66 @@ def finish(state, executor, steps, text):
         "manifest.json": json.dumps(manifest, ensure_ascii=False, indent=2),
     })
     artifact_events(state, executor.created_artifacts[-3:])
-    publish(state, status=status, activity=reason, phase="done", folder=folder)
+    publish(state, status=status, activity=reason, phase="done", folder=folder, last_error="")
     state.status = status
     return text if passed else f"**{reason}**\n\n{text}"
+
+
+def write_failure_manifest(state: ActiveRunState, executor: ToolExecutor, error_message: str, status: str = "error") -> str:
+    """Persist full diagnostic manifest.json (tasks, stages, telemetry, evidence) when a run fails or stops."""
+    p = state.progress
+    if not p:
+        return ""
+    entries = [
+        {
+            "id": part["evidence_id"],
+            "round": part["round"],
+            "tool": part["name"],
+            "file": part.get("file"),
+            "stage": part.get("stage"),
+            "input": part.get("input"),
+            "output": part.get("output"),
+            "records": part.get("records"),
+        }
+        for part in collect(state)
+    ]
+    telemetry = list(p.get("call_telemetry") or [])
+    http_concurrency = summarize_http_concurrency(telemetry)
+    stages_list = [
+        {key: a.get(key) for key in ("id", "agent", "model", "label", "round", "seconds", "status")}
+        for a in state.parts
+        if a.get("type") == "agent_stage"
+    ]
+    tasks_list = [t for t in state.parts if t.get("type") == "parallel_task"]
+    manifest = {
+        **p,
+        "status": status,
+        "reason": "已停止" if status == "stopped" else "执行异常",
+        "error": str(error_message or "")[:1200],
+        "tasks": tasks_list,
+        "stages": stages_list,
+        "call_telemetry": telemetry,
+        "http_concurrency": http_concurrency,
+        "files": verified_files(executor),
+        "evidence": entries,
+    }
+    err_md = (
+        f"# 研究异常记录 · {p.get('run_id', '')}\n\n"
+        f"- **状态**：`{status}`（阶段 `{p.get('phase', '')}`，第 `{p.get('round', 1)}` 轮）\n"
+        f"- **异常原因**：{str(error_message or '')[:800]}\n"
+        f"- **已记录子任务**：{len(tasks_list)} 个\n"
+        f"- **已登记工具证据**：{len(entries)} 条\n"
+    )
+    folder = executor.save_bundle(
+        "runs",
+        {
+            "manifest.json": json.dumps(manifest, ensure_ascii=False, indent=2),
+            "error-report.md": err_md,
+        },
+    )
+    artifact_events(state, executor.created_artifacts[-2:])
+    publish(state, folder=folder, last_error=str(error_message or "")[:500], save=False)
+    return folder
 
 
 async def run(*, state: ActiveRunState, executor: ToolExecutor, mode: str, params: dict,
@@ -316,7 +505,8 @@ async def run(*, state: ActiveRunState, executor: ToolExecutor, mode: str, param
             "parallel": use_graph, **scheduling,
             "type": "research_progress", "id": "research_progress", "mode": mode,
             "run_id": state.run_id, "model": state.model, "status": "running", "calls": 0,
-            "round": 1, "reviews": [], "phase": "prepare" if mode == "discovery" else "plan",
+            "round": 1, "reviews": [],
+            "phase": "plan" if (mode != "discovery" or params.get("skip_prepare") is True) else "prepare",
             "pause_requested": False, "outcome": "", **options(params, limit),
         }
         if params.get("replication"):
@@ -349,6 +539,8 @@ async def run(*, state: ActiveRunState, executor: ToolExecutor, mode: str, param
             model = "本机题录规则"
         if p.get("replication"):
             model = "本机计算" if phase!="review" else "本机复核"
+        if phase == "prepare" and p.get("replication_grounded") and p.get("controlled_small_model"):
+            model = "本机只读工具"
         part = {"type": "agent_stage", "agent": role, "label": label, "model": model,
                 "id": "stage_" + prefix, "status": "running", "round": current}
         event_bus.upsert_part(state.conversation_id, part)
@@ -360,6 +552,9 @@ async def run(*, state: ActiveRunState, executor: ToolExecutor, mode: str, param
             elif p.get("replication"):
                 from . import replication
                 answer = await replication.stage(state, executor)
+            elif phase == "prepare" and p.get("replication_grounded") and p.get("controlled_small_model"):
+                from . import replication_research
+                answer = await replication_research.prepare_evidence_stage(state, executor)
             else:
                 answer = await perform(prefix, context, instruction)
             if phase == "plan" and p.get("parallel") and not p.get("graph"):
@@ -381,18 +576,38 @@ async def run(*, state: ActiveRunState, executor: ToolExecutor, mode: str, param
         if phase == "deliver":
             return finish(state, executor, completed, answer)
         if phase == "review":
-            review = evaluate(answer, state, executor)
-            if p.get("incomplete") and review["verdict"] == "PASS":
-                review["verdict"] = "UNVERIFIED"
-            p["reviews"] = [*p["reviews"], review]
-            verdict = review["verdict"]
-            if verdict == "REVISE" and current < p["max_rounds"]:
-                p.update(phase="work", round=current + 1)
+            if p.get("parallel"):
+                parallel.recompute_round_incomplete(state, current)
+            if p.get("replication_grounded"):
+                from . import claim_verification, evidence_remediation
+                raw_rev_obj = p.pop("_last_review_raw_obj", None)
+                review = claim_verification.evaluate_grounded_review(
+                    answer, state, executor, raw_review_obj=raw_rev_obj
+                )
+                if p.get("incomplete") and review["verdict"] == "PASS":
+                    review["verdict"] = "UNVERIFIED"
+                p["reviews"] = [*p["reviews"], review]
+                rem_decision = await evidence_remediation.handle_post_review_remediation(state, executor, review)
+                if rem_decision["should_rework"]:
+                    p.update(phase="work", round=rem_decision["next_round"])
+                else:
+                    outcome = rem_decision["outcome"] or {"PASS": "passed", "BLOCKED": "blocked", "REVISE": "round_limit"}.get(review["verdict"], "unverified")
+                    if p.get("incomplete") and outcome != "blocked":
+                        outcome = "dependencies"
+                    p.update(phase="deliver", outcome=outcome)
             else:
-                outcome = {"PASS": "passed", "BLOCKED": "blocked", "REVISE": "round_limit"}.get(verdict, "unverified")
-                if p.get("incomplete"):
-                    outcome = "dependencies"
-                p.update(phase="deliver", outcome=outcome)
+                review = evaluate(answer, state, executor)
+                if p.get("incomplete") and review["verdict"] == "PASS":
+                    review["verdict"] = "UNVERIFIED"
+                p["reviews"] = [*p["reviews"], review]
+                verdict = review["verdict"]
+                if verdict == "REVISE" and current < p["max_rounds"]:
+                    p.update(phase="work", round=current + 1)
+                else:
+                    outcome = {"PASS": "passed", "BLOCKED": "blocked", "REVISE": "round_limit"}.get(verdict, "unverified")
+                    if p.get("incomplete"):
+                        outcome = "dependencies"
+                    p.update(phase="deliver", outcome=outcome)
         else:
             p["phase"] = {"prepare": "plan", "plan": "work", "work": "review"}[phase]
         publish(state, save=True)

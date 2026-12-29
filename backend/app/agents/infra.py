@@ -22,12 +22,20 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .. import storage
-from ..config import RUNTIME_DIR, ensure_directories
+from .. import config, storage
 
-_VAULT_KEY_PATH = RUNTIME_DIR / ".vault.key"
 _SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 _SECRET_REF_RE = re.compile(r"\$\{SECRET:([A-Z][A-Z0-9_]{1,63})\}")
+
+
+def _runtime_dir() -> Path:
+    runtime_dir = Path(config.RUNTIME_DIR)
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    return runtime_dir
+
+
+def _vault_key_path() -> Path:
+    return _runtime_dir() / ".vault.key"
 
 # Pricing table in USD per 1M tokens: (input_per_1M, output_per_1M)
 _MODEL_PRICING: list[tuple[str, float, float]] = [
@@ -64,15 +72,17 @@ HOOK_EVENT_CATALOG = [
 # ---- 1. Write-Only Secrets Vault ----
 
 def _load_or_create_vault_key() -> bytes:
-    ensure_directories()
-    if _VAULT_KEY_PATH.is_file():
-        raw = _VAULT_KEY_PATH.read_bytes()
+    config.ensure_directories()
+    key_path = _vault_key_path()
+    if key_path.is_file():
+        raw = key_path.read_bytes()
         if len(raw) >= 32:
             return raw[:32]
     key = py_secrets.token_bytes(32)
-    _VAULT_KEY_PATH.write_bytes(key)
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    key_path.write_bytes(key)
     try:
-        os.chmod(_VAULT_KEY_PATH, 0o600)
+        os.chmod(key_path, 0o600)
     except Exception:
         pass
     return key
@@ -328,7 +338,7 @@ async def run_lifecycle_hooks(
     results: list[dict[str, Any]] = []
     blocked = False
     block_reason = ""
-    work_dir = str(cwd) if cwd and Path(cwd).is_dir() else str(RUNTIME_DIR)
+    work_dir = str(cwd) if cwd and Path(cwd).is_dir() else str(_runtime_dir())
 
     for hook in hooks:
         matcher = (hook.get("matcher") or "").strip()
@@ -363,7 +373,7 @@ async def test_lifecycle_hook(hook_id: str) -> dict[str, Any]:
         "tool": "run_python",
         "timestamp": time.time(),
     }
-    res = await _exec_single_hook(hook, sample_payload, str(RUNTIME_DIR))
+    res = await _exec_single_hook(hook, sample_payload, str(_runtime_dir()))
     return {"result": res, "hook": storage.get_lifecycle_hook(hook_id)}
 
 

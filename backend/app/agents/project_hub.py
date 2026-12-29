@@ -115,7 +115,318 @@ DEFAULT_SUBMISSION_CHECKLIST: list[dict[str, Any]] = [
 ]
 
 VALID_CARD_TYPES = {"verified_finding", "literature_evidence", "failure_lesson", "method_decision"}
-VALID_CARD_STATUSES = {"active", "superseded", "deprecated"}
+VALID_CARD_STATUSES = {"active", "candidate", "rejected", "superseded", "deprecated"}
+PATCHABLE_CARD_STATUSES = {"active", "superseded", "deprecated"}
+VALID_REVIEW_DECISIONS = {"confirm", "reject"}
+
+
+class KnowledgeStateConflictError(ValueError):
+    """Raised when a knowledge card review or mutation conflicts with its current state or revision."""
+
+
+def is_confirmed_active_card(card: dict[str, Any]) -> bool:
+    """Only confirmed verified_findings and active regular categories count as verified/active memory."""
+    if card.get("status") != "active":
+        return False
+    if card.get("card_type") == "verified_finding":
+        return card.get("review_state") == "confirmed"
+    return True
+
+
+def list_active_verified_cards(
+    project_id: str = "default",
+    *,
+    card_type: str | None = None,
+    query: str = "",
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    raw = storage.list_knowledge_cards(project_id, card_type=card_type, status="active", query=query, limit=limit)
+    return [c for c in raw if is_confirmed_active_card(c)]
+
+
+def _verification_source_label(card: dict[str, Any]) -> str:
+    vsrc = str(card.get("verification_source") or "").strip()
+    rstate = str(card.get("review_state") or "").strip()
+    reviewed_by = str(card.get("reviewed_by") or "").strip()
+    if rstate == "rejected":
+        return "人工复核驳回"
+    if vsrc == "manual_review":
+        return "人工复核确认" if rstate == "confirmed" else "人工复核"
+    if vsrc == "manual_create":
+        return "研究员手动沉淀"
+    if vsrc == "mission_manual_verdict":
+        return "冲刺人工裁定通过"
+    if vsrc == "mission_llm_blind":
+        model = reviewed_by[len("llm_blind:") :] if reviewed_by.startswith("llm_blind:") else ""
+        return f"模型盲审通过 ({model})" if model else "模型盲审通过"
+    labels = {
+        "auto_tool": "脚本输出候选（待复核）",
+        "auto_brainstorm": "头脑风暴候选（待复核）",
+        "auto_figure": "图件推断候选（待复核）",
+        "auto_distill": "AI 提炼候选（待复核）",
+        "legacy_auto_unreviewed": "旧库自动来源（待复核）",
+    }
+    if vsrc in labels:
+        return labels[vsrc]
+    return str(card.get("source_label") or card.get("source_type") or "项目沉淀")
+
+
+def _resolve_card_source_nav(card: dict[str, Any]) -> dict[str, Any]:
+    """Validate whether source_id points to an existing navigable record in the same project."""
+    pid = str(card.get("project_id") or "default")
+    stype = str(card.get("source_type") or "").strip()
+    sid = str(card.get("source_id") or "").strip()
+
+    if stype == "manual":
+        return {"can_jump": False, "kind": "none", "target_id": "", "label": "手动沉淀", "reason": "研究员手动沉淀记录，无外部源页面。"}
+    if stype == "ai_metabolism":
+        return {"can_jump": False, "kind": "none", "target_id": "", "label": "AI 跨会话提炼", "reason": "AI 跨会话综合提炼，无单一源会话可跳转。"}
+    if not sid:
+        return {"can_jump": False, "kind": "none", "target_id": "", "label": "无跳转来源", "reason": "未记录可回看的真实来源 ID。"}
+
+    if stype in {"conversation", "cli_agent", "literature_search", "roundtable"}:
+        conv = storage.get_conversation(sid)
+        if conv and (conv.get("project_id") or "default") == pid:
+            return {"can_jump": True, "kind": "conversation", "target_id": sid, "label": "回看源会话", "reason": ""}
+        return {"can_jump": False, "kind": "none", "target_id": "", "label": "源会话不可用", "reason": "原会话不存在或已删除，无法跳转。"}
+
+    if stype == "brainstorm":
+        from . import brainstorm as bs_mod
+
+        sess = bs_mod.get_session(sid)
+        if sess and (sess.get("project_id") or "default") == pid:
+            return {"can_jump": True, "kind": "brainstorm", "target_id": sid, "label": "回看头脑风暴", "reason": ""}
+        return {"can_jump": False, "kind": "none", "target_id": "", "label": "头脑风暴不可用", "reason": "原头脑风暴会话不存在或已删除，无法跳转。"}
+
+    if stype in {"paper_figure", "paper_bib", "paper_review"}:
+        paper = storage.get_paper_project(sid)
+        if paper and (paper.get("project_id") or "default") == pid:
+            tab = "figures" if stype == "paper_figure" else "audit"
+            lbl = "回看论文图件" if stype == "paper_figure" else "回看论文核验"
+            return {"can_jump": True, "kind": "paper", "target_id": sid, "paper_tab": tab, "label": lbl, "reason": ""}
+        return {"can_jump": False, "kind": "none", "target_id": "", "label": "论文项目不可用", "reason": "原论文项目不存在或已删除，无法跳转。"}
+
+    if stype == "mission":
+        mission = storage.get_mission(sid)
+        if mission and (mission.get("project_id") or "default") == pid:
+            return {"can_jump": True, "kind": "mission", "target_id": sid, "label": "查看科研冲刺", "reason": ""}
+        return {"can_jump": False, "kind": "none", "target_id": "", "label": "科研冲刺不可用", "reason": "原科研冲刺不存在或已删除，无法跳转。"}
+
+    return {"can_jump": False, "kind": "none", "target_id": "", "label": "无法跳转", "reason": f"来源类型（{stype or '未知'}）不支持直接跳转。"}
+
+
+def _compute_card_allowed_actions(card: dict[str, Any]) -> dict[str, bool]:
+    is_finding = card.get("card_type") == "verified_finding"
+    st = str(card.get("status") or "active")
+    rstate = str(card.get("review_state") or "")
+    reviewable = is_finding or st in {"candidate", "rejected"}
+    return {
+        "can_confirm": bool(reviewable and not (st == "active" and rstate == "confirmed")),
+        "can_reject": bool(reviewable and not (st == "rejected" and rstate == "rejected")),
+        "can_archive": st in {"active", "candidate"},
+        "can_restore": bool(st in {"superseded", "deprecated"} and (not is_finding or rstate == "confirmed")),
+        "can_pin": st == "active" and (not is_finding or rstate == "confirmed"),
+        "can_edit_type_to_finding": is_finding,
+    }
+
+
+def enrich_knowledge_card(card: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **card,
+        "verification_source_label": _verification_source_label(card),
+        "source_nav": _resolve_card_source_nav(card),
+        "allowed_actions": _compute_card_allowed_actions(card),
+    }
+
+
+def list_knowledge_cards_enriched(
+    project_id: str,
+    *,
+    card_type: str = "all",
+    status: str = "active",
+    query: str = "",
+    limit: int = 200,
+    strict: bool = True,
+) -> list[dict[str, Any]]:
+    pid = resolve_project_id(project_id, strict=strict)
+    if status != "all" and status not in VALID_CARD_STATUSES:
+        raise ValueError(f"不支持的知识卡状态筛选：{status}")
+    if status == "active":
+        cards = list_active_verified_cards(pid, card_type=card_type, query=query, limit=limit)
+    else:
+        cards = storage.list_knowledge_cards(pid, card_type=card_type, status=status, query=query, limit=limit)
+    return [enrich_knowledge_card(c) for c in cards]
+
+
+def create_manual_knowledge_card(
+    project_id: str,
+    *,
+    card_type: str,
+    title: str,
+    summary: str = "",
+    evidence: str = "",
+    avoid_rule: str = "",
+    doi_or_ref: str = "",
+    confidence: float = 0.85,
+    pinned: bool = False,
+    tags: list[str] | None = None,
+    metrics: list[float] | None = None,
+) -> dict[str, Any]:
+    pid = resolve_project_id(project_id, strict=True)
+    if card_type not in VALID_CARD_TYPES:
+        raise ValueError(f"不支持的知识卡类型：{card_type}")
+    resolved_metrics = list(metrics or []) or _extract_metrics_from_text(f"{title} {summary} {evidence}")
+    is_finding = card_type == "verified_finding"
+    now = time.time()
+    card, _ = storage.upsert_knowledge_card(
+        project_id=pid,
+        card_type=card_type,
+        title=title,
+        summary=summary,
+        evidence=evidence,
+        avoid_rule=avoid_rule,
+        doi_or_ref=doi_or_ref,
+        source_type="manual",
+        source_id="",
+        source_label="研究员手动沉淀",
+        confidence=confidence,
+        status="active",
+        pinned=pinned,
+        tags=tags or [],
+        metrics=resolved_metrics,
+        verification_source="manual_create",
+        review_state="confirmed" if is_finding else "not_required",
+        reviewed_by="researcher" if is_finding else "",
+        reviewed_at=now if is_finding else 0.0,
+        review_note="研究员手动沉淀" if is_finding else "",
+    )
+    sync_project_knowledge_ledger(pid)
+    return {"card": enrich_knowledge_card(card), "pipeline": compute_project_pipeline(pid)}
+
+
+def update_knowledge_card_guarded(
+    project_id: str,
+    card_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Update non-review metadata on a knowledge card while blocking any review-bypass via generic PATCH."""
+    pid = resolve_project_id(project_id, strict=True)
+    existing = storage.get_knowledge_card(card_id)
+    if not existing or existing["project_id"] != pid:
+        raise LookupError("找不到该知识卡片。")
+
+    data = dict(payload)
+    expected_rev = data.pop("expected_revision", None)
+    if expected_rev is not None and int(expected_rev) != int(existing["revision"]):
+        raise KnowledgeStateConflictError("该知识卡已被更新（页面状态已过期），请刷新后重试。")
+
+    if "card_type" in data:
+        next_type = str(data["card_type"])
+        if next_type not in VALID_CARD_TYPES:
+            raise ValueError(f"不支持的知识卡类型：{next_type}")
+        if next_type == "verified_finding" and existing["card_type"] != "verified_finding":
+            raise KnowledgeStateConflictError("不能通过通用编辑将普通分类改为已确认结论，请通过手动沉淀或专用复核确认。")
+
+    if "status" in data:
+        next_status = str(data["status"])
+        if next_status not in VALID_CARD_STATUSES:
+            raise ValueError(f"不支持的知识卡状态：{next_status}")
+        if next_status in {"candidate", "rejected"}:
+            raise KnowledgeStateConflictError("待审候选与驳回裁定必须通过专用复核接口提交，不可使用通用 PATCH。")
+        cur_status = str(existing["status"])
+        if next_status == "active":
+            if cur_status in {"candidate", "rejected"}:
+                raise KnowledgeStateConflictError("未审核候选或已驳回卡片不能通过通用 PATCH 直接激活，请使用专用复核接口确认。")
+            if existing["card_type"] == "verified_finding" and existing.get("review_state") != "confirmed":
+                raise KnowledgeStateConflictError("未经过有效复核确认的结论不能通过归档恢复绕过审阅，请使用专用复核接口确认。")
+
+    if data.get("pinned") is True:
+        target_status = str(data.get("status") or existing["status"])
+        if target_status != "active" or (
+            existing["card_type"] == "verified_finding" and existing.get("review_state") != "confirmed"
+        ):
+            raise KnowledgeStateConflictError("仅已确认且活跃的知识卡可以置顶注入。")
+
+    if any(k in data for k in ("title", "summary", "evidence")):
+        merged_txt = f"{data.get('title', existing['title'])} {data.get('summary', existing['summary'])} {data.get('evidence', existing['evidence'])}"
+        extracted = _extract_metrics_from_text(merged_txt)
+        if extracted:
+            data["metrics"] = extracted
+
+    updated = storage.update_knowledge_card(card_id, expected_revision=expected_rev, **data)
+    if not updated:
+        raise KnowledgeStateConflictError("该知识卡已被并发修改，请刷新后重试。")
+    sync_project_knowledge_ledger(pid)
+    return {"card": enrich_knowledge_card(updated), "pipeline": compute_project_pipeline(pid)}
+
+
+def review_knowledge_card(
+    project_id: str,
+    card_id: str,
+    *,
+    decision: str,
+    reason: str = "",
+    evidence_note: str = "",
+    expected_revision: int | None = None,
+    expected_status: str | None = None,
+    actor: str = "researcher",
+) -> dict[str, Any]:
+    """Dedicated review endpoint logic for confirming or rejecting knowledge findings with audit history."""
+    pid = resolve_project_id(project_id, strict=True)
+    existing = storage.get_knowledge_card(card_id)
+    if not existing or existing["project_id"] != pid:
+        raise LookupError("找不到该知识卡片。")
+
+    clean_decision = (decision or "").strip().lower()
+    if clean_decision not in VALID_REVIEW_DECISIONS:
+        raise ValueError("不支持的复核裁定，仅支持 confirm 或 reject。")
+
+    clean_reason = (reason or "").strip()[:400]
+    clean_ev = (evidence_note or "").strip()[:400]
+    if not clean_reason and not clean_ev:
+        raise ValueError("请填写复核理由或核验证据说明。")
+
+    if existing["card_type"] != "verified_finding" and existing["status"] not in {"candidate", "rejected"}:
+        raise ValueError("仅待审结论或结论类卡片支持证据复核裁定。")
+
+    if expected_revision is not None and int(expected_revision) != int(existing["revision"]):
+        raise KnowledgeStateConflictError("该知识卡已被其他操作更新（页面状态已过期），请刷新后核对最新裁定。")
+    if expected_status and expected_status != existing["status"]:
+        raise KnowledgeStateConflictError("该知识卡状态已变更（页面状态已过期），请刷新后重试。")
+
+    if clean_decision == "confirm" and existing["status"] == "active" and existing.get("review_state") == "confirmed":
+        raise KnowledgeStateConflictError("该结论已处于确认状态，无需重复确认。")
+    if clean_decision == "reject" and existing["status"] == "rejected" and existing.get("review_state") == "rejected":
+        raise KnowledgeStateConflictError("该结论已处于驳回状态，无需重复驳回。")
+
+    next_status = "active" if clean_decision == "confirm" else "rejected"
+    next_rstate = "confirmed" if clean_decision == "confirm" else "rejected"
+    combined_note = clean_reason or clean_ev
+    history_entry = {
+        "decision": clean_decision,
+        "reason": clean_reason,
+        "evidence_note": clean_ev,
+        "actor": (actor or "researcher").strip()[:80],
+        "source": "manual_review",
+        "prev_status": existing["status"],
+        "next_status": next_status,
+    }
+    updated = storage.apply_knowledge_card_review(
+        card_id,
+        expected_revision=int(existing["revision"]),
+        next_status=next_status,
+        next_review_state=next_rstate,
+        verification_source="manual_review",
+        reviewed_by=(actor or "researcher").strip()[:80],
+        review_note=combined_note,
+        history_entry=history_entry,
+        pinned=False if clean_decision == "reject" else None,
+    )
+    if not updated:
+        raise KnowledgeStateConflictError("该知识卡已被并发复核（页面状态已过期），请刷新查看最新结果。")
+
+    sync_project_knowledge_ledger(pid)
+    return {"card": enrich_knowledge_card(updated), "pipeline": compute_project_pipeline(pid)}
 
 
 def resolve_project_id(project_id: str, *, strict: bool = False) -> str:
@@ -235,26 +546,29 @@ def metabolize_conversation_turn(
             else:
                 updated_count += 1
 
-        # 2. Successful quantitative Python/CLI run with concrete numeric stdout -> Verified Finding!
+        # 2. Successful quantitative Python/CLI run with concrete numeric stdout -> Unreviewed Candidate Finding!
         elif ptype == "tool" and part.get("name") in {"run_python", "profile_table"} and not part.get("error"):
             out = str(part.get("output") or "")
             metrics = _extract_metrics_from_text(out)
             if metrics:
                 snippet = " | ".join(ln.strip() for ln in out.splitlines() if ln.strip() and not ln.startswith("Exit code:"))[:260]
-                title = f"已验证计算观测：{conversation_title[:50]}"
+                title = f"计算观测：{conversation_title[:50]}"
                 card, is_new = storage.upsert_knowledge_card(
                     project_id=pid,
                     card_type="verified_finding",
                     title=title,
-                    summary=snippet or "本地实验/统计脚本已通过执行并返回定量结果。",
+                    summary=snippet or "本地脚本返回定量输出（待人工复核确认）。",
                     evidence=out[:700],
                     source_type="conversation",
                     source_id=conversation_id,
-                    source_label=f"计算验证 · {conversation_title[:36]}",
-                    confidence=0.85,
-                    tags=["auto-metabolized", str(part.get("name"))],
+                    source_label=f"脚本输出候选 · {conversation_title[:36]}",
+                    confidence=0.78,
+                    status="candidate",
+                    tags=["auto-metabolized", "candidate", str(part.get("name"))],
                     metrics=metrics,
                     fingerprint=_fingerprint("verified_finding", title, snippet),
+                    verification_source="auto_tool",
+                    review_state="pending",
                 )
                 if is_new:
                     created_ids.append(card["id"])
@@ -369,7 +683,8 @@ def metabolize_brainstorm_session(sess: dict[str, Any], *, sync_ledger: bool = T
                     source_type="brainstorm",
                     source_id=sess["id"],
                     source_label=f"头脑风暴 · {sess['title'][:36]}",
-                    confidence=0.92 if is_sel else 0.8,
+                    confidence=0.92 if is_sel else 0.76,
+                    status="active" if is_sel else "candidate",
                     pinned=is_sel,
                     tags=["brainstorm", "locked-hypothesis" if is_sel else "top-candidate"],
                     fingerprint=_fingerprint(
@@ -377,6 +692,8 @@ def metabolize_brainstorm_session(sess: dict[str, Any], *, sync_ledger: bool = T
                         str(d.get("title") or ""),
                         str(d.get("hypothesis") or ""),
                     ),
+                    verification_source="brainstorm" if is_sel else "auto_brainstorm",
+                    review_state="not_required" if is_sel else "pending",
                 )
             )
 
@@ -467,11 +784,14 @@ def metabolize_paper_project(paper: dict[str, Any], *, sync_ledger: bool = True)
                     doi_or_ref=fig["label"],
                     source_type="paper_figure",
                     source_id=paper["id"],
-                    source_label=f"论文图件 · {paper['title'][:30]}",
-                    confidence=0.95 if fig.get("data_file_path") else 0.85,
-                    tags=["paper-figure", fig["label"]] + (["csv-grounded"] if fig.get("data_file_path") else []),
+                    source_label=f"论文图件候选 · {paper['title'][:30]}",
+                    confidence=0.88 if fig.get("data_file_path") else 0.78,
+                    status="candidate",
+                    tags=["paper-figure", "candidate", fig["label"]] + (["csv-grounded"] if fig.get("data_file_path") else []),
                     metrics=gt_nums,
                     fingerprint=_fingerprint("verified_finding", f"{paper['id']}|{fig['label']}", summary_txt[:100]),
+                    verification_source="auto_figure",
+                    review_state="pending",
                 )
             )
 
@@ -573,23 +893,26 @@ def metabolize_project_artifacts(project_id: str, *, strict: bool = False) -> di
         "project_id": pid,
         "created": created,
         "updated": updated,
-        "total_active": len(storage.list_knowledge_cards(pid, status="active")),
+        "total_active": len(list_active_verified_cards(pid)),
+        "total_candidates": len(storage.list_knowledge_cards(pid, status="candidate")),
     }
 
 
 async def distill_project_knowledge(project_id: str, model_profile_id: str = "", *, strict: bool = False) -> dict[str, Any]:
     """Run deterministic metabolism first, then optionally use an LLM (Privacy-Shield protected)
-    to synthesize higher-order cross-session insights and flag superseded/redundant cards."""
+    to propose candidate cross-session syntheses strictly from confirmed/active inputs without
+    prematurely superseding active evidence."""
     base = metabolize_project_artifacts(project_id, strict=strict)
     pid = base["project_id"]
-    active_cards = storage.list_knowledge_cards(pid, status="active", limit=60)
+    active_cards = list_active_verified_cards(pid, limit=60)
     if len(active_cards) < 2:
         return {
             **base,
             "distilled_mode": "deterministic_only",
             "new_syntheses": 0,
             "superseded_ids": [],
-            "note": "已同步项目全部会话、头脑风暴与论文资产；当前活跃知识卡少于 2 条，暂无需跨会话深度融合。",
+            "suggested_superseded_ids": [],
+            "note": "已同步项目资产；当前已确认活跃知识卡少于 2 条（未审核候选与驳回卡不参与提炼），暂无需深度融合。",
         }
 
     cfg = load_config()
@@ -601,7 +924,8 @@ async def distill_project_knowledge(project_id: str, model_profile_id: str = "",
             "distilled_mode": "deterministic_only",
             "new_syntheses": 0,
             "superseded_ids": [],
-            "note": "已完成全项目确定性知识代谢；配置对话模型或本地 Ollama 后可进一步执行 AI 跨会话去重与高阶洞察提炼。",
+            "suggested_superseded_ids": [],
+            "note": "已完成全项目确定性知识代谢；配置对话模型或本地 Ollama 后可进一步生成 AI 候选综合结论。",
         }
 
     card_lines = [
@@ -611,9 +935,9 @@ async def distill_project_knowledge(project_id: str, model_profile_id: str = "",
     ]
     prompt = (
         "你是 ProbeLab 项目级知识代谢引擎（Knowledge Metabolism Synthesizer）。\n"
-        "请审视下方同一科研项目跨会话沉淀的活跃知识卡，完成两件事：\n"
-        "1. 提炼 1–3 条高阶跨会话洞察或关键负向避坑约束（切勿重复已有卡片内容，严禁编造未出现的数值或 DOI）。\n"
-        "2. 指出明显重复或已被新结论推翻、建议标记为 superseded 的旧卡片 ID。\n\n"
+        "请审视下方同一科研项目已确认的活跃知识卡，完成两件事：\n"
+        "1. 提炼 1–3 条高阶跨会话候选洞察或关键负向避坑约束（切勿重复已有卡片内容，严禁编造未出现的数值或 DOI）。\n"
+        "2. 指出可能冗余、建议人工复核后再决定是否归档的旧卡片 ID（仅作建议，不得直接删除或替换原证据）。\n\n"
         "严格返回 JSON：\n"
         "{\n"
         '  "syntheses": [\n'
@@ -622,7 +946,7 @@ async def distill_project_knowledge(project_id: str, model_profile_id: str = "",
         '  "superseded_ids": ["kc_xxx"],\n'
         '  "brief": "1-2 句代谢总结"\n'
         "}\n\n"
-        f"【项目当前活跃知识卡】\n{chr(10).join(card_lines)}"
+        f"【项目当前已确认活跃知识卡】\n{chr(10).join(card_lines)}"
     )
     try:
         resp = await complete_chat(
@@ -646,35 +970,56 @@ async def distill_project_knowledge(project_id: str, model_profile_id: str = "",
             "distilled_mode": "deterministic_fallback",
             "new_syntheses": 0,
             "superseded_ids": [],
+            "suggested_superseded_ids": [],
             "note": f"已完成本地全量知识代谢；外部 AI 深度提炼暂不可用（{exc}）。",
         }
 
+    valid_ids = {c["id"] for c in active_cards if not c.get("pinned")}
+    suggested_superseded = [
+        sid for sid in (parsed.get("superseded_ids") or []) if isinstance(sid, str) and sid in valid_ids
+    ]
+
     new_syn = 0
+    created_pending_candidate = False
     for item in (parsed.get("syntheses") or [])[:3]:
         if not isinstance(item, dict) or not str(item.get("title") or "").strip():
             continue
+        raw_ctype = str(item.get("card_type") or "verified_finding")
+        ctype = raw_ctype if raw_ctype in VALID_CARD_TYPES else "verified_finding"
+        is_finding = ctype == "verified_finding"
+        if is_finding:
+            created_pending_candidate = True
+        ev_bits = [f"基于 {len(active_cards)} 条已确认活跃卡片提炼（模型：{chat_cfg.model}）"]
+        if suggested_superseded:
+            ev_bits.append(f"建议人工复核确认后再归档旧卡：{', '.join(suggested_superseded)}")
         _, is_new = storage.upsert_knowledge_card(
             project_id=pid,
-            card_type=str(item.get("card_type") or "verified_finding"),
+            card_type=ctype,
             title=str(item["title"]),
             summary=str(item.get("summary") or ""),
+            evidence="\n".join(ev_bits),
             avoid_rule=str(item.get("avoid_rule") or ""),
             source_type="ai_metabolism",
-            source_id=pid,
-            source_label="AI 知识代谢提炼",
-            confidence=float(item.get("confidence") or 0.84),
+            source_id="",
+            source_label="AI 自动提炼候选" if is_finding else "AI 知识代谢提炼",
+            confidence=float(item.get("confidence") or 0.8),
+            status="candidate" if is_finding else "active",
             tags=[str(t) for t in (item.get("tags") or ["ai-synthesis"])][:6],
-            fingerprint=_fingerprint(str(item.get("card_type") or "verified_finding"), str(item["title"]), str(item.get("summary") or "")[:100]),
+            fingerprint=_fingerprint(ctype, str(item["title"]), str(item.get("summary") or "")[:100]),
+            verification_source="auto_distill",
+            review_state="pending" if is_finding else "not_required",
         )
         if is_new:
             new_syn += 1
 
-    valid_ids = {c["id"] for c in active_cards if not c.get("pinned")}
+    # Pending candidate syntheses MUST NEVER prematurely supersede existing active evidence!
     superseded_done: list[str] = []
-    for sid in parsed.get("superseded_ids") or []:
-        if isinstance(sid, str) and sid in valid_ids:
-            storage.update_knowledge_card(sid, status="superseded")
-            superseded_done.append(sid)
+    if not created_pending_candidate and suggested_superseded:
+        for sid in suggested_superseded:
+            card_obj = storage.get_knowledge_card(sid)
+            if card_obj and card_obj.get("card_type") != "verified_finding":
+                storage.update_knowledge_card(sid, status="superseded")
+                superseded_done.append(sid)
 
     sync_project_knowledge_ledger(pid)
     return {
@@ -683,17 +1028,18 @@ async def distill_project_knowledge(project_id: str, model_profile_id: str = "",
         "model": chat_cfg.model,
         "new_syntheses": new_syn,
         "superseded_ids": superseded_done,
-        "note": str(parsed.get("brief") or f"AI 深度提炼新增 {new_syn} 条高阶洞察，归档 {len(superseded_done)} 条冗余旧卡片。"),
+        "suggested_superseded_ids": suggested_superseded,
+        "note": str(parsed.get("brief") or f"AI 提炼新增 {new_syn} 条待审候选结论，原活跃证据已保留等待人工确认。"),
     }
 
 
 def build_knowledge_context(project_id: str, *, target: str = "chat", max_chars: int = 2400) -> str:
-    """Build a compact, high-signal Knowledge Metabolism injection block for Chat, Brainstorm, CLI, or Paper Studio."""
+    """Build a compact, high-signal Knowledge Metabolism injection block strictly from confirmed/active cards."""
     pid = project_id if project_id and project_id != "all" else "default"
     rec = storage.get_project_pipeline_record(pid)
     if not rec.get("auto_inject_knowledge", True):
         return ""
-    cards = storage.list_knowledge_cards(pid, status="active", limit=30)
+    cards = list_active_verified_cards(pid, limit=30)
     if not cards:
         return ""
 
@@ -707,14 +1053,14 @@ def build_knowledge_context(project_id: str, *, target: str = "chat", max_chars:
         by_type.setdefault(c["card_type"], []).append(c)
 
     header = {
-        "brainstorm": "## 项目持续知识代谢（请继承已验证结论，并严格避开已证伪的失败路径）",
-        "paper": "## 项目持续知识代谢（优先引用以下项目已验证结论与已核实文献，切勿违背失败实验教训）",
-    }.get(target, "## 项目持续知识代谢（跨会话自动沉淀的项目记忆，请直接继承并避免重复踩坑）")
+        "brainstorm": "## 项目持续知识代谢（仅含已确认结论与常规活跃记忆，请继承并避开失败路径）",
+        "paper": "## 项目持续知识代谢（仅含已确认结论与已核实文献，未审候选已排除）",
+    }.get(target, "## 项目持续知识代谢（仅含已确认结论与常规活跃记忆，请继承并避免重复踩坑）")
 
     lines = [header]
     sections = [
         ("method_decision", "### 锁定研究方向与方法共识", 4),
-        ("verified_finding", "### 已验证定量结论", 6),
+        ("verified_finding", "### 已确认结论", 6),
         ("failure_lesson", "### 失败实验教训与负向避坑约束（重要）", 5),
         ("literature_evidence", "### 项目文献证据卡", 5),
     ]
@@ -727,8 +1073,9 @@ def build_knowledge_context(project_id: str, *, target: str = "chat", max_chars:
         for c in group[:cap]:
             pin = "★ " if c.get("pinned") else ""
             ref = f" [{c['doi_or_ref']}]" if c.get("doi_or_ref") else ""
+            src_tag = f"（{_verification_source_label(c)}）" if key == "verified_finding" else ""
             extra = f" → 避坑：{c['avoid_rule'][:120]}" if (key == "failure_lesson" and c.get("avoid_rule")) else ""
-            ln = f"- {pin}**{c['title']}**{ref}：{c['summary'][:180]}{extra}"
+            ln = f"- {pin}**{c['title']}**{ref}{src_tag}：{c['summary'][:180]}{extra}"
             if used + len(ln) + 40 > max_chars:
                 break
             block_lines.append(ln)
@@ -740,23 +1087,25 @@ def build_knowledge_context(project_id: str, *, target: str = "chat", max_chars:
 
 
 def render_knowledge_ledger_md(project_id: str) -> str:
-    """Render a clean human- and CLI-readable Markdown ledger of project knowledge metabolism."""
+    """Render a clean Markdown ledger containing ONLY confirmed findings and regular active cards."""
     pid = project_id if project_id and project_id != "all" else "default"
     proj = storage.get_project(pid)
     rec = storage.get_project_pipeline_record(pid)
-    cards = storage.list_knowledge_cards(pid, status="active", limit=200)
+    cards = list_active_verified_cards(pid, limit=200)
+    candidates = storage.list_knowledge_cards(pid, status="candidate", limit=200)
+    rejected = storage.list_knowledge_cards(pid, status="rejected", limit=200)
     archived = storage.list_knowledge_cards(pid, status="superseded", limit=60)
     lines = [
         f"# ProbeLab Project Knowledge Metabolism Ledger — {proj['name'] if proj else pid}",
         "",
         f"- Project ID: `{pid}`",
         f"- Goal: {rec.get('goal') or '（未设定项目目标）'}",
-        f"- Active Cards: {len(cards)} | Superseded/Archived: {len(archived)}",
+        f"- Active Confirmed Cards: {len(cards)} | Pending Candidates (excluded): {len(candidates)} | Rejected (excluded): {len(rejected)} | Archived: {len(archived)}",
         "",
     ]
     labels = [
         ("method_decision", "## 1. 锁定方向与方法共识 (Method Decisions)"),
-        ("verified_finding", "## 2. 已验证结论 (Verified Findings)"),
+        ("verified_finding", "## 2. 已确认结论 (Confirmed Findings)"),
         ("failure_lesson", "## 3. 失败实验教训与负向约束 (Failure Lessons & Negative Constraints)"),
         ("literature_evidence", "## 4. 文献证据卡 (Literature Evidence Cards)"),
     ]
@@ -769,9 +1118,14 @@ def render_knowledge_ledger_md(project_id: str) -> str:
             for c in sub:
                 pin = "[PINNED] " if c.get("pinned") else ""
                 ref = f" (`{c['doi_or_ref']}`)" if c.get("doi_or_ref") else ""
-                lines.append(f"- {pin}**{c['title']}**{ref} · 置信度 {int(round(c['confidence'] * 100))}% · 来源：{c.get('source_label') or c.get('source_type')}")
+                vlabel = _verification_source_label(c)
+                lines.append(
+                    f"- {pin}**{c['title']}**{ref} · 置信度 {int(round(c['confidence'] * 100))}% · 确认来源：{vlabel} · 原始来源：{c.get('source_label') or c.get('source_type')}"
+                )
                 if c.get("summary"):
                     lines.append(f"  - 摘要：{c['summary']}")
+                if c.get("review_note") and ctype == "verified_finding":
+                    lines.append(f"  - 复核说明：{c['review_note']}")
                 if c.get("avoid_rule"):
                     lines.append(f"  - 避坑约束：{c['avoid_rule']}")
         lines.append("")
@@ -806,7 +1160,9 @@ def compute_project_pipeline(project_id: str, *, strict: bool = False) -> dict[s
     convs = storage.list_conversations(project_id=pid)
     papers_raw = storage.list_paper_projects(project_id=pid)
     papers = [storage.get_paper_project(p["id"]) or p for p in papers_raw]
-    active_cards = storage.list_knowledge_cards(pid, status="active", limit=300)
+    active_cards = list_active_verified_cards(pid, limit=300)
+    candidate_cards = storage.list_knowledge_cards(pid, status="candidate", limit=300)
+    rejected_cards = storage.list_knowledge_cards(pid, status="rejected", limit=300)
     archived_cards = storage.list_knowledge_cards(pid, status="superseded", limit=100) + storage.list_knowledge_cards(
         pid, status="deprecated", limit=100
     )
@@ -932,9 +1288,13 @@ def compute_project_pipeline(project_id: str, *, strict: bool = False) -> dict[s
         ),
         _stage_payload(
             "experiments",
-            "completed" if len(finding_cards) >= 2 else ("in_progress" if (exp_convs or finding_cards or failure_cards) else "not_started"),
-            f"{len(exp_convs)} 次研究会话 · {len(finding_cards)} 结论 / {len(failure_cards)} 教训",
-            f"已跨会话沉淀 {len(finding_cards)} 条定量结论与 {len(failure_cards)} 条失败避坑教训。" if (exp_convs or finding_cards or failure_cards) else "尚未开展计算或实验验证，可在对话或自主探索中调用终端/CLI 执行实验。",
+            "completed" if len(finding_cards) >= 2 else ("in_progress" if (exp_convs or finding_cards or failure_cards or candidate_cards) else "not_started"),
+            f"{len(exp_convs)} 次会话 · {len(finding_cards)} 已确认 / {len(candidate_cards)} 待审 / {len(failure_cards)} 教训",
+            (
+                f"已确认 {len(finding_cards)} 条结论、待复核 {len(candidate_cards)} 条候选、沉淀 {len(failure_cards)} 条失败教训。"
+                if (exp_convs or finding_cards or failure_cards or candidate_cards)
+                else "尚未开展计算或实验记录，可在对话或自主探索中运行脚本并复核证据。"
+            ),
             [{"id": c["id"], "title": c["title"], "meta": f"{c['workflow_mode']} · {c['status']}", "kind": "conversation"} for c in exp_convs[:5]],
         ),
         _stage_payload(
@@ -980,6 +1340,8 @@ def compute_project_pipeline(project_id: str, *, strict: bool = False) -> dict[s
         "checklist": checklist,
         "knowledge_summary": {
             "active_total": len(active_cards),
+            "candidate_total": len(candidate_cards),
+            "rejected_total": len(rejected_cards),
             "archived_total": len(archived_cards),
             "verified_finding": len(finding_cards),
             "literature_evidence": len(lit_cards),
@@ -987,5 +1349,5 @@ def compute_project_pipeline(project_id: str, *, strict: bool = False) -> dict[s
             "method_decision": len(method_cards),
             "pinned": sum(1 for c in active_cards if c.get("pinned")),
         },
-        "knowledge_cards": active_cards[:80],
+        "knowledge_cards": [enrich_knowledge_card(c) for c in active_cards[:80]],
     }

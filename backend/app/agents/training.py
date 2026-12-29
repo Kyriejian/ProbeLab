@@ -5,6 +5,7 @@ import asyncio
 import json
 from pathlib import Path
 
+from ..config import read_bundled_agent_script
 from . import discovery, fulltext, lab_workers, parallel, train_table, train_media
 from .research import artifact_events, checkpoint
 
@@ -92,8 +93,13 @@ async def work(state,executor):
     before=len(executor.created_artifacts)
     folder=doc["folder"]
     if current==1:
+        train_mod = train_media if media else train_table
+        train_src = read_bundled_agent_script(
+            "train_media.py" if media else "train_table.py",
+            getattr(train_mod, "__file__", None),
+        )
         for name,value in [("experiment.json",json.dumps(plan,ensure_ascii=False,indent=2).encode()),
-                           ("train.py",Path((train_media if media else train_table).__file__).read_text(encoding="utf8").encode()),
+                           ("train.py",train_src),
                            ("data.zip" if plan.get("input")=="zip" else "data.csv",raw)]:
             save(executor,folder,name,value)
     if media:

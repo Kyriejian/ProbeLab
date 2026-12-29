@@ -13,8 +13,12 @@ from typing import Any
 
 import httpx
 
-from ..config import DEFAULT_SKILLS_DIR
+from ..config import APP_ROOT, DATA_ROOT, DEFAULT_SKILLS_DIR, IS_FROZEN, USER_SKILLS_DIR
 from .manager import parse_skill_markdown
+
+
+def _install_target_dir() -> Path:
+    return USER_SKILLS_DIR if (IS_FROZEN or DATA_ROOT != APP_ROOT) else DEFAULT_SKILLS_DIR
 
 GITHUB_REPO_RE = re.compile(
     r"^https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_.-]{1,100})(?:\.git)?/?$"
@@ -43,6 +47,9 @@ def inspect_skill_zip(raw_zip: bytes) -> dict[str, Any]:
     if len(raw_zip) > MAX_ARCHIVE_BYTES:
         raise ValueError("技能压缩包超过 16 MiB 上限。")
     existing = {p.name.lower() for p in DEFAULT_SKILLS_DIR.iterdir() if p.is_dir()} if DEFAULT_SKILLS_DIR.is_dir() else set()
+    target_dir = _install_target_dir()
+    if target_dir.is_dir():
+        existing |= {p.name.lower() for p in target_dir.iterdir() if p.is_dir()}
     try:
         zf = zipfile.ZipFile(io.BytesIO(raw_zip))
     except zipfile.BadZipFile as exc:
@@ -155,7 +162,8 @@ def install_from_preview(preview_id: str, slugs: list[str] | None = None) -> dic
     source, raw_zip = get_preview_zip(preview_id)
     summary = inspect_skill_zip(raw_zip)
     wanted = {s.strip().lower() for s in (slugs or []) if s.strip()}
-    DEFAULT_SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+    target_dir = _install_target_dir()
+    target_dir.mkdir(parents=True, exist_ok=True)
 
     installed: list[str] = []
     skipped: list[str] = []
@@ -170,7 +178,7 @@ def install_from_preview(preview_id: str, slugs: list[str] | None = None) -> dic
                 continue
             if wanted and slug.lower() not in wanted:
                 continue
-            dest_dir = (DEFAULT_SKILLS_DIR / slug).resolve()
+            dest_dir = (target_dir / slug).resolve()
             if dest_dir.exists():
                 skipped.append(slug)
                 continue

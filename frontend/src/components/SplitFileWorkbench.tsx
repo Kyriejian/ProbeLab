@@ -31,10 +31,14 @@ import {
 import { api } from '../api';
 import type { PptxPreviewData, WorkspaceChangesResponse, WorkspaceFileContent, WorkspaceFileItem } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import { MeshViewer } from './viewers/MeshViewer';
-import { MoleculeViewer } from './viewers/MoleculeViewer';
-import { VolumeViewer } from './viewers/VolumeViewer';
-import { WorkspaceTerminal } from './viewers/WorkspaceTerminal';
+import { LazyBoundary } from './LazyBoundary';
+
+const MeshViewer = React.lazy(() => import('./viewers/MeshViewer').then((m) => ({ default: m.MeshViewer })));
+const MoleculeViewer = React.lazy(() => import('./viewers/MoleculeViewer').then((m) => ({ default: m.MoleculeViewer })));
+const VolumeViewer = React.lazy(() => import('./viewers/VolumeViewer').then((m) => ({ default: m.VolumeViewer })));
+const WorkspaceTerminal = React.lazy(() =>
+  import('./viewers/WorkspaceTerminal').then((m) => ({ default: m.WorkspaceTerminal })),
+);
 
 interface Props {
   conversationId: string;
@@ -642,7 +646,9 @@ export const SplitFileWorkbench: React.FC<Props> = ({
 
           <div className="flex-1 overflow-auto p-5">
             {activeTab === 'terminal' ? (
-              <WorkspaceTerminal conversationId={conversationId} onCommandComplete={() => loadTree()} />
+              <LazyBoundary label="工作区终端">
+                <WorkspaceTerminal conversationId={conversationId} onCommandComplete={() => loadTree()} />
+              </LazyBoundary>
             ) : activeTab === 'changes' ? (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -785,11 +791,17 @@ export const SplitFileWorkbench: React.FC<Props> = ({
                 }}
               />
             ) : fileData.preview_kind === 'molecule' ? (
-              <MoleculeViewer url={api.rawFileUrl(conversationId, fileData.path)} filename={fileData.name} />
+              <LazyBoundary label="分子三维视图">
+                <MoleculeViewer url={api.rawFileUrl(conversationId, fileData.path)} filename={fileData.name} />
+              </LazyBoundary>
             ) : fileData.preview_kind === 'volume' ? (
-              <VolumeViewer conversationId={conversationId} path={fileData.path} />
+              <LazyBoundary label="体数据三维视图">
+                <VolumeViewer conversationId={conversationId} path={fileData.path} />
+              </LazyBoundary>
             ) : fileData.preview_kind === 'mesh' ? (
-              <MeshViewer url={api.rawFileUrl(conversationId, fileData.path)} filename={fileData.name} />
+              <LazyBoundary label="网格三维视图">
+                <MeshViewer url={api.rawFileUrl(conversationId, fileData.path)} filename={fileData.name} />
+              </LazyBoundary>
             ) : fileData.preview_kind === 'array' && arrayData ? (
               <pre
                 className="font-mono text-[13px] leading-relaxed whitespace-pre-wrap rounded-2xl border p-4"

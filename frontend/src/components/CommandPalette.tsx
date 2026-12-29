@@ -14,6 +14,7 @@ import {
   KeyRound,
   Keyboard,
   Lightbulb,
+  MessageSquare,
   MessageSquareDashed,
   Moon,
   Plus,
@@ -110,10 +111,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     const navActions: PaletteEntry[] = [
       {
+        key: 'act:chat',
+        section: '快捷功能',
+        label: '返回研究对话',
+        hint: '回到当前项目的对话与未提交草稿',
+        icon: <MessageSquare className="h-4 w-4" />,
+        run: () => onNavigate('focused'),
+      },
+      {
         key: 'act:new',
         section: '快捷功能',
         label: '新建科研会话',
-        hint: '回到极简主场开始新对话',
+        hint: '开启空白新会话（不带入旧草稿）',
         icon: <Plus className="h-4 w-4" />,
         run: () => onNewSession('focused', 'auto_pilot'),
       },

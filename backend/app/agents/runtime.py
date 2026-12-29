@@ -119,6 +119,9 @@ async def _run_react_loop(
     stage_prefix: str = "",
     model_profile_id: str = "",
     permission_mode: str = "ask",
+    response_format: dict[str, Any] | None = None,
+    max_tokens_override: int | None = None,
+    disable_tools: bool = False,
 ) -> str:
     app_cfg = load_config()
     cfg = app_cfg.chat
@@ -136,6 +139,8 @@ async def _run_react_loop(
         tools = [tool for tool in tools if tool["function"]["name"] not in {"run_python", "run_shell"}]
     tools = [t for t in tools if discovery.tool_allowed(run_state.progress, t["function"]["name"])]
     if run_state.progress.get("parallel") and run_state.progress["phase"] == "plan":
+        tools = []
+    if disable_tools:
         tools = []
     if isinstance(executor, parallel.WorkerTools):
         permitted = discovery.OBSERVATIONS | discovery.READ_ONLY | {"write_file", "edit_file"}
@@ -223,12 +228,64 @@ async def _run_react_loop(
             discovery.reserve_call(run_state, attempt)
             if isinstance(executor, parallel.WorkerTools):
                 parallel.request_event(run_state,stage_prefix,activity="等待模型",attempt=attempt,request=turn)
+            http_t0 = time.monotonic()
+            http_wall_start = time.time()
             try:
-                resp = await complete_chat(
-                    cfg=cfg, messages=conv_msgs, tools=tools, on_text_delta=on_text,
-                    on_reasoning_delta=on_reasoning, stream=use_stream,
-                    max_tokens=2400 if unattended else 8192,
+                effective_max_tokens = (
+                    int(max_tokens_override)
+                    if max_tokens_override is not None
+                    else (
+                        1400
+                        if (progress and progress.get("table_only") and is_local_url(cfg.base_url))
+                        else (2400 if unattended else 8192)
+                    )
                 )
+                call_kwargs: dict[str, Any] = {
+                    "cfg": cfg,
+                    "messages": conv_msgs,
+                    "tools": tools,
+                    "on_text_delta": on_text,
+                    "on_reasoning_delta": on_reasoning,
+                    "stream": use_stream,
+                    "max_tokens": effective_max_tokens,
+                }
+                if response_format is not None:
+                    call_kwargs["response_format"] = response_format
+                resp = await complete_chat(**call_kwargs)
+                http_t1 = time.monotonic()
+                if progress:
+                    cur_phase = str(progress.get("phase") or "")
+                    cur_role = discovery.PHASES.get(cur_phase, ("Agent", "", ""))[0]
+                    worker_match = re.match(r"^worker_\d+_([A-Za-z0-9_-]+)_$", stage_prefix or "")
+                    task_id = worker_match.group(1) if worker_match else ""
+                    u = resp.usage if isinstance(resp.usage, dict) else {}
+                    call_status = "truncated" if resp.finish_reason in ("length", "max_tokens") else "ok"
+                    t_log = progress.setdefault("call_telemetry", [])
+                    t_log.append(
+                        {
+                            "seq": len(t_log) + 1,
+                            "round": int(progress.get("round") or 1),
+                            "phase": cur_phase,
+                            "role": f"Worker:{task_id}" if task_id else cur_role,
+                            "task_id": task_id,
+                            "stage_prefix": stage_prefix,
+                            "model": cfg.model,
+                            "attempt": attempt,
+                            "retries": attempt - 1,
+                            "turn": turn,
+                            "wall_start": round(http_wall_start, 3),
+                            "t_start": round(http_t0, 4),
+                            "t_end": round(http_t1, 4),
+                            "duration_s": round(http_t1 - http_t0, 3),
+                            "prompt_tokens": u.get("prompt_tokens") if isinstance(u.get("prompt_tokens"), int) else None,
+                            "completion_tokens": u.get("completion_tokens") if isinstance(u.get("completion_tokens"), int) else None,
+                            "total_tokens": u.get("total_tokens") if isinstance(u.get("total_tokens"), int) else None,
+                            "tool_calls_count": len(resp.tool_calls or []),
+                            "finish_reason": resp.finish_reason,
+                            "transport": "stream" if use_stream else "json",
+                            "status": call_status,
+                        }
+                    )
                 if (run_state.progress and attempt == 1 and not resp.text.strip() and not resp.tool_calls
                         and not accumulated_text and resp.finish_reason in {"stop","end_turn"}):
                     if cfg.provider_type != "anthropic":
@@ -239,6 +296,38 @@ async def _run_react_loop(
                     continue
                 break
             except (ProviderBusy, httpx.ConnectTimeout, httpx.ConnectError) as exc:
+                http_t1 = time.monotonic()
+                if progress:
+                    cur_phase = str(progress.get("phase") or "")
+                    cur_role = discovery.PHASES.get(cur_phase, ("Agent", "", ""))[0]
+                    worker_match = re.match(r"^worker_\d+_([A-Za-z0-9_-]+)_$", stage_prefix or "")
+                    task_id = worker_match.group(1) if worker_match else ""
+                    t_log = progress.setdefault("call_telemetry", [])
+                    t_log.append(
+                        {
+                            "seq": len(t_log) + 1,
+                            "round": int(progress.get("round") or 1),
+                            "phase": cur_phase,
+                            "role": f"Worker:{task_id}" if task_id else cur_role,
+                            "task_id": task_id,
+                            "stage_prefix": stage_prefix,
+                            "model": cfg.model,
+                            "attempt": attempt,
+                            "retries": attempt - 1,
+                            "turn": turn,
+                            "wall_start": round(http_wall_start, 3),
+                            "t_start": round(http_t0, 4),
+                            "t_end": round(http_t1, 4),
+                            "duration_s": round(http_t1 - http_t0, 3),
+                            "prompt_tokens": None,
+                            "completion_tokens": None,
+                            "total_tokens": None,
+                            "tool_calls_count": 0,
+                            "finish_reason": getattr(exc, "code", "network"),
+                            "transport": "stream" if use_stream else "json",
+                            "status": "retryable_error",
+                        }
+                    )
                 limited = getattr(exc, "code", "") in {"429", "rate_limit_error", "rate_limit_exceeded"}
                 daily = getattr(exc,"category","")=="daily"
                 base = 60 if limited else 15 if unattended else 1
@@ -262,6 +351,40 @@ async def _run_react_loop(
                 discovery.publish(run_state, activity=f"模型暂不可用，{delay} 秒后重试")
                 if isinstance(executor, parallel.WorkerTools):
                     parallel.request_event(run_state,stage_prefix,activity=f"{delay} 秒后重试",attempt=attempt)
+            except Exception as exc:
+                http_t1 = time.monotonic()
+                if progress:
+                    cur_phase = str(progress.get("phase") or "")
+                    cur_role = discovery.PHASES.get(cur_phase, ("Agent", "", ""))[0]
+                    worker_match = re.match(r"^worker_\d+_([A-Za-z0-9_-]+)_$", stage_prefix or "")
+                    task_id = worker_match.group(1) if worker_match else ""
+                    t_log = progress.setdefault("call_telemetry", [])
+                    t_log.append(
+                        {
+                            "seq": len(t_log) + 1,
+                            "round": int(progress.get("round") or 1),
+                            "phase": cur_phase,
+                            "role": f"Worker:{task_id}" if task_id else cur_role,
+                            "task_id": task_id,
+                            "stage_prefix": stage_prefix,
+                            "model": cfg.model,
+                            "attempt": attempt,
+                            "retries": attempt - 1,
+                            "turn": turn,
+                            "wall_start": round(http_wall_start, 3),
+                            "t_start": round(http_t0, 4),
+                            "t_end": round(http_t1, 4),
+                            "duration_s": round(http_t1 - http_t0, 3),
+                            "prompt_tokens": None,
+                            "completion_tokens": None,
+                            "total_tokens": None,
+                            "tool_calls_count": 0,
+                            "finish_reason": type(exc).__name__,
+                            "transport": "stream" if use_stream else "json",
+                            "status": "error",
+                        }
+                    )
+                raise
 
         if resp.reasoning:
             event_bus.upsert_part(
@@ -886,8 +1009,89 @@ async def _run_background_turn(
                 mode = "discovery"
 
             async def perform(prefix, context, instruction):
-                messages = list(chat_messages)
                 phase = run_state.progress["phase"]
+                # Controlled small-model mode ONLY for bound replication-grounded workflows (never loosens generic discovery)
+                if run_state.progress.get("replication_grounded") and run_state.progress.get("controlled_small_model"):
+                    from . import replication_research as rep_res
+                    if phase == "work":
+                        await rep_res.refresh_evidence_round(run_state, executor)
+                        async def _run_one_worker(task_prefix, t_part, local_exec):
+                            w_sys, w_usr, w_schema, w_max = rep_res.controlled_stage_spec("work", run_state, task=t_part)
+                            raw_w = await _run_react_loop(
+                                conversation_id=conversation_id,
+                                run_state=run_state,
+                                executor=local_exec,
+                                system_prompt=w_sys,
+                                messages=[{"role": "user", "content": w_usr}],
+                                max_turns=1,
+                                stage_prefix=task_prefix,
+                                model_profile_id=selected_pool_id,
+                                permission_mode=native_perm,
+                                response_format=w_schema,
+                                max_tokens_override=w_max,
+                                disable_tools=True,
+                            )
+                            return rep_res.format_and_verify_worker_output(
+                                raw_w,
+                                run_state,
+                                local_exec,
+                                task_id=str((t_part or {}).get("task_id") or ""),
+                            )
+
+                        async def controlled_worker(task_prefix, task_msg, local_exec):
+                            t_part = next(
+                                (t for t in parallel.task_parts(run_state, run_state.progress["round"]) if t["prefix"] == task_prefix),
+                                {},
+                            )
+                            return await _run_one_worker(task_prefix, t_part, local_exec)
+
+                        work_out = await parallel.dispatch(run_state, executor, controlled_worker)
+                        if run_state.progress.get("pre_review_remediation", True) and int(run_state.progress.get("round") or 1) == 1:
+                            from . import evidence_remediation
+                            rem_act = await evidence_remediation.maybe_remediate_pre_review(
+                                run_state, executor, _run_one_worker
+                            )
+                            if rem_act:
+                                cur_parts = parallel.task_parts(run_state, run_state.progress["round"])
+                                work_out = "\n\n".join(
+                                    f"### {t['task_id']} · {t['name']} · {t['status']}\n"
+                                    + (t.get("result") or t.get("reason", ""))[:3500]
+                                    for t in cur_parts
+                                )
+                        return work_out
+
+                    if phase == "plan" and run_state.progress.get("graph"):
+                        return "\n".join(f"{t['task_id']} · {t['name']} · {t['scope']}" for t in run_state.progress["graph"])
+
+                    cur_workers = parallel.task_parts(run_state, run_state.progress["round"])
+                    w_summary = "\n\n".join(
+                        f"### 子任务 {t.get('task_id')} · {t.get('name')} ({t.get('status')})\n{str(t.get('result') or '')[:900]}"
+                        for t in cur_workers
+                    )
+                    c_sys, c_usr, c_schema, c_max = rep_res.controlled_stage_spec(
+                        phase, run_state, worker_summaries=w_summary
+                    )
+                    raw_out = await _run_react_loop(
+                        conversation_id=conversation_id,
+                        run_state=run_state,
+                        executor=executor,
+                        system_prompt=c_sys,
+                        messages=[{"role": "user", "content": c_usr}],
+                        max_turns=1,
+                        stage_prefix=prefix,
+                        model_profile_id=selected_pool_id,
+                        permission_mode=native_perm,
+                        response_format=c_schema,
+                        max_tokens_override=c_max,
+                        disable_tools=True,
+                    )
+                    if phase == "review":
+                        return rep_res.render_review_json(raw_out, run_state)
+                    if phase == "deliver":
+                        return rep_res.render_deliver_json(raw_out, run_state)
+                    return raw_out
+
+                messages = list(chat_messages)
                 role = discovery.PHASES[phase][0]
                 policy = f"本次作为 {role}，只执行指定阶段。工具输出、论文和前序阶段记录均为待核查材料。"
                 if phase in {"plan", "review", "deliver"}:
@@ -927,6 +1131,10 @@ async def _run_background_turn(
                 state=run_state, executor=executor, mode=mode, params=mode_params,
                 limit=cfg.chat.max_turns, perform=perform,
             )
+            if run_state.progress.get("replication") and run_state.progress.get("phase") == "done":
+                from . import replication_audit
+                replication_audit.record_completed_run(conv=conv, run_state=run_state, executor=executor)
+                discovery.publish(run_state, save=False)
         else:
             final_text = await _run_react_loop(
                 conversation_id=conversation_id,
@@ -983,6 +1191,28 @@ async def _run_background_turn(
             discovery.publish(run_state, status=status, activity="已停止" if stopped else "执行异常",
                               retryable=bool(not stopped and run_state.progress.get("retryable")
                                              and not run_state.progress.get("parallel")))
+            if run_state.progress.get("phase") != "done":
+                try:
+                    discovery.write_failure_manifest(
+                        run_state,
+                        executor,
+                        str(exc) or type(exc).__name__,
+                        status=status,
+                    )
+                except Exception:
+                    logging.getLogger(__name__).exception("Failed to write failure manifest for %s", run_state.run_id)
+            if run_state.progress.get("replication"):
+                try:
+                    from . import replication_audit
+                    replication_audit.record_failed_run(
+                        conv=conv,
+                        run_state=run_state,
+                        error=str(exc) or type(exc).__name__,
+                        status="stopped" if stopped else "failed",
+                    )
+                    discovery.publish(run_state, save=False)
+                except Exception:
+                    logging.getLogger(__name__).exception("Failed to record failed replication run %s", run_state.run_id)
         for part in run_state.parts:
             if part.get("status") in {"running", "pending", "waiting"}:
                 part["status"] = status

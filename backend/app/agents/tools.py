@@ -21,6 +21,7 @@ from urllib.parse import quote_plus, urlparse
 import httpx
 from pypdf import PdfReader
 
+from ..config import IS_FROZEN, resolve_external_python
 from . import infra, literature, mcp_manager, table_analysis
 from ..files.workspace_fs import (
     detect_preview_kind,
@@ -612,17 +613,19 @@ class ToolExecutor:
             "rdkit", "Bio", "ase", "pymatgen", "nibabel", "pydicom", "trimesh", "sympy", "statsmodels",
         ]
         found_pkgs = [pkg for pkg in py_pkgs if importlib.util.find_spec(pkg) is not None]
-        return json.dumps(
-            {
-                "workspace": str(self.workspace_root),
-                "python_executable": sys.executable,
-                "python_version": sys.version.split()[0],
-                "cli_tools": found_tools,
-                "python_packages": found_pkgs,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
+        ext_py = resolve_external_python()
+        payload: dict[str, Any] = {
+            "workspace": str(self.workspace_root),
+            "python_executable": ext_py or "",
+            "python_version": sys.version.split()[0],
+            "frozen_portable": IS_FROZEN,
+            "external_python_available": bool(ext_py),
+            "cli_tools": found_tools,
+            "python_packages": found_pkgs,
+        }
+        if IS_FROZEN and not ext_py:
+            payload["limitation_note"] = "当前为便携版独立环境，未检测到外部 Python 解释器；离线文献复算可用，自定义 Python 执行需安装外部 Python。"
+        return json.dumps(payload, ensure_ascii=False, indent=2)
 
     def _tool_update_plan(self, args: dict[str, Any]) -> str:
         raw = args.get("todos") or []
@@ -679,17 +682,23 @@ class ToolExecutor:
         args: dict[str, Any],
         on_output: Callable[[str], Awaitable[None]] | None = None,
     ) -> str:
+        ext_py = resolve_external_python()
+        if not ext_py:
+            raise ValueError(
+                "当前为便携版独立运行环境，未检测到本机外部 Python 解释器（已禁止将主程序当作 Python 递归启动）。"
+                "离线文献复算无需外部 Python；如需执行自定义脚本，请安装 Python 并加入 PATH 或设置 PROBELAB_PYTHON。"
+            )
         timeout = max(5, min(300, int(args.get("timeout_seconds") or 90)))
         before = self._snapshot_mtimes()
         script_path = args.get("script_path")
         if script_path:
             script = resolve_safe_path(self.workspace_root, str(script_path))
-            cmd = [sys.executable, str(script)]
+            cmd = [ext_py, str(script)]
         else:
             code = str(args.get("code") or "")
             if not code.strip():
                 raise ValueError("Provide either `code` or `script_path`.")
-            cmd = [sys.executable, "-c", code]
+            cmd = [ext_py, "-c", code]
 
         return await self._run_process(cmd, timeout, before, on_output=on_output)
 

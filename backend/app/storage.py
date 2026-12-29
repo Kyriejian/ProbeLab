@@ -1,6 +1,7 @@
 """SQLite persistence for projects, conversations, messages, image jobs, and custom venues."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -12,6 +13,30 @@ from typing import Any, Iterator
 from .config import RUNTIME_DIR, WORKSPACES_DIR, ensure_directories, load_config
 
 DB_PATH = RUNTIME_DIR / "deeplab.sqlite3"
+
+
+class SprintCommitConflictError(ValueError):
+    """Raised when an atomic sprint evaluation commit conflicts with newer state."""
+
+
+def compute_contract_hash(contract_id: str, version: int, criteria: list[dict[str, Any]]) -> str:
+    norm = [
+        {
+            "id": str(c.get("id") or f"c{idx + 1}").strip(),
+            "label": str(c.get("label") or "").strip(),
+            "check": str(c.get("check") or "").strip(),
+            "threshold": str(c.get("threshold") or "").strip(),
+            "required": bool(c.get("required", True)),
+        }
+        for idx, c in enumerate(criteria or [])
+        if isinstance(c, dict)
+    ]
+    payload = json.dumps(
+        {"id": str(contract_id or ""), "version": int(version or 1), "criteria": norm},
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
 def _now() -> float:
@@ -215,6 +240,13 @@ def init_db() -> None:
                 metrics_json TEXT NOT NULL DEFAULT '[]',
                 fingerprint TEXT NOT NULL DEFAULT '',
                 superseded_by TEXT NOT NULL DEFAULT '',
+                verification_source TEXT NOT NULL DEFAULT '',
+                review_state TEXT NOT NULL DEFAULT '',
+                reviewed_by TEXT NOT NULL DEFAULT '',
+                reviewed_at REAL NOT NULL DEFAULT 0,
+                review_note TEXT NOT NULL DEFAULT '',
+                review_history_json TEXT NOT NULL DEFAULT '[]',
+                revision INTEGER NOT NULL DEFAULT 1,
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -227,9 +259,11 @@ def init_db() -> None:
                 title TEXT NOT NULL,
                 description TEXT NOT NULL DEFAULT '',
                 auto_run INTEGER NOT NULL DEFAULT 0,
-                max_parallel INTEGER NOT NULL DEFAULT 3,
+                max_parallel INTEGER NOT NULL DEFAULT 2,
                 default_runtime_kind TEXT NOT NULL DEFAULT 'native',
                 default_engine_id TEXT NOT NULL DEFAULT 'primary',
+                source_plan_id TEXT NOT NULL DEFAULT '',
+                source_plan_version INTEGER NOT NULL DEFAULT 0,
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -248,12 +282,44 @@ def init_db() -> None:
                 conversation_id TEXT NOT NULL DEFAULT '',
                 last_summary TEXT NOT NULL DEFAULT '',
                 order_index INTEGER NOT NULL DEFAULT 0,
+                source_kind TEXT NOT NULL DEFAULT 'manual',
+                plan_id TEXT NOT NULL DEFAULT '',
+                plan_block_id TEXT NOT NULL DEFAULT '',
+                plan_version INTEGER NOT NULL DEFAULT 0,
+                depends_on_json TEXT NOT NULL DEFAULT '[]',
+                requires_review INTEGER NOT NULL DEFAULT 0,
+                active_run_id TEXT NOT NULL DEFAULT '',
+                active_assistant_message_id TEXT NOT NULL DEFAULT '',
+                completed_message_id TEXT NOT NULL DEFAULT '',
+                pre_run_status TEXT NOT NULL DEFAULT '',
+                last_run_status TEXT NOT NULL DEFAULT '',
+                last_run_error TEXT NOT NULL DEFAULT '',
+                review_notes TEXT NOT NULL DEFAULT '',
+                revision INTEGER NOT NULL DEFAULT 1,
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL,
                 FOREIGN KEY (board_id) REFERENCES research_boards(id) ON DELETE CASCADE
             );
 
             CREATE INDEX IF NOT EXISTS idx_board_cards_board ON board_cards(board_id, column_status, order_index);
+
+            CREATE TABLE IF NOT EXISTS project_dispatch_leases (
+                lease_key TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                board_id TEXT NOT NULL DEFAULT '',
+                card_id TEXT NOT NULL DEFAULT '',
+                plan_id TEXT NOT NULL DEFAULT '',
+                block_id TEXT NOT NULL DEFAULT '',
+                conversation_id TEXT NOT NULL DEFAULT '',
+                run_id TEXT NOT NULL DEFAULT '',
+                assistant_message_id TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'reserved',
+                expires_at REAL NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_dispatch_leases_project ON project_dispatch_leases(project_id, status);
 
             CREATE TABLE IF NOT EXISTS research_missions (
                 id TEXT PRIMARY KEY,
@@ -281,6 +347,10 @@ def init_db() -> None:
                 evaluator_conversation_id TEXT NOT NULL DEFAULT '',
                 attempt_count INTEGER NOT NULL DEFAULT 0,
                 max_attempts INTEGER NOT NULL DEFAULT 3,
+                latest_attempt_id TEXT NOT NULL DEFAULT '',
+                passed_attempt_id TEXT NOT NULL DEFAULT '',
+                passed_evaluation_id TEXT NOT NULL DEFAULT '',
+                passed_contract_hash TEXT NOT NULL DEFAULT '',
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL,
                 FOREIGN KEY (mission_id) REFERENCES research_missions(id) ON DELETE CASCADE
@@ -292,6 +362,8 @@ def init_db() -> None:
                 id TEXT PRIMARY KEY,
                 sprint_id TEXT NOT NULL,
                 version INTEGER NOT NULL DEFAULT 1,
+                revision INTEGER NOT NULL DEFAULT 1,
+                contract_hash TEXT NOT NULL DEFAULT '',
                 criteria_json TEXT NOT NULL DEFAULT '[]',
                 negotiation_log_json TEXT NOT NULL DEFAULT '[]',
                 status TEXT NOT NULL DEFAULT 'draft',
@@ -300,13 +372,51 @@ def init_db() -> None:
                 FOREIGN KEY (sprint_id) REFERENCES mission_sprints(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS sprint_attempts (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL DEFAULT 'default',
+                mission_id TEXT NOT NULL,
+                sprint_id TEXT NOT NULL,
+                attempt_number INTEGER NOT NULL DEFAULT 1,
+                contract_id TEXT NOT NULL DEFAULT '',
+                contract_version INTEGER NOT NULL DEFAULT 1,
+                contract_revision INTEGER NOT NULL DEFAULT 1,
+                contract_hash TEXT NOT NULL DEFAULT '',
+                contract_snapshot_json TEXT NOT NULL DEFAULT '{}',
+                conversation_id TEXT NOT NULL DEFAULT '',
+                run_id TEXT NOT NULL DEFAULT '',
+                user_message_id TEXT NOT NULL DEFAULT '',
+                assistant_message_id TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'launching',
+                error_detail TEXT NOT NULL DEFAULT '',
+                result_summary TEXT NOT NULL DEFAULT '',
+                artifacts_json TEXT NOT NULL DEFAULT '[]',
+                workspace_baseline_json TEXT NOT NULL DEFAULT '{}',
+                extra_instruction TEXT NOT NULL DEFAULT '',
+                started_at REAL NOT NULL DEFAULT 0,
+                finished_at REAL NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                FOREIGN KEY (sprint_id) REFERENCES mission_sprints(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sprint_attempts_sprint ON sprint_attempts(sprint_id, attempt_number);
+
             CREATE TABLE IF NOT EXISTS sprint_evaluations (
                 id TEXT PRIMARY KEY,
                 sprint_id TEXT NOT NULL,
                 contract_id TEXT NOT NULL,
                 attempt_number INTEGER NOT NULL DEFAULT 1,
+                attempt_id TEXT NOT NULL DEFAULT '',
+                contract_version INTEGER NOT NULL DEFAULT 1,
+                contract_revision INTEGER NOT NULL DEFAULT 1,
+                contract_hash TEXT NOT NULL DEFAULT '',
+                contract_snapshot_json TEXT NOT NULL DEFAULT '{}',
                 generator_conversation_id TEXT NOT NULL DEFAULT '',
                 evaluator_conversation_id TEXT NOT NULL DEFAULT '',
+                run_id TEXT NOT NULL DEFAULT '',
+                assistant_message_id TEXT NOT NULL DEFAULT '',
+                artifacts_json TEXT NOT NULL DEFAULT '[]',
                 grades_json TEXT NOT NULL DEFAULT '[]',
                 overall_score REAL NOT NULL DEFAULT 0.0,
                 overall_passed INTEGER NOT NULL DEFAULT 0,
@@ -401,8 +511,39 @@ def init_db() -> None:
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS replication_runs (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL DEFAULT 'default',
+                conversation_id TEXT NOT NULL DEFAULT '',
+                assistant_message_id TEXT NOT NULL DEFAULT '',
+                source_run_id TEXT NOT NULL DEFAULT '',
+                method TEXT NOT NULL DEFAULT '',
+                effective_method TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'partial',
+                offline_cache INTEGER NOT NULL DEFAULT 0,
+                paper_ref TEXT NOT NULL DEFAULT '',
+                paper_sha256 TEXT NOT NULL DEFAULT '',
+                data_ref TEXT NOT NULL DEFAULT '',
+                data_sha256 TEXT NOT NULL DEFAULT '',
+                folder TEXT NOT NULL DEFAULT '',
+                run_folder TEXT NOT NULL DEFAULT '',
+                record_json TEXT NOT NULL DEFAULT '{}',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_replication_runs_project
+                ON replication_runs(project_id, created_at DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_replication_runs_source
+                ON replication_runs(project_id, source_run_id);
             """
         )
+        # Idempotent, non-destructive migrations for knowledge_cards, missions & research boards
+        _migrate_knowledge_cards_schema(conn)
+        _migrate_missions_schema(conn)
+        _migrate_boards_schema(conn)
         # Ensure default project exists
         row = conn.execute("SELECT id FROM projects WHERE id = 'default'").fetchone()
         if not row:
@@ -639,6 +780,14 @@ def list_messages(conversation_id: str) -> list[dict[str, Any]]:
             (conversation_id,),
         ).fetchall()
         return [_msg_dict(r) for r in rows]
+
+
+def get_message(message_id: str) -> dict[str, Any] | None:
+    if not message_id:
+        return None
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
+        return _msg_dict(row) if row else None
 
 
 def add_message(
@@ -1135,11 +1284,276 @@ def _pipeline_dict(row: sqlite3.Row) -> dict[str, Any]:
     return d
 
 
+def _migrate_knowledge_cards_schema(conn: sqlite3.Connection) -> None:
+    """Re-entrant, non-destructive migration adding evidence review & provenance columns to knowledge_cards.
+
+    Preserves original IDs, sources, summaries, evidence, and history while demoting known unreviewed
+    automatic verified_finding rows from legacy DBs so they cannot pose as confirmed findings.
+    """
+    existing_cols = {
+        str(r["name"])
+        for r in conn.execute("PRAGMA table_info(knowledge_cards)").fetchall()
+    }
+    add_cols = [
+        ("verification_source", "TEXT NOT NULL DEFAULT ''"),
+        ("review_state", "TEXT NOT NULL DEFAULT ''"),
+        ("reviewed_by", "TEXT NOT NULL DEFAULT ''"),
+        ("reviewed_at", "REAL NOT NULL DEFAULT 0"),
+        ("review_note", "TEXT NOT NULL DEFAULT ''"),
+        ("review_history_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("revision", "INTEGER NOT NULL DEFAULT 1"),
+    ]
+    for col, spec in add_cols:
+        if col not in existing_cols:
+            conn.execute(f"ALTER TABLE knowledge_cards ADD COLUMN {col} {spec}")
+
+    legacy_rows = conn.execute(
+        "SELECT * FROM knowledge_cards WHERE review_state = '' OR review_state IS NULL"
+    ).fetchall()
+    for row in legacy_rows:
+        cid = row["id"]
+        ctype = str(row["card_type"] or "verified_finding")
+        status = str(row["status"] or "active")
+        source_type = str(row["source_type"] or "")
+        source_label = str(row["source_label"] or "")
+        fp = str(row["fingerprint"] or "")
+        created_at = float(row["created_at"] or 0)
+        try:
+            tags = json.loads(row["tags_json"] or "[]")
+            if not isinstance(tags, list):
+                tags = []
+        except Exception:
+            tags = []
+        tag_set = {str(t) for t in tags}
+
+        if ctype != "verified_finding":
+            vsrc = str(row["verification_source"] or "").strip() or (
+                "manual_create" if source_type == "manual" else source_type
+            )
+            conn.execute(
+                "UPDATE knowledge_cards SET review_state = 'not_required', verification_source = ? WHERE id = ?",
+                (vsrc, cid),
+            )
+            continue
+
+        # Classify legacy verified_finding rows without overwriting ID, body, source, or timestamps
+        is_manual = source_type == "manual"
+        is_mission_blind = (
+            (fp.startswith("mission_sprint_pass:") or "mission_passed" in tag_set)
+            and ("llm_blind" in tag_set or "独立模型盲审" in source_label)
+        )
+        is_mission_manual = (
+            (fp.startswith("mission_sprint_pass:") or "mission_passed" in tag_set)
+            and ("manual_verdict" in tag_set or "人工裁定" in source_label)
+        )
+
+        if is_manual:
+            conn.execute(
+                """
+                UPDATE knowledge_cards
+                SET review_state = 'confirmed',
+                    verification_source = 'manual_create',
+                    reviewed_by = CASE WHEN reviewed_by = '' THEN 'researcher' ELSE reviewed_by END,
+                    reviewed_at = CASE WHEN reviewed_at = 0 THEN ? ELSE reviewed_at END
+                WHERE id = ?
+                """,
+                (created_at, cid),
+            )
+        elif is_mission_manual:
+            conn.execute(
+                """
+                UPDATE knowledge_cards
+                SET review_state = 'confirmed',
+                    verification_source = 'mission_manual_verdict',
+                    reviewed_by = CASE WHEN reviewed_by = '' THEN 'researcher' ELSE reviewed_by END,
+                    reviewed_at = CASE WHEN reviewed_at = 0 THEN ? ELSE reviewed_at END
+                WHERE id = ?
+                """,
+                (created_at, cid),
+            )
+        elif is_mission_blind:
+            conn.execute(
+                """
+                UPDATE knowledge_cards
+                SET review_state = 'confirmed',
+                    verification_source = 'mission_llm_blind',
+                    reviewed_by = CASE WHEN reviewed_by = '' THEN 'llm_blind' ELSE reviewed_by END,
+                    reviewed_at = CASE WHEN reviewed_at = 0 THEN ? ELSE reviewed_at END
+                WHERE id = ?
+                """,
+                (created_at, cid),
+            )
+        else:
+            auto_map = {
+                "conversation": "auto_tool",
+                "brainstorm": "auto_brainstorm",
+                "paper_figure": "auto_figure",
+                "ai_metabolism": "auto_distill",
+            }
+            vsrc = auto_map.get(source_type, "legacy_auto_unreviewed")
+            next_status = "candidate" if status == "active" else status
+            next_review_state = "rejected" if status == "rejected" else "pending"
+            conn.execute(
+                """
+                UPDATE knowledge_cards
+                SET status = ?,
+                    review_state = ?,
+                    verification_source = ?
+                WHERE id = ?
+                """,
+                (next_status, next_review_state, vsrc, cid),
+            )
+
+
+def _migrate_missions_schema(conn: sqlite3.Connection) -> None:
+    """Idempotent, backward-compatible migration for Batch B sprint execution records & contract binding."""
+    now = _now()
+    sprint_cols = {r["name"] for r in conn.execute("PRAGMA table_info(mission_sprints)").fetchall()}
+    for col, ddl in (
+        ("latest_attempt_id", "TEXT NOT NULL DEFAULT ''"),
+        ("passed_attempt_id", "TEXT NOT NULL DEFAULT ''"),
+        ("passed_evaluation_id", "TEXT NOT NULL DEFAULT ''"),
+        ("passed_contract_hash", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if col not in sprint_cols:
+            conn.execute(f"ALTER TABLE mission_sprints ADD COLUMN {col} {ddl}")
+
+    ctr_cols = {r["name"] for r in conn.execute("PRAGMA table_info(sprint_contracts)").fetchall()}
+    for col, ddl in (
+        ("revision", "INTEGER NOT NULL DEFAULT 1"),
+        ("contract_hash", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if col not in ctr_cols:
+            conn.execute(f"ALTER TABLE sprint_contracts ADD COLUMN {col} {ddl}")
+
+    ev_cols = {r["name"] for r in conn.execute("PRAGMA table_info(sprint_evaluations)").fetchall()}
+    for col, ddl in (
+        ("attempt_id", "TEXT NOT NULL DEFAULT ''"),
+        ("contract_version", "INTEGER NOT NULL DEFAULT 1"),
+        ("contract_revision", "INTEGER NOT NULL DEFAULT 1"),
+        ("contract_hash", "TEXT NOT NULL DEFAULT ''"),
+        ("contract_snapshot_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ("run_id", "TEXT NOT NULL DEFAULT ''"),
+        ("assistant_message_id", "TEXT NOT NULL DEFAULT ''"),
+        ("artifacts_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ):
+        if col not in ev_cols:
+            conn.execute(f"ALTER TABLE sprint_evaluations ADD COLUMN {col} {ddl}")
+
+    # Backfill contract_hash idempotently for legacy sprint_contracts rows
+    rows = conn.execute(
+        "SELECT id, version, criteria_json FROM sprint_contracts WHERE contract_hash = ''"
+    ).fetchall()
+    for r in rows:
+        try:
+            criteria = json.loads(r["criteria_json"] or "[]")
+        except Exception:
+            criteria = []
+        chash = compute_contract_hash(r["id"], int(r["version"] or 1), criteria)
+        conn.execute(
+            "UPDATE sprint_contracts SET contract_hash = ?, revision = CASE WHEN revision < 1 THEN 1 ELSE revision END WHERE id = ?",
+            (chash, r["id"]),
+        )
+
+    # Process-restart recovery: any in-flight sprint attempt becomes interrupted & retryable (never auto-passed)
+    conn.execute(
+        """
+        UPDATE sprint_attempts
+        SET status = 'interrupted',
+            error_detail = CASE
+                WHEN error_detail = '' THEN '服务重启导致本次执行中断，未产生完整终态，可重新发起尝试。'
+                ELSE error_detail
+            END,
+            finished_at = CASE WHEN finished_at = 0 THEN ? ELSE finished_at END,
+            updated_at = ?
+        WHERE status IN ('launching', 'running')
+        """,
+        (now, now),
+    )
+    conn.execute(
+        "UPDATE mission_sprints SET status = 'failed', updated_at = ? WHERE status = 'running'",
+        (now,),
+    )
+
+
+def _migrate_boards_schema(conn: sqlite3.Connection) -> None:
+    """Idempotent, non-destructive migration for Batch C plan-board linkage, run binding, and leases."""
+    now = _now()
+    board_cols = {r["name"] for r in conn.execute("PRAGMA table_info(research_boards)").fetchall()}
+    for col, ddl in (
+        ("source_plan_id", "TEXT NOT NULL DEFAULT ''"),
+        ("source_plan_version", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if col not in board_cols:
+            conn.execute(f"ALTER TABLE research_boards ADD COLUMN {col} {ddl}")
+
+    card_cols = {r["name"] for r in conn.execute("PRAGMA table_info(board_cards)").fetchall()}
+    for col, ddl in (
+        ("source_kind", "TEXT NOT NULL DEFAULT 'manual'"),
+        ("plan_id", "TEXT NOT NULL DEFAULT ''"),
+        ("plan_block_id", "TEXT NOT NULL DEFAULT ''"),
+        ("plan_version", "INTEGER NOT NULL DEFAULT 0"),
+        ("depends_on_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("requires_review", "INTEGER NOT NULL DEFAULT 0"),
+        ("active_run_id", "TEXT NOT NULL DEFAULT ''"),
+        ("active_assistant_message_id", "TEXT NOT NULL DEFAULT ''"),
+        ("completed_message_id", "TEXT NOT NULL DEFAULT ''"),
+        ("pre_run_status", "TEXT NOT NULL DEFAULT ''"),
+        ("last_run_status", "TEXT NOT NULL DEFAULT ''"),
+        ("last_run_error", "TEXT NOT NULL DEFAULT ''"),
+        ("review_notes", "TEXT NOT NULL DEFAULT ''"),
+        ("revision", "INTEGER NOT NULL DEFAULT 1"),
+    ):
+        if col not in card_cols:
+            conn.execute(f"ALTER TABLE board_cards ADD COLUMN {col} {ddl}")
+
+    # Idempotently classify legacy gathered-thread cards without touching manual cards
+    conn.execute(
+        """
+        UPDATE board_cards
+        SET source_kind = 'gathered_thread'
+        WHERE source_kind = 'manual'
+          AND plan_id = ''
+          AND conversation_id != ''
+          AND brief LIKE '从会话收拢%'
+        """
+    )
+
+    # Clear stale single-server dispatch leases on process startup/restart
+    conn.execute("DELETE FROM project_dispatch_leases")
+
+    # Recover interrupted independent board cards on clean restart without guessing output
+    conn.execute(
+        """
+        UPDATE board_cards
+        SET column_status = CASE WHEN pre_run_status IN ('todo', 'review') THEN pre_run_status ELSE 'todo' END,
+            last_run_status = 'interrupted',
+            last_run_error = CASE
+                WHEN last_run_error = '' THEN '服务重启导致本次执行中断，未落盘完整终态，请检查原会话或手动重试。'
+                ELSE last_run_error
+            END,
+            active_run_id = '',
+            active_assistant_message_id = '',
+            updated_at = ?
+        WHERE source_kind != 'plan_block'
+          AND (last_run_status IN ('launching', 'running') OR column_status = 'doing')
+        """,
+        (now,),
+    )
+
+
 def _knowledge_dict(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
     d["pinned"] = bool(d.get("pinned", 0))
     d["tags"] = json.loads(d.pop("tags_json", "[]") or "[]")
     d["metrics"] = json.loads(d.pop("metrics_json", "[]") or "[]")
+    d["review_history"] = json.loads(d.pop("review_history_json", "[]") or "[]")
+    d["verification_source"] = str(d.get("verification_source") or "")
+    d["review_state"] = str(d.get("review_state") or ("not_required" if d.get("card_type") != "verified_finding" else "pending"))
+    d["reviewed_by"] = str(d.get("reviewed_by") or "")
+    d["reviewed_at"] = float(d.get("reviewed_at") or 0.0)
+    d["review_note"] = str(d.get("review_note") or "")
+    d["revision"] = max(1, int(d.get("revision") or 1))
     return d
 
 
@@ -1296,13 +1710,46 @@ def upsert_knowledge_card(
     tags: list[str] | None = None,
     metrics: list[float] | None = None,
     fingerprint: str = "",
+    verification_source: str = "",
+    review_state: str = "",
+    reviewed_by: str = "",
+    reviewed_at: float = 0.0,
+    review_note: str = "",
+    review_history: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], bool]:
-    """Insert a knowledge card or update/deduplicate when matching fingerprint exists. Returns (card, created)."""
+    """Insert a knowledge card or safely deduplicate by fingerprint without resurrecting rejected
+    cards or overwriting human verdicts/evidence. Returns (card, created)."""
     pid = project_id if project_id and project_id != "all" else "default"
     ctype = card_type if card_type in {"verified_finding", "literature_evidence", "failure_lesson", "method_decision"} else "verified_finding"
-    st = status if status in {"active", "superseded", "deprecated"} else "active"
+    st = status if status in {"active", "candidate", "rejected", "superseded", "deprecated"} else "active"
     conf = max(0.05, min(1.0, float(confidence)))
     now = _now()
+
+    resolved_vsrc = (verification_source or "").strip()
+    if not resolved_vsrc:
+        resolved_vsrc = "manual_create" if source_type == "manual" else source_type
+
+    resolved_rstate = (review_state or "").strip()
+    if not resolved_rstate:
+        if ctype != "verified_finding":
+            resolved_rstate = "not_required"
+        elif st == "candidate":
+            resolved_rstate = "pending"
+        elif st == "rejected":
+            resolved_rstate = "rejected"
+        else:
+            resolved_rstate = "confirmed"
+
+    resolved_reviewed_by = (reviewed_by or "").strip()
+    resolved_reviewed_at = float(reviewed_at or 0.0)
+    if resolved_rstate == "confirmed" and not resolved_reviewed_by:
+        resolved_reviewed_by = "researcher" if source_type == "manual" else resolved_vsrc
+    if resolved_rstate == "confirmed" and resolved_reviewed_at <= 0:
+        resolved_reviewed_at = now
+
+    is_auto_recollection = resolved_vsrc.startswith("auto_") or st == "candidate"
+    is_mission_pass = resolved_vsrc in {"mission_llm_blind", "mission_manual_verdict"}
+
     with get_conn() as conn:
         if fingerprint:
             existing = conn.execute(
@@ -1310,28 +1757,72 @@ def upsert_knowledge_card(
                 (pid, fingerprint),
             ).fetchone()
             if existing:
-                # Refresh confidence & numeric metrics on existing card without overwriting user edits/pin/archive state
                 cur = _knowledge_dict(existing)
+                # Never resurrect rejected or archived cards on re-collection
+                if cur["status"] in {"rejected", "superseded", "deprecated"} or cur["review_state"] == "rejected":
+                    return cur, False
+                # Never let automatic re-collection overwrite human decisions, manual cards, or confirmed findings
+                if is_auto_recollection and (
+                    cur["source_type"] == "manual"
+                    or cur["review_state"] == "confirmed"
+                    or cur["verification_source"] in {"manual_create", "manual_review", "mission_llm_blind", "mission_manual_verdict"}
+                    or bool(cur.get("reviewed_by"))
+                    or bool(cur.get("review_history"))
+                ):
+                    return cur, False
+                # Mission re-pass refreshes only if researcher did not manually review/override the card
+                if is_mission_pass and cur["verification_source"] != "manual_review":
+                    conn.execute(
+                        """
+                        UPDATE knowledge_cards
+                        SET title = ?, summary = ?, evidence = ?, source_label = ?,
+                            confidence = ?, verification_source = ?, reviewed_by = ?,
+                            reviewed_at = ?, review_note = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            title.strip()[:220],
+                            summary.strip()[:1600],
+                            evidence.strip()[:1600],
+                            source_label[:160],
+                            max(float(cur["confidence"]), conf),
+                            resolved_vsrc,
+                            resolved_reviewed_by,
+                            resolved_reviewed_at,
+                            (review_note or "").strip()[:600],
+                            now,
+                            cur["id"],
+                        ),
+                    )
+                    refreshed = conn.execute("SELECT * FROM knowledge_cards WHERE id = ?", (cur["id"],)).fetchone()
+                    return _knowledge_dict(refreshed), False
+
+                # Safe idempotent refresh for still-unreviewed candidate or non-finding auto card
                 merged_conf = max(float(cur["confidence"]), conf)
                 merged_metrics = list(cur.get("metrics") or [])
                 if metrics and cur.get("source_type") != "manual":
                     for mv in metrics:
                         if mv not in merged_metrics and len(merged_metrics) < 30:
                             merged_metrics.append(mv)
-                conn.execute(
-                    "UPDATE knowledge_cards SET confidence = ?, metrics_json = ?, updated_at = ? WHERE id = ?",
-                    (merged_conf, json.dumps(merged_metrics, ensure_ascii=False), now, cur["id"]),
-                )
-                refreshed = conn.execute("SELECT * FROM knowledge_cards WHERE id = ?", (cur["id"],)).fetchone()
-                return _knowledge_dict(refreshed), False
+                if merged_conf != float(cur["confidence"]) or merged_metrics != list(cur.get("metrics") or []):
+                    conn.execute(
+                        "UPDATE knowledge_cards SET confidence = ?, metrics_json = ?, updated_at = ? WHERE id = ?",
+                        (merged_conf, json.dumps(merged_metrics, ensure_ascii=False), now, cur["id"]),
+                    )
+                    refreshed = conn.execute("SELECT * FROM knowledge_cards WHERE id = ?", (cur["id"],)).fetchone()
+                    return _knowledge_dict(refreshed), False
+                return cur, False
+
         cid = "kc_" + uuid.uuid4().hex[:10]
         conn.execute(
             """
             INSERT INTO knowledge_cards
             (id, project_id, card_type, title, summary, evidence, avoid_rule, doi_or_ref,
              source_type, source_id, source_label, confidence, status, pinned,
-             tags_json, metrics_json, fingerprint, superseded_by, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+             tags_json, metrics_json, fingerprint, superseded_by,
+             verification_source, review_state, reviewed_by, reviewed_at, review_note, review_history_json, revision,
+             created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, 1, ?, ?)
             """,
             (
                 cid,
@@ -1347,10 +1838,16 @@ def upsert_knowledge_card(
                 source_label[:160],
                 conf,
                 st,
-                1 if pinned else 0,
+                1 if (pinned and st == "active") else 0,
                 json.dumps(tags or [], ensure_ascii=False),
                 json.dumps(metrics or [], ensure_ascii=False),
                 fingerprint,
+                resolved_vsrc,
+                resolved_rstate,
+                resolved_reviewed_by,
+                resolved_reviewed_at,
+                (review_note or "").strip()[:600],
+                json.dumps(review_history or [], ensure_ascii=False),
                 now,
                 now,
             ),
@@ -1359,7 +1856,7 @@ def upsert_knowledge_card(
         return _knowledge_dict(row), True
 
 
-def update_knowledge_card(card_id: str, **fields: Any) -> dict[str, Any] | None:
+def update_knowledge_card(card_id: str, *, expected_revision: int | None = None, **fields: Any) -> dict[str, Any] | None:
     allowed = {
         "card_type",
         "title",
@@ -1375,7 +1872,7 @@ def update_knowledge_card(card_id: str, **fields: Any) -> dict[str, Any] | None:
         "superseded_by",
     }
     valid_types = {"verified_finding", "literature_evidence", "failure_lesson", "method_decision"}
-    valid_statuses = {"active", "superseded", "deprecated"}
+    valid_statuses = {"active", "candidate", "rejected", "superseded", "deprecated"}
     limits = {"title": 220, "summary": 1600, "evidence": 1600, "avoid_rule": 600, "doi_or_ref": 240}
     updates: list[str] = []
     params: list[Any] = []
@@ -1409,13 +1906,81 @@ def update_knowledge_card(card_id: str, **fields: Any) -> dict[str, Any] | None:
             params.append(v)
     if not updates:
         return get_knowledge_card(card_id)
+    updates.append("revision = revision + 1")
     updates.append("updated_at = ?")
     params.append(_now())
-    params.append(card_id)
     with get_conn() as conn:
-        conn.execute(f"UPDATE knowledge_cards SET {', '.join(updates)} WHERE id = ?", params)
+        if expected_revision is not None:
+            params.extend([card_id, int(expected_revision)])
+            cur = conn.execute(
+                f"UPDATE knowledge_cards SET {', '.join(updates)} WHERE id = ? AND revision = ?",
+                params,
+            )
+            if cur.rowcount == 0:
+                return None
+        else:
+            params.append(card_id)
+            conn.execute(f"UPDATE knowledge_cards SET {', '.join(updates)} WHERE id = ?", params)
         row = conn.execute("SELECT * FROM knowledge_cards WHERE id = ?", (card_id,)).fetchone()
         return _knowledge_dict(row) if row else None
+
+
+def apply_knowledge_card_review(
+    card_id: str,
+    *,
+    expected_revision: int,
+    next_status: str,
+    next_review_state: str,
+    verification_source: str,
+    reviewed_by: str,
+    review_note: str,
+    history_entry: dict[str, Any],
+    pinned: bool | None = None,
+) -> dict[str, Any] | None:
+    """Atomically apply a dedicated review decision using optimistic revision locking."""
+    now = _now()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM knowledge_cards WHERE id = ?", (card_id,)).fetchone()
+        if not row or int(row["revision"] or 1) != int(expected_revision):
+            return None
+        history = json.loads(row["review_history_json"] or "[]")
+        if not isinstance(history, list):
+            history = []
+        history.append({**history_entry, "ts": now})
+        next_pinned = int(row["pinned"] or 0) if pinned is None else (1 if pinned else 0)
+        cur = conn.execute(
+            """
+            UPDATE knowledge_cards
+            SET status = ?,
+                review_state = ?,
+                verification_source = ?,
+                reviewed_by = ?,
+                reviewed_at = ?,
+                review_note = ?,
+                review_history_json = ?,
+                pinned = ?,
+                revision = revision + 1,
+                updated_at = ?
+            WHERE id = ? AND revision = ?
+            """,
+            (
+                next_status,
+                next_review_state,
+                verification_source,
+                reviewed_by[:120],
+                now,
+                review_note[:600],
+                json.dumps(history[-40:], ensure_ascii=False),
+                next_pinned,
+                now,
+                card_id,
+                int(expected_revision),
+            ),
+        )
+        if cur.rowcount == 0:
+            return None
+        updated = conn.execute("SELECT * FROM knowledge_cards WHERE id = ?", (card_id,)).fetchone()
+        return _knowledge_dict(updated) if updated else None
 
 
 def delete_knowledge_card(card_id: str) -> bool:
@@ -1427,6 +1992,7 @@ def delete_knowledge_card(card_id: str) -> bool:
 # ---- Round 5B: Research Boards (Alma-style Multi-Agent Kanban) ----
 
 def _board_card_dict(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "id": row["id"],
         "board_id": row["board_id"],
@@ -1441,12 +2007,27 @@ def _board_card_dict(row: sqlite3.Row) -> dict[str, Any]:
         "conversation_id": row["conversation_id"],
         "last_summary": row["last_summary"],
         "order_index": int(row["order_index"]),
+        "source_kind": (row["source_kind"] or "manual") if "source_kind" in keys else "manual",
+        "plan_id": (row["plan_id"] or "") if "plan_id" in keys else "",
+        "plan_block_id": (row["plan_block_id"] or "") if "plan_block_id" in keys else "",
+        "plan_version": int(row["plan_version"] or 0) if "plan_version" in keys else 0,
+        "depends_on": json.loads((row["depends_on_json"] or "[]") if "depends_on_json" in keys else "[]"),
+        "requires_review": bool(row["requires_review"]) if "requires_review" in keys else False,
+        "active_run_id": (row["active_run_id"] or "") if "active_run_id" in keys else "",
+        "active_assistant_message_id": (row["active_assistant_message_id"] or "") if "active_assistant_message_id" in keys else "",
+        "completed_message_id": (row["completed_message_id"] or "") if "completed_message_id" in keys else "",
+        "pre_run_status": (row["pre_run_status"] or "") if "pre_run_status" in keys else "",
+        "last_run_status": (row["last_run_status"] or "") if "last_run_status" in keys else "",
+        "last_run_error": (row["last_run_error"] or "") if "last_run_error" in keys else "",
+        "review_notes": (row["review_notes"] or "") if "review_notes" in keys else "",
+        "revision": int(row["revision"] or 1) if "revision" in keys else 1,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
 
 
 def _board_dict(row: sqlite3.Row, cards: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    keys = row.keys()
     data: dict[str, Any] = {
         "id": row["id"],
         "project_id": row["project_id"],
@@ -1456,6 +2037,8 @@ def _board_dict(row: sqlite3.Row, cards: list[dict[str, Any]] | None = None) -> 
         "max_parallel": int(row["max_parallel"]),
         "default_runtime_kind": row["default_runtime_kind"],
         "default_engine_id": row["default_engine_id"],
+        "source_plan_id": (row["source_plan_id"] or "") if "source_plan_id" in keys else "",
+        "source_plan_version": int(row["source_plan_version"] or 0) if "source_plan_version" in keys else 0,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -1490,9 +2073,11 @@ def create_board(
     title: str = "科研任务看板",
     description: str = "",
     auto_run: bool = False,
-    max_parallel: int = 3,
+    max_parallel: int = 2,
     default_runtime_kind: str = "native",
     default_engine_id: str = "primary",
+    source_plan_id: str = "",
+    source_plan_version: int = 0,
 ) -> dict[str, Any]:
     bid = "brd_" + uuid.uuid4().hex[:10]
     pid = project_id if project_id and project_id != "all" else "default"
@@ -1502,8 +2087,8 @@ def create_board(
             """
             INSERT INTO research_boards
             (id, project_id, title, description, auto_run, max_parallel,
-             default_runtime_kind, default_engine_id, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             default_runtime_kind, default_engine_id, source_plan_id, source_plan_version, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 bid,
@@ -1514,12 +2099,31 @@ def create_board(
                 max(1, min(8, int(max_parallel))),
                 "cli" if default_runtime_kind == "cli" else "native",
                 (default_engine_id or "primary").strip()[:80],
+                (source_plan_id or "").strip()[:80],
+                max(0, int(source_plan_version or 0)),
                 now,
                 now,
             ),
         )
         row = conn.execute("SELECT * FROM research_boards WHERE id = ?", (bid,)).fetchone()
         return _board_dict(row, [])
+
+
+def find_board_by_plan(project_id: str, plan_id: str) -> dict[str, Any] | None:
+    if not plan_id:
+        return None
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM research_boards WHERE project_id = ? AND source_plan_id = ? ORDER BY created_at ASC LIMIT 1",
+            (project_id, plan_id),
+        ).fetchone()
+        if not row:
+            return None
+        c_rows = conn.execute(
+            "SELECT * FROM board_cards WHERE board_id = ? ORDER BY order_index ASC, created_at ASC",
+            (row["id"],),
+        ).fetchall()
+        return _board_dict(row, [_board_card_dict(cr) for cr in c_rows])
 
 
 def get_board(board_id: str) -> dict[str, Any] | None:
@@ -1535,7 +2139,16 @@ def get_board(board_id: str) -> dict[str, Any] | None:
 
 
 def update_board(board_id: str, **fields: Any) -> dict[str, Any] | None:
-    allowed = {"title", "description", "auto_run", "max_parallel", "default_runtime_kind", "default_engine_id"}
+    allowed = {
+        "title",
+        "description",
+        "auto_run",
+        "max_parallel",
+        "default_runtime_kind",
+        "default_engine_id",
+        "source_plan_id",
+        "source_plan_version",
+    }
     updates: list[str] = []
     params: list[Any] = []
     for k, v in fields.items():
@@ -1547,6 +2160,9 @@ def update_board(board_id: str, **fields: Any) -> dict[str, Any] | None:
         elif k == "max_parallel":
             updates.append("max_parallel = ?")
             params.append(max(1, min(8, int(v))))
+        elif k == "source_plan_version":
+            updates.append("source_plan_version = ?")
+            params.append(max(0, int(v)))
         elif k == "default_runtime_kind":
             updates.append("default_runtime_kind = ?")
             params.append("cli" if v == "cli" else "native")
@@ -1588,9 +2204,23 @@ def create_board_card(
     isolated: bool = False,
     conversation_id: str = "",
     last_summary: str = "",
+    source_kind: str = "manual",
+    plan_id: str = "",
+    plan_block_id: str = "",
+    plan_version: int = 0,
+    depends_on: list[str] | None = None,
+    requires_review: bool = False,
+    active_run_id: str = "",
+    active_assistant_message_id: str = "",
+    completed_message_id: str = "",
+    pre_run_status: str = "",
+    last_run_status: str = "",
+    last_run_error: str = "",
+    review_notes: str = "",
 ) -> dict[str, Any]:
     cid = "crd_" + uuid.uuid4().hex[:10]
     col = column_status if column_status in {"todo", "doing", "review", "done"} else "todo"
+    sk = source_kind if source_kind in {"manual", "gathered_thread", "plan_block"} else "manual"
     now = _now()
     with get_conn() as conn:
         mx = conn.execute(
@@ -1602,8 +2232,11 @@ def create_board_card(
             """
             INSERT INTO board_cards
             (id, board_id, title, brief, column_status, runtime_kind, engine_id, model, effort,
-             isolated, conversation_id, last_summary, order_index, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             isolated, conversation_id, last_summary, order_index,
+             source_kind, plan_id, plan_block_id, plan_version, depends_on_json, requires_review,
+             active_run_id, active_assistant_message_id, completed_message_id, pre_run_status,
+             last_run_status, last_run_error, review_notes, revision, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             """,
             (
                 cid,
@@ -1619,6 +2252,19 @@ def create_board_card(
                 (conversation_id or "").strip(),
                 (last_summary or "").strip()[:600],
                 next_order,
+                sk,
+                (plan_id or "").strip()[:80],
+                (plan_block_id or "").strip()[:80],
+                max(0, int(plan_version or 0)),
+                json.dumps([str(x).strip() for x in (depends_on or []) if str(x).strip()], ensure_ascii=False),
+                1 if requires_review else 0,
+                (active_run_id or "").strip()[:120],
+                (active_assistant_message_id or "").strip()[:120],
+                (completed_message_id or "").strip()[:120],
+                (pre_run_status or "").strip()[:40],
+                (last_run_status or "").strip()[:40],
+                (last_run_error or "").strip()[:600],
+                (review_notes or "").strip()[:1200],
                 now,
                 now,
             ),
@@ -1647,6 +2293,19 @@ def update_board_card(card_id: str, **fields: Any) -> dict[str, Any] | None:
         "conversation_id",
         "last_summary",
         "order_index",
+        "source_kind",
+        "plan_id",
+        "plan_block_id",
+        "plan_version",
+        "depends_on",
+        "requires_review",
+        "active_run_id",
+        "active_assistant_message_id",
+        "completed_message_id",
+        "pre_run_status",
+        "last_run_status",
+        "last_run_error",
+        "review_notes",
     }
     updates: list[str] = []
     params: list[Any] = []
@@ -1658,30 +2317,42 @@ def update_board_card(card_id: str, **fields: Any) -> dict[str, Any] | None:
                 continue
             updates.append("column_status = ?")
             params.append(str(v))
+        elif k == "source_kind":
+            if str(v) not in {"manual", "gathered_thread", "plan_block"}:
+                continue
+            updates.append("source_kind = ?")
+            params.append(str(v))
         elif k == "runtime_kind":
             updates.append("runtime_kind = ?")
             params.append("cli" if v == "cli" else "native")
-        elif k == "isolated":
-            updates.append("isolated = ?")
+        elif k in {"isolated", "requires_review"}:
+            updates.append(f"{k} = ?")
             params.append(1 if v else 0)
-        elif k == "order_index":
-            updates.append("order_index = ?")
+        elif k in {"order_index", "plan_version"}:
+            updates.append(f"{k} = ?")
             params.append(int(v))
+        elif k == "depends_on":
+            updates.append("depends_on_json = ?")
+            params.append(json.dumps([str(x).strip() for x in (v or []) if str(x).strip()], ensure_ascii=False))
         elif k == "title":
             updates.append("title = ?")
             params.append(str(v).strip()[:160])
         elif k == "brief":
             updates.append("brief = ?")
             params.append(str(v).strip()[:3000])
-        elif k == "last_summary":
-            updates.append("last_summary = ?")
+        elif k in {"last_summary", "last_run_error"}:
+            updates.append(f"{k} = ?")
             params.append(str(v).strip()[:600])
+        elif k == "review_notes":
+            updates.append("review_notes = ?")
+            params.append(str(v).strip()[:1200])
         else:
             updates.append(f"{k} = ?")
             params.append(str(v).strip()[:120])
     if not updates:
         return get_board_card(card_id)
     now = _now()
+    updates.append("revision = revision + 1")
     updates.append("updated_at = ?")
     params.append(now)
     params.append(card_id)
@@ -1703,14 +2374,126 @@ def delete_board_card(card_id: str) -> bool:
         return cur.rowcount > 0
 
 
+# ---- Batch C: Single-Server Per-Project Dispatch Leases ----
+
+def _lease_dict(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "lease_key": row["lease_key"],
+        "project_id": row["project_id"],
+        "board_id": row["board_id"],
+        "card_id": row["card_id"],
+        "plan_id": row["plan_id"],
+        "block_id": row["block_id"],
+        "conversation_id": row["conversation_id"],
+        "run_id": row["run_id"],
+        "assistant_message_id": row["assistant_message_id"],
+        "status": row["status"],
+        "expires_at": float(row["expires_at"] or 0),
+        "created_at": float(row["created_at"] or 0),
+        "updated_at": float(row["updated_at"] or 0),
+    }
+
+
+def list_dispatch_leases(project_id: str | None = None) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        if project_id:
+            rows = conn.execute(
+                "SELECT * FROM project_dispatch_leases WHERE project_id = ? ORDER BY created_at ASC",
+                (project_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM project_dispatch_leases ORDER BY created_at ASC").fetchall()
+        return [_lease_dict(r) for r in rows]
+
+
+def upsert_dispatch_lease(
+    *,
+    lease_key: str,
+    project_id: str,
+    board_id: str = "",
+    card_id: str = "",
+    plan_id: str = "",
+    block_id: str = "",
+    conversation_id: str = "",
+    run_id: str = "",
+    assistant_message_id: str = "",
+    status: str = "reserved",
+    expires_at: float = 0.0,
+    now: float | None = None,
+) -> dict[str, Any]:
+    ts = float(now) if now is not None else _now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO project_dispatch_leases
+            (lease_key, project_id, board_id, card_id, plan_id, block_id,
+             conversation_id, run_id, assistant_message_id, status, expires_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(lease_key) DO UPDATE SET
+                project_id = excluded.project_id,
+                board_id = CASE WHEN excluded.board_id != '' THEN excluded.board_id ELSE project_dispatch_leases.board_id END,
+                card_id = CASE WHEN excluded.card_id != '' THEN excluded.card_id ELSE project_dispatch_leases.card_id END,
+                plan_id = CASE WHEN excluded.plan_id != '' THEN excluded.plan_id ELSE project_dispatch_leases.plan_id END,
+                block_id = CASE WHEN excluded.block_id != '' THEN excluded.block_id ELSE project_dispatch_leases.block_id END,
+                conversation_id = excluded.conversation_id,
+                run_id = excluded.run_id,
+                assistant_message_id = excluded.assistant_message_id,
+                status = excluded.status,
+                expires_at = excluded.expires_at,
+                updated_at = excluded.updated_at
+            """,
+            (
+                lease_key,
+                project_id,
+                board_id,
+                card_id,
+                plan_id,
+                block_id,
+                conversation_id,
+                run_id,
+                assistant_message_id,
+                status if status in {"reserved", "running"} else "reserved",
+                float(expires_at or 0.0),
+                ts,
+                ts,
+            ),
+        )
+        row = conn.execute("SELECT * FROM project_dispatch_leases WHERE lease_key = ?", (lease_key,)).fetchone()
+        return _lease_dict(row)
+
+
+def delete_dispatch_lease(lease_key: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM project_dispatch_leases WHERE lease_key = ?", (lease_key,))
+        return cur.rowcount > 0
+
+
+def delete_dispatch_leases(lease_keys: list[str]) -> int:
+    if not lease_keys:
+        return 0
+    with get_conn() as conn:
+        placeholders = ",".join("?" for _ in lease_keys)
+        cur = conn.execute(f"DELETE FROM project_dispatch_leases WHERE lease_key IN ({placeholders})", list(lease_keys))
+        return cur.rowcount
+
+
 # ---- Round 5C: Scientific Missions (Sprint Contracts & Independent Evaluations) ----
 
 def _contract_dict(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
+    criteria = json.loads(row["criteria_json"] or "[]")
+    version = int(row["version"])
+    revision = int(row["revision"]) if "revision" in keys and row["revision"] is not None else 1
+    chash = str(row["contract_hash"] or "") if "contract_hash" in keys else ""
+    if not chash:
+        chash = compute_contract_hash(row["id"], version, criteria)
     return {
         "id": row["id"],
         "sprint_id": row["sprint_id"],
-        "version": int(row["version"]),
-        "criteria": json.loads(row["criteria_json"] or "[]"),
+        "version": version,
+        "revision": max(1, revision),
+        "contract_hash": chash,
+        "criteria": criteria,
         "negotiation_log": json.loads(row["negotiation_log_json"] or "[]"),
         "status": row["status"],
         "created_at": row["created_at"],
@@ -1718,14 +2501,52 @@ def _contract_dict(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _attempt_dict(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "project_id": row["project_id"],
+        "mission_id": row["mission_id"],
+        "sprint_id": row["sprint_id"],
+        "attempt_number": int(row["attempt_number"]),
+        "contract_id": row["contract_id"],
+        "contract_version": int(row["contract_version"] or 1),
+        "contract_revision": int(row["contract_revision"] or 1),
+        "contract_hash": row["contract_hash"] or "",
+        "contract_snapshot": json.loads(row["contract_snapshot_json"] or "{}"),
+        "conversation_id": row["conversation_id"] or "",
+        "run_id": row["run_id"] or "",
+        "user_message_id": row["user_message_id"] or "",
+        "assistant_message_id": row["assistant_message_id"] or "",
+        "status": row["status"],
+        "error_detail": row["error_detail"] or "",
+        "result_summary": row["result_summary"] or "",
+        "artifacts": json.loads(row["artifacts_json"] or "[]"),
+        "workspace_baseline": json.loads(row["workspace_baseline_json"] or "{}"),
+        "extra_instruction": row["extra_instruction"] or "",
+        "started_at": float(row["started_at"] or row["created_at"] or 0),
+        "finished_at": float(row["finished_at"] or 0),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
 def _evaluation_dict(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "id": row["id"],
         "sprint_id": row["sprint_id"],
         "contract_id": row["contract_id"],
         "attempt_number": int(row["attempt_number"]),
+        "attempt_id": (row["attempt_id"] or "") if "attempt_id" in keys else "",
+        "contract_version": int(row["contract_version"] or 1) if "contract_version" in keys else 1,
+        "contract_revision": int(row["contract_revision"] or 1) if "contract_revision" in keys else 1,
+        "contract_hash": (row["contract_hash"] or "") if "contract_hash" in keys else "",
+        "contract_snapshot": json.loads((row["contract_snapshot_json"] or "{}") if "contract_snapshot_json" in keys else "{}"),
         "generator_conversation_id": row["generator_conversation_id"],
         "evaluator_conversation_id": row["evaluator_conversation_id"],
+        "run_id": (row["run_id"] or "") if "run_id" in keys else "",
+        "assistant_message_id": (row["assistant_message_id"] or "") if "assistant_message_id" in keys else "",
+        "artifacts": json.loads((row["artifacts_json"] or "[]") if "artifacts_json" in keys else "[]"),
         "grades": json.loads(row["grades_json"] or "[]"),
         "overall_score": float(row["overall_score"]),
         "overall_passed": bool(row["overall_passed"]),
@@ -1739,7 +2560,10 @@ def _sprint_dict(
     row: sqlite3.Row,
     contracts: list[dict[str, Any]] | None = None,
     evaluations: list[dict[str, Any]] | None = None,
+    attempts: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    keys = row.keys()
+    attempt_count = int(row["attempt_count"])
     d: dict[str, Any] = {
         "id": row["id"],
         "mission_id": row["mission_id"],
@@ -1749,8 +2573,12 @@ def _sprint_dict(
         "status": row["status"],
         "generator_conversation_id": row["generator_conversation_id"],
         "evaluator_conversation_id": row["evaluator_conversation_id"],
-        "attempt_count": int(row["attempt_count"]),
+        "attempt_count": attempt_count,
         "max_attempts": int(row["max_attempts"]),
+        "latest_attempt_id": (row["latest_attempt_id"] or "") if "latest_attempt_id" in keys else "",
+        "passed_attempt_id": (row["passed_attempt_id"] or "") if "passed_attempt_id" in keys else "",
+        "passed_evaluation_id": (row["passed_evaluation_id"] or "") if "passed_evaluation_id" in keys else "",
+        "passed_contract_hash": (row["passed_contract_hash"] or "") if "passed_contract_hash" in keys else "",
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -1760,6 +2588,10 @@ def _sprint_dict(
     if evaluations is not None:
         d["evaluations"] = evaluations
         d["latest_evaluation"] = evaluations[-1] if evaluations else None
+    if attempts is not None:
+        d["attempts"] = attempts
+        d["latest_attempt"] = attempts[-1] if attempts else None
+        d["legacy_unbound"] = bool(attempt_count > 0 and len(attempts) == 0)
     return d
 
 
@@ -1804,7 +2636,18 @@ def _load_mission_sprints(conn: sqlite3.Connection, mission_id: str) -> list[dic
             "SELECT * FROM sprint_evaluations WHERE sprint_id = ? ORDER BY attempt_number ASC, created_at ASC",
             (sr["id"],),
         ).fetchall()
-        out.append(_sprint_dict(sr, [_contract_dict(cr) for cr in c_rows], [_evaluation_dict(er) for er in e_rows]))
+        a_rows = conn.execute(
+            "SELECT * FROM sprint_attempts WHERE sprint_id = ? ORDER BY attempt_number ASC, created_at ASC",
+            (sr["id"],),
+        ).fetchall()
+        out.append(
+            _sprint_dict(
+                sr,
+                [_contract_dict(cr) for cr in c_rows],
+                [_evaluation_dict(er) for er in e_rows],
+                [_attempt_dict(ar) for ar in a_rows],
+            )
+        )
     return out
 
 
@@ -1947,15 +2790,17 @@ def create_mission_sprint(
         if criteria is not None:
             cid = "ctr_" + uuid.uuid4().hex[:10]
             cst = contract_status if contract_status in {"draft", "agreed", "revised"} else "draft"
+            chash = compute_contract_hash(cid, 1, criteria)
             conn.execute(
                 """
                 INSERT INTO sprint_contracts
-                (id, sprint_id, version, criteria_json, negotiation_log_json, status, created_at, updated_at)
-                VALUES (?, ?, 1, ?, ?, ?, ?, ?)
+                (id, sprint_id, version, revision, contract_hash, criteria_json, negotiation_log_json, status, created_at, updated_at)
+                VALUES (?, ?, 1, 1, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     cid,
                     sid,
+                    chash,
                     json.dumps(criteria, ensure_ascii=False),
                     json.dumps([{"ts": now, "actor": "system", "note": "初始化冲刺验收契约 v1"}], ensure_ascii=False),
                     cst,
@@ -1967,7 +2812,7 @@ def create_mission_sprint(
             contracts.append(_contract_dict(crow))
         conn.execute("UPDATE research_missions SET updated_at = ? WHERE id = ?", (now, mission_id))
         row = conn.execute("SELECT * FROM mission_sprints WHERE id = ?", (sid,)).fetchone()
-        return _sprint_dict(row, contracts, [])
+        return _sprint_dict(row, contracts, [], [])
 
 
 def get_mission_sprint(sprint_id: str) -> dict[str, Any] | None:
@@ -1983,7 +2828,16 @@ def get_mission_sprint(sprint_id: str) -> dict[str, Any] | None:
             "SELECT * FROM sprint_evaluations WHERE sprint_id = ? ORDER BY attempt_number ASC, created_at ASC",
             (sprint_id,),
         ).fetchall()
-        return _sprint_dict(row, [_contract_dict(cr) for cr in c_rows], [_evaluation_dict(er) for er in e_rows])
+        a_rows = conn.execute(
+            "SELECT * FROM sprint_attempts WHERE sprint_id = ? ORDER BY attempt_number ASC, created_at ASC",
+            (sprint_id,),
+        ).fetchall()
+        return _sprint_dict(
+            row,
+            [_contract_dict(cr) for cr in c_rows],
+            [_evaluation_dict(er) for er in e_rows],
+            [_attempt_dict(ar) for ar in a_rows],
+        )
 
 
 def update_mission_sprint(sprint_id: str, **fields: Any) -> dict[str, Any] | None:
@@ -1995,8 +2849,12 @@ def update_mission_sprint(sprint_id: str, **fields: Any) -> dict[str, Any] | Non
         "evaluator_conversation_id",
         "attempt_count",
         "max_attempts",
+        "latest_attempt_id",
+        "passed_attempt_id",
+        "passed_evaluation_id",
+        "passed_contract_hash",
     }
-    valid_st = {"pending", "contract_draft", "running", "evaluating", "needs_rework", "passed"}
+    valid_st = {"pending", "contract_draft", "running", "evaluating", "needs_rework", "failed", "passed"}
     updates: list[str] = []
     params: list[Any] = []
     for k, v in fields.items():
@@ -2045,26 +2903,29 @@ def save_sprint_contract(
                 log.append({"ts": now, "actor": "researcher", "note": note.strip()[:400]})
             elif st == "agreed":
                 log.append({"ts": now, "actor": "researcher", "note": f"已签署验收契约 v{latest['version']}"})
+            next_rev = int(latest["revision"] or 1) + 1
+            chash = compute_contract_hash(latest["id"], int(latest["version"]), criteria)
             conn.execute(
                 """
                 UPDATE sprint_contracts
-                SET criteria_json = ?, negotiation_log_json = ?, status = ?, updated_at = ?
+                SET revision = ?, contract_hash = ?, criteria_json = ?, negotiation_log_json = ?, status = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (json.dumps(criteria, ensure_ascii=False), json.dumps(log[-30:], ensure_ascii=False), st, now, latest["id"]),
+                (next_rev, chash, json.dumps(criteria, ensure_ascii=False), json.dumps(log[-30:], ensure_ascii=False), st, now, latest["id"]),
             )
             row = conn.execute("SELECT * FROM sprint_contracts WHERE id = ?", (latest["id"],)).fetchone()
         else:
             ver = (int(latest["version"]) + 1) if latest else 1
             cid = "ctr_" + uuid.uuid4().hex[:10]
+            chash = compute_contract_hash(cid, ver, criteria)
             log = [{"ts": now, "actor": "researcher", "note": note.strip() or f"创建验收契约 v{ver}"}]
             conn.execute(
                 """
                 INSERT INTO sprint_contracts
-                (id, sprint_id, version, criteria_json, negotiation_log_json, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (id, sprint_id, version, revision, contract_hash, criteria_json, negotiation_log_json, status, created_at, updated_at)
+                VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
                 """,
-                (cid, sprint_id, ver, json.dumps(criteria, ensure_ascii=False), json.dumps(log, ensure_ascii=False), st, now, now),
+                (cid, sprint_id, ver, chash, json.dumps(criteria, ensure_ascii=False), json.dumps(log, ensure_ascii=False), st, now, now),
             )
             row = conn.execute("SELECT * FROM sprint_contracts WHERE id = ?", (cid,)).fetchone()
         s_row = conn.execute("SELECT mission_id, status FROM mission_sprints WHERE id = ?", (sprint_id,)).fetchone()
@@ -2075,13 +2936,147 @@ def save_sprint_contract(
         return _contract_dict(row)
 
 
+def list_sprint_attempts(sprint_id: str) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM sprint_attempts WHERE sprint_id = ? ORDER BY attempt_number ASC, created_at ASC",
+            (sprint_id,),
+        ).fetchall()
+        return [_attempt_dict(r) for r in rows]
+
+
+def get_sprint_attempt(attempt_id: str) -> dict[str, Any] | None:
+    if not attempt_id:
+        return None
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM sprint_attempts WHERE id = ?", (attempt_id,)).fetchone()
+        return _attempt_dict(row) if row else None
+
+
+def create_sprint_attempt(
+    *,
+    project_id: str,
+    mission_id: str,
+    sprint_id: str,
+    attempt_number: int,
+    contract_snapshot: dict[str, Any],
+    conversation_id: str,
+    workspace_baseline: dict[str, Any] | None = None,
+    extra_instruction: str = "",
+    status: str = "launching",
+) -> dict[str, Any]:
+    aid = "att_" + uuid.uuid4().hex[:10]
+    now = _now()
+    snap = dict(contract_snapshot or {})
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO sprint_attempts
+            (id, project_id, mission_id, sprint_id, attempt_number,
+             contract_id, contract_version, contract_revision, contract_hash, contract_snapshot_json,
+             conversation_id, run_id, user_message_id, assistant_message_id,
+             status, error_detail, result_summary, artifacts_json, workspace_baseline_json,
+             extra_instruction, started_at, finished_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', ?, '', '', '[]', ?, ?, ?, 0, ?, ?)
+            """,
+            (
+                aid,
+                project_id,
+                mission_id,
+                sprint_id,
+                max(1, int(attempt_number)),
+                str(snap.get("id") or ""),
+                int(snap.get("version") or 1),
+                int(snap.get("revision") or 1),
+                str(snap.get("contract_hash") or ""),
+                json.dumps(snap, ensure_ascii=False),
+                conversation_id,
+                status,
+                json.dumps(workspace_baseline or {}, ensure_ascii=False),
+                (extra_instruction or "").strip()[:2000],
+                now,
+                now,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM sprint_attempts WHERE id = ?", (aid,)).fetchone()
+        return _attempt_dict(row)
+
+
+def update_sprint_attempt(attempt_id: str, **fields: Any) -> dict[str, Any] | None:
+    allowed = {
+        "run_id",
+        "user_message_id",
+        "assistant_message_id",
+        "status",
+        "error_detail",
+        "result_summary",
+        "artifacts",
+        "finished_at",
+    }
+    valid_st = {
+        "launching",
+        "running",
+        "completed",
+        "failed",
+        "stopped",
+        "needs_api_key",
+        "interrupted",
+        "missing_record",
+        "launch_failed",
+    }
+    updates: list[str] = []
+    params: list[Any] = []
+    for k, v in fields.items():
+        if k not in allowed or v is None:
+            continue
+        if k == "status":
+            if str(v) not in valid_st:
+                continue
+            updates.append("status = ?")
+            params.append(str(v))
+        elif k == "artifacts":
+            updates.append("artifacts_json = ?")
+            params.append(json.dumps(list(v)[:60], ensure_ascii=False))
+        elif k == "finished_at":
+            updates.append("finished_at = ?")
+            params.append(float(v))
+        elif k == "result_summary":
+            updates.append("result_summary = ?")
+            params.append(str(v)[:1000])
+        elif k == "error_detail":
+            updates.append("error_detail = ?")
+            params.append(str(v)[:800])
+        else:
+            updates.append(f"{k} = ?")
+            params.append(str(v).strip()[:200])
+    if not updates:
+        return get_sprint_attempt(attempt_id)
+    now = _now()
+    updates.append("updated_at = ?")
+    params.append(now)
+    params.append(attempt_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE sprint_attempts SET {', '.join(updates)} WHERE id = ?", params)
+        row = conn.execute("SELECT * FROM sprint_attempts WHERE id = ?", (attempt_id,)).fetchone()
+        return _attempt_dict(row) if row else None
+
+
 def add_sprint_evaluation(
     *,
     sprint_id: str,
     contract_id: str,
     attempt_number: int,
+    attempt_id: str = "",
+    contract_version: int = 1,
+    contract_revision: int = 1,
+    contract_hash: str = "",
+    contract_snapshot: dict[str, Any] | None = None,
     generator_conversation_id: str = "",
     evaluator_conversation_id: str = "",
+    run_id: str = "",
+    assistant_message_id: str = "",
+    artifacts: list[str] | None = None,
     grades: list[dict[str, Any]],
     overall_score: float,
     overall_passed: bool,
@@ -2094,17 +3089,27 @@ def add_sprint_evaluation(
         conn.execute(
             """
             INSERT INTO sprint_evaluations
-            (id, sprint_id, contract_id, attempt_number, generator_conversation_id, evaluator_conversation_id,
+            (id, sprint_id, contract_id, attempt_number, attempt_id,
+             contract_version, contract_revision, contract_hash, contract_snapshot_json,
+             generator_conversation_id, evaluator_conversation_id, run_id, assistant_message_id, artifacts_json,
              grades_json, overall_score, overall_passed, feedback_summary, evaluator_mode, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 eid,
                 sprint_id,
                 contract_id,
                 max(1, int(attempt_number)),
+                attempt_id,
+                int(contract_version or 1),
+                int(contract_revision or 1),
+                contract_hash or "",
+                json.dumps(contract_snapshot or {}, ensure_ascii=False),
                 generator_conversation_id,
                 evaluator_conversation_id,
+                run_id,
+                assistant_message_id,
+                json.dumps(list(artifacts or [])[:60], ensure_ascii=False),
                 json.dumps(grades, ensure_ascii=False),
                 round(float(overall_score), 2),
                 1 if overall_passed else 0,
@@ -2115,6 +3120,183 @@ def add_sprint_evaluation(
         )
         row = conn.execute("SELECT * FROM sprint_evaluations WHERE id = ?", (eid,)).fetchone()
         return _evaluation_dict(row)
+
+
+def commit_sprint_evaluation_atomic(
+    *,
+    sprint_id: str,
+    mission_id: str,
+    expected_contract_id: str,
+    expected_contract_version: int,
+    expected_contract_revision: int,
+    expected_contract_hash: str,
+    expected_attempt_id: str,
+    require_attempt_unchanged: bool,
+    contract_snapshot: dict[str, Any],
+    attempt_number: int,
+    generator_conversation_id: str,
+    run_id: str,
+    assistant_message_id: str,
+    artifacts: list[str],
+    grades: list[dict[str, Any]],
+    overall_score: float,
+    overall_passed: bool,
+    can_promote: bool,
+    next_sprint_status: str,
+    feedback_summary: str,
+    evaluator_mode: str,
+) -> dict[str, Any]:
+    """Atomically revalidate contract/attempt/duplicate-pass invariants and commit evaluation + sprint state."""
+    eid = "evl_" + uuid.uuid4().hex[:10]
+    now = _now()
+    ensure_directories()
+    conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("BEGIN IMMEDIATE")
+
+        s_row = conn.execute("SELECT * FROM mission_sprints WHERE id = ?", (sprint_id,)).fetchone()
+        if not s_row:
+            raise LookupError("找不到该冲刺阶段（Sprint）。")
+        if s_row["status"] == "running":
+            raise SprintCommitConflictError("评审期间已启动新的冲刺执行，旧评审结果不得写入。")
+
+        c_row = conn.execute(
+            "SELECT * FROM sprint_contracts WHERE sprint_id = ? ORDER BY version DESC LIMIT 1",
+            (sprint_id,),
+        ).fetchone()
+        if not c_row:
+            raise SprintCommitConflictError("验收契约已不存在，无法写入评审结果。")
+        cur_ctr = _contract_dict(c_row)
+        if (
+            cur_ctr["id"] != expected_contract_id
+            or int(cur_ctr["version"]) != int(expected_contract_version)
+            or int(cur_ctr["revision"]) != int(expected_contract_revision)
+            or cur_ctr["contract_hash"] != expected_contract_hash
+        ):
+            raise SprintCommitConflictError("评审期间验收契约已被修改或重新签署，旧评审结果已丢弃，请按新契约重新执行。")
+
+        a_row = conn.execute(
+            "SELECT * FROM sprint_attempts WHERE sprint_id = ? ORDER BY attempt_number DESC, created_at DESC LIMIT 1",
+            (sprint_id,),
+        ).fetchone()
+        cur_latest_aid = a_row["id"] if a_row else ""
+        if require_attempt_unchanged and cur_latest_aid != expected_attempt_id:
+            raise SprintCommitConflictError("评审期间已产生新的冲刺尝试，旧评审结果不得覆盖当前尝试。")
+        if a_row and a_row["status"] in {"launching", "running"}:
+            raise SprintCommitConflictError("评审期间冲刺已进入运行状态，旧评审结果不得写入。")
+
+        # Duplicate / parallel passing verdict idempotency guard
+        if overall_passed and can_promote:
+            already_passed_same = False
+            if expected_attempt_id:
+                dup = conn.execute(
+                    """
+                    SELECT id FROM sprint_evaluations
+                    WHERE sprint_id = ? AND attempt_id = ? AND overall_passed = 1
+                    LIMIT 1
+                    """,
+                    (sprint_id, expected_attempt_id),
+                ).fetchone()
+                if dup is not None or (
+                    s_row["status"] == "passed"
+                    and (s_row["passed_attempt_id"] or "") == expected_attempt_id
+                ):
+                    already_passed_same = True
+            else:
+                dup = conn.execute(
+                    """
+                    SELECT id FROM sprint_evaluations
+                    WHERE sprint_id = ? AND contract_id = ? AND contract_revision = ? AND overall_passed = 1
+                    LIMIT 1
+                    """,
+                    (sprint_id, expected_contract_id, int(expected_contract_revision)),
+                ).fetchone()
+                if dup is not None or (
+                    s_row["status"] == "passed"
+                    and (s_row["passed_contract_hash"] or "") == expected_contract_hash
+                ):
+                    already_passed_same = True
+            if already_passed_same:
+                raise SprintCommitConflictError("本次冲刺尝试已通过验收，重复提交已忽略且不会重复写卡或触发钩子。")
+
+        conn.execute(
+            """
+            INSERT INTO sprint_evaluations
+            (id, sprint_id, contract_id, attempt_number, attempt_id,
+             contract_version, contract_revision, contract_hash, contract_snapshot_json,
+             generator_conversation_id, evaluator_conversation_id, run_id, assistant_message_id, artifacts_json,
+             grades_json, overall_score, overall_passed, feedback_summary, evaluator_mode, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                eid,
+                sprint_id,
+                expected_contract_id,
+                max(1, int(attempt_number)),
+                expected_attempt_id,
+                int(expected_contract_version),
+                int(expected_contract_revision),
+                expected_contract_hash,
+                json.dumps(contract_snapshot or {}, ensure_ascii=False),
+                generator_conversation_id,
+                run_id,
+                assistant_message_id,
+                json.dumps(list(artifacts or [])[:60], ensure_ascii=False),
+                json.dumps(grades, ensure_ascii=False),
+                round(float(overall_score), 2),
+                1 if overall_passed else 0,
+                (feedback_summary or "").strip()[:3000],
+                evaluator_mode,
+                now,
+            ),
+        )
+
+        if can_promote and overall_passed:
+            conn.execute(
+                """
+                UPDATE mission_sprints
+                SET status = 'passed',
+                    passed_attempt_id = ?,
+                    passed_evaluation_id = ?,
+                    passed_contract_hash = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (expected_attempt_id, eid, expected_contract_hash, now, sprint_id),
+            )
+            # Check if all sprints in this mission are now passed
+            rem = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM mission_sprints WHERE mission_id = ? AND status != 'passed'",
+                (mission_id,),
+            ).fetchone()
+            if rem and int(rem["cnt"]) == 0:
+                conn.execute(
+                    "UPDATE research_missions SET status = 'completed', updated_at = ? WHERE id = ? AND status = 'active'",
+                    (now, mission_id),
+                )
+        else:
+            safe_status = next_sprint_status if next_sprint_status in {
+                "pending", "contract_draft", "running", "evaluating", "needs_rework", "failed"
+            } else "needs_rework"
+            conn.execute(
+                "UPDATE mission_sprints SET status = ?, updated_at = ? WHERE id = ?",
+                (safe_status, now, sprint_id),
+            )
+        conn.execute("UPDATE research_missions SET updated_at = ? WHERE id = ?", (now, mission_id))
+        ev_row = conn.execute("SELECT * FROM sprint_evaluations WHERE id = ?", (eid,)).fetchone()
+        conn.execute("COMMIT")
+        return _evaluation_dict(ev_row)
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
 
 
 # ---- Round 5C: Scientific Plan Weave (Protocol Inline Annotations & DAG Blocks) ----
@@ -2636,3 +3818,140 @@ def delete_lifecycle_hook(hook_id: str) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM lifecycle_hooks WHERE id = ?", (hook_id,))
         return cur.rowcount > 0
+
+
+# ---- Batch D: Literature Replication Traceable Runs ----
+
+def _replication_run_dict(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    d["offline_cache"] = bool(d.get("offline_cache"))
+    d["record"] = json.loads(d.pop("record_json", "{}") or "{}")
+    d["legacy"] = False
+    return d
+
+
+def upsert_replication_run(
+    *,
+    run_id: str | None = None,
+    project_id: str,
+    conversation_id: str,
+    assistant_message_id: str = "",
+    source_run_id: str = "",
+    method: str = "",
+    effective_method: str = "",
+    status: str = "partial",
+    offline_cache: bool = False,
+    paper_ref: str = "",
+    paper_sha256: str = "",
+    data_ref: str = "",
+    data_sha256: str = "",
+    folder: str = "",
+    run_folder: str = "",
+    record: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    now = _now()
+    rec_json = json.dumps(record or {}, ensure_ascii=False)
+    with get_conn() as conn:
+        existing = None
+        if run_id:
+            existing = conn.execute("SELECT id, created_at FROM replication_runs WHERE id = ?", (run_id,)).fetchone()
+        elif source_run_id:
+            existing = conn.execute(
+                "SELECT id, created_at FROM replication_runs WHERE project_id = ? AND source_run_id = ?",
+                (project_id, source_run_id),
+            ).fetchone()
+        rid = existing["id"] if existing else (run_id or ("rep_" + uuid.uuid4().hex[:12]))
+        created_at = float(existing["created_at"]) if existing else now
+        if existing:
+            conn.execute(
+                """
+                UPDATE replication_runs
+                SET conversation_id = ?, assistant_message_id = ?, source_run_id = ?,
+                    method = ?, effective_method = ?, status = ?, offline_cache = ?,
+                    paper_ref = ?, paper_sha256 = ?, data_ref = ?, data_sha256 = ?,
+                    folder = ?, run_folder = ?, record_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    conversation_id,
+                    assistant_message_id,
+                    source_run_id,
+                    method,
+                    effective_method,
+                    status,
+                    1 if offline_cache else 0,
+                    paper_ref[:400],
+                    paper_sha256[:128],
+                    data_ref[:400],
+                    data_sha256[:128],
+                    folder[:300],
+                    run_folder[:300],
+                    rec_json,
+                    now,
+                    rid,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO replication_runs
+                (id, project_id, conversation_id, assistant_message_id, source_run_id,
+                 method, effective_method, status, offline_cache, paper_ref, paper_sha256,
+                 data_ref, data_sha256, folder, run_folder, record_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rid,
+                    project_id,
+                    conversation_id,
+                    assistant_message_id,
+                    source_run_id,
+                    method,
+                    effective_method,
+                    status,
+                    1 if offline_cache else 0,
+                    paper_ref[:400],
+                    paper_sha256[:128],
+                    data_ref[:400],
+                    data_sha256[:128],
+                    folder[:300],
+                    run_folder[:300],
+                    rec_json,
+                    created_at,
+                    now,
+                ),
+            )
+        row = conn.execute("SELECT * FROM replication_runs WHERE id = ?", (rid,)).fetchone()
+        return _replication_run_dict(row)
+
+
+def get_replication_run(run_id: str, *, project_id: str | None = None) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        if project_id is not None:
+            row = conn.execute(
+                "SELECT * FROM replication_runs WHERE id = ? AND project_id = ?",
+                (run_id, project_id),
+            ).fetchone()
+        else:
+            row = conn.execute("SELECT * FROM replication_runs WHERE id = ?", (run_id,)).fetchone()
+        return _replication_run_dict(row) if row else None
+
+
+def find_replication_run_by_source(project_id: str, source_run_id: str) -> dict[str, Any] | None:
+    if not source_run_id:
+        return None
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM replication_runs WHERE project_id = ? AND source_run_id = ?",
+            (project_id, source_run_id),
+        ).fetchone()
+        return _replication_run_dict(row) if row else None
+
+
+def list_replication_runs(project_id: str, limit: int = 100) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM replication_runs WHERE project_id = ? ORDER BY created_at DESC LIMIT ?",
+            (project_id, max(1, min(500, int(limit)))),
+        ).fetchall()
+        return [_replication_run_dict(r) for r in rows]

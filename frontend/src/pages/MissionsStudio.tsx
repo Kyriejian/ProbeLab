@@ -1,22 +1,22 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CheckCircle2,
+  AlertTriangle,
   ClipboardCheck,
-  ExternalLink,
-  EyeOff,
-  FileText,
   Loader2,
-  Play,
   Plus,
   RefreshCw,
-  RotateCcw,
-  ShieldCheck,
-  Sparkles,
   Target,
   Trash2,
-  XCircle,
 } from 'lucide-react';
 import { api } from '../api';
+import {
+  allocateNextCriterionId,
+  describeEvaluationSource,
+  isLocalEndpointUrl,
+  SPRINT_STATUS_META,
+} from '../components/missions/missionUiHelpers';
+import { SprintAttemptHistory } from '../components/missions/SprintAttemptHistory';
+import { SprintEvaluationPanel } from '../components/missions/SprintEvaluationPanel';
 import type {
   CliAgentPublic,
   MissionSprint,
@@ -33,15 +33,6 @@ interface Props {
   onShowToast: (msg: string) => void;
 }
 
-const SPRINT_STATUS_META: Record<string, { label: string; color: string; bg: string }> = {
-  pending: { label: '待启动', color: '#71717a', bg: 'rgba(113,113,122,0.12)' },
-  contract_draft: { label: '契约草案', color: '#6366f1', bg: 'rgba(99,102,241,0.12)' },
-  running: { label: '冲刺执行中', color: '#2563eb', bg: 'rgba(37,99,235,0.14)' },
-  evaluating: { label: '待独立验收', color: '#d97706', bg: 'rgba(217,119,6,0.14)' },
-  needs_rework: { label: '需返工修订', color: '#e11d48', bg: 'rgba(225,29,72,0.13)' },
-  passed: { label: '已验收通过', color: '#059669', bg: 'rgba(5,150,105,0.14)' },
-};
-
 export const MissionsStudio: React.FC<Props> = ({
   projectId,
   config,
@@ -53,6 +44,7 @@ export const MissionsStudio: React.FC<Props> = ({
   const [activeId, setActiveId] = useState('');
   const [activeSprintId, setActiveSprintId] = useState('');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   // Create Mission form
   const [creating, setCreating] = useState(false);
@@ -63,35 +55,61 @@ export const MissionsStudio: React.FC<Props> = ({
   const [evalEngine, setEvalEngine] = useState('native:primary');
   const [submittingMission, setSubmittingMission] = useState(false);
 
-  // Contract editor state
-  const [draftCriteria, setDraftCriteria] = useState<SprintCriterion[]>([]);
+  // Per-sprint preserved drafts (isolated by sprintId so switching sprints never leaks previous drafts)
+  const [contractDrafts, setContractDrafts] = useState<Record<string, SprintCriterion[]>>({});
+  const [contractDirty, setContractDirty] = useState<Record<string, boolean>>({});
+  const [extraNotes, setExtraNotes] = useState<Record<string, string>>({});
+  const [evalNotes, setEvalNotes] = useState<Record<string, string>>({});
+
+  // Action busy states + synchronous double-click refs
   const [savingContract, setSavingContract] = useState(false);
   const [runningSprint, setRunningSprint] = useState(false);
   const [evaluatingSprint, setEvaluatingSprint] = useState(false);
-  const [extraNote, setExtraNote] = useState('');
-  const [evalNote, setEvalNote] = useState('');
+  const saveLockRef = useRef(false);
+  const runLockRef = useRef(false);
+  const evalLockRef = useRef(false);
+  const listSeqRef = useRef(0);
 
   const effectivePid = projectId === 'all' ? 'default' : projectId;
 
   const loadMissions = useCallback(
     async (silent = false) => {
-      if (!silent) setLoading(true);
+      const seq = ++listSeqRef.current;
+      if (!silent) {
+        setLoading(true);
+        setLoadError('');
+      }
       try {
         const res = await api.listMissions(effectivePid);
+        if (seq !== listSeqRef.current) return;
         setMissions(res.missions);
+        setLoadError('');
         setActiveId((cur) => (cur && res.missions.some((m) => m.id === cur) ? cur : res.missions[0]?.id || ''));
       } catch (e: any) {
-        if (!silent) onShowToast(e.message || '加载科研冲刺失败');
+        if (seq !== listSeqRef.current) return;
+        const msg = e.message || '加载科研冲刺失败';
+        if (!silent) {
+          setLoadError(msg);
+          onShowToast(msg);
+        }
       } finally {
-        if (!silent) setLoading(false);
+        if (seq === listSeqRef.current && !silent) {
+          setLoading(false);
+        }
       }
     },
     [effectivePid, onShowToast],
   );
 
+  // Clear previous project's visible mission immediately on project switch (zero stale flash!)
   useEffect(() => {
+    setMissions([]);
+    setActiveId('');
+    setActiveSprintId('');
+    setCreating(false);
+    setLoadError('');
     void loadMissions(false);
-  }, [loadMissions]);
+  }, [effectivePid, loadMissions]);
 
   const activeMission = useMemo(
     () => missions.find((m) => m.id === activeId) || missions[0] || null,
@@ -113,25 +131,111 @@ export const MissionsStudio: React.FC<Props> = ({
     [activeMission, activeSprintId],
   );
 
+  // Sync server contract into per-sprint draft ONLY when user does not have unsaved edits on that sprint
   useEffect(() => {
-    setDraftCriteria(activeSprint?.active_contract?.criteria || []);
-  }, [activeSprint?.id, activeSprint?.active_contract?.id, activeSprint?.active_contract?.updated_at]);
+    if (!activeSprint) return;
+    const sid = activeSprint.id;
+    const serverCriteria = activeSprint.active_contract?.criteria || [];
+    setContractDrafts((prev) => {
+      if (contractDirty[sid]) return prev;
+      return { ...prev, [sid]: serverCriteria };
+    });
+  }, [
+    activeSprint?.id,
+    activeSprint?.active_contract?.id,
+    activeSprint?.active_contract?.revision,
+    activeSprint?.active_contract?.updated_at,
+    contractDirty,
+  ]);
 
+  const draftCriteria: SprintCriterion[] = useMemo(() => {
+    if (!activeSprint) return [];
+    return contractDrafts[activeSprint.id] ?? activeSprint.active_contract?.criteria ?? [];
+  }, [activeSprint, contractDrafts]);
+
+  const updateActiveDraftCriteria = useCallback(
+    (updater: (prev: SprintCriterion[]) => SprintCriterion[]) => {
+      if (!activeSprint) return;
+      const sid = activeSprint.id;
+      const base = contractDrafts[sid] ?? activeSprint.active_contract?.criteria ?? [];
+      setContractDrafts((prev) => ({ ...prev, [sid]: updater(prev[sid] ?? base) }));
+      setContractDirty((prev) => ({ ...prev, [sid]: true }));
+    },
+    [activeSprint, contractDrafts],
+  );
+
+  const activeMissionId = activeMission?.id || '';
   const hasRunningSprint = useMemo(
     () => Boolean(activeMission?.sprints.some((s) => s.generator_running || s.status === 'running')),
     [activeMission],
   );
 
+  // Lightweight non-overlapping polling while any sprint in active mission is running
   useEffect(() => {
-    if (!hasRunningSprint || !activeMission) return;
-    const t = window.setInterval(() => {
-      api
-        .getMission(activeMission.id)
-        .then((res) => setMissions((prev) => prev.map((m) => (m.id === res.mission.id ? res.mission : m))))
-        .catch(() => {});
-    }, 3500);
-    return () => window.clearInterval(t);
-  }, [hasRunningSprint, activeMission?.id]);
+    if (!hasRunningSprint || !activeMissionId) return;
+    const capturedPid = effectivePid;
+    let cancelled = false;
+    let inFlight = false;
+    let timer: number | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      timer = window.setTimeout(() => {
+        void pollOnce();
+      }, 2500);
+    };
+
+    const pollOnce = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      let stillRunning = true;
+      try {
+        const res = await api.getMission(activeMissionId);
+        if (cancelled || res.mission.id !== activeMissionId || res.mission.project_id !== capturedPid) return;
+        stillRunning = Boolean(res.mission.sprints.some((s) => s.generator_running || s.status === 'running'));
+        setMissions((prev) => prev.map((m) => (m.id === activeMissionId ? res.mission : m)));
+      } catch {
+        // Ignore transient poll errors
+      } finally {
+        inFlight = false;
+        if (!cancelled && stillRunning) {
+          scheduleNext();
+        }
+      }
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+  }, [hasRunningSprint, activeMissionId, effectivePid]);
+
+  // Close create form on Escape
+  useEffect(() => {
+    if (!creating) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCreating(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [creating]);
+
+  const evaluatorModelConfigured = useMemo(() => {
+    if (!config) return false;
+    const eid = activeMission?.evaluator_engine_id || 'primary';
+    if (!eid || eid === 'primary') {
+      return Boolean(config.chat.has_api_key || isLocalEndpointUrl(config.chat.base_url));
+    }
+    const profile = (config.model_pool || []).find((p) => p.id === eid && p.enabled);
+    if (!profile) {
+      return Boolean(config.chat.has_api_key || isLocalEndpointUrl(config.chat.base_url));
+    }
+    return Boolean(profile.has_api_key || profile.is_local || isLocalEndpointUrl(profile.base_url));
+  }, [config, activeMission?.evaluator_engine_id]);
 
   const engineOptions = useMemo(() => {
     const opts: { key: string; label: string }[] = [
@@ -146,9 +250,9 @@ export const MissionsStudio: React.FC<Props> = ({
     return opts;
   }, [config, cliAgents]);
 
-  const replaceMission = (m: ResearchMission) => {
+  const replaceMission = useCallback((m: ResearchMission) => {
     setMissions((prev) => prev.map((x) => (x.id === m.id ? m : x)));
-  };
+  }, []);
 
   const handleCreateMission = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -182,72 +286,145 @@ export const MissionsStudio: React.FC<Props> = ({
   };
 
   const handleSaveContract = async (status: 'draft' | 'agreed', bumpVersion = false) => {
-    if (!activeSprint || savingContract) return;
-    setSavingContract(true);
-    try {
-      const cleaned = draftCriteria
-        .filter((c) => c.label.trim() || c.check.trim())
-        .map((c, idx) => ({
-          id: c.id || `c${idx + 1}`,
+    if (!activeSprint || saveLockRef.current) return;
+    const sid = activeSprint.id;
+    const usedIds = new Set<string>();
+    const cleaned = draftCriteria
+      .filter((c) => c.label.trim() || c.check.trim())
+      .map((c, idx) => {
+        let cid = (c.id || '').trim();
+        if (!cid || usedIds.has(cid)) {
+          let seq = 1;
+          while (usedIds.has(`c${seq}`)) seq += 1;
+          cid = `c${seq}`;
+        }
+        usedIds.add(cid);
+        return {
+          id: cid,
           label: c.label.trim() || `条款 ${idx + 1}`,
           check: c.check.trim(),
           threshold: c.threshold.trim() || '明确可验证',
           required: Boolean(c.required),
-        }));
-      const res = await api.saveSprintContract(activeSprint.id, {
+        };
+      });
+    if (!cleaned.length) {
+      onShowToast('请至少填写一条验收条款后再签署');
+      return;
+    }
+    saveLockRef.current = true;
+    setSavingContract(true);
+    try {
+      const res = await api.saveSprintContract(sid, {
         criteria: cleaned,
         status,
         bump_version: bumpVersion,
       });
       replaceMission(res.mission);
+      setContractDrafts((prev) => ({ ...prev, [sid]: res.contract.criteria }));
+      setContractDirty((prev) => ({ ...prev, [sid]: false }));
       onShowToast(status === 'agreed' ? `已签署验收契约 v${res.contract.version}` : '已保存契约草案');
     } catch (e: any) {
       onShowToast(e.message || '保存契约失败');
     } finally {
+      saveLockRef.current = false;
       setSavingContract(false);
     }
   };
 
   const handleRunSprint = async () => {
-    if (!activeSprint || runningSprint) return;
+    if (!activeSprint || runLockRef.current) return;
+    const sid = activeSprint.id;
+    const note = (extraNotes[sid] || '').trim();
+    runLockRef.current = true;
     setRunningSprint(true);
     try {
-      const res = await api.runMissionSprint(activeSprint.id, { extra_instruction: extraNote.trim() });
+      const res = await api.runMissionSprint(sid, { extra_instruction: note });
       replaceMission(res.mission);
-      setExtraNote('');
-      onShowToast(`已启动 Sprint ${activeSprint.sprint_number} 执行线程`);
+      setExtraNotes((prev) => ({ ...prev, [sid]: '' }));
+      const att = res.attempt;
+      if (att && att.status === 'completed') {
+        onShowToast(`第 ${att.attempt_number} 次尝试已完成，可查看产物并发起复核`);
+      } else if (att && att.status !== 'running' && att.status !== 'launching') {
+        onShowToast(`第 ${att.attempt_number} 次尝试未正常完成：${att.error_detail || att.status}`);
+      } else {
+        onShowToast(`已启动第 ${activeSprint.sprint_number} 阶段执行`);
+      }
     } catch (e: any) {
       onShowToast(e.message || '启动冲刺失败');
+      if (activeMissionId) {
+        api
+          .getMission(activeMissionId)
+          .then((r) => replaceMission(r.mission))
+          .catch(() => {});
+      }
     } finally {
+      runLockRef.current = false;
       setRunningSprint(false);
     }
   };
 
-  const handleEvaluateSprint = async (forceVerdict: '' | 'pass' | 'rework' = '') => {
-    if (!activeSprint || evaluatingSprint) return;
+  const handleEvaluateSprint = async (opts: {
+    forceVerdict?: '' | 'pass' | 'rework';
+    mode?: '' | 'auto' | 'offline_precheck';
+  }) => {
+    if (!activeSprint || evalLockRef.current) return;
+    const sid = activeSprint.id;
+    const forceVerdict = opts.forceVerdict || '';
+    const mode = opts.mode || '';
+    const isRunning = Boolean(activeSprint.generator_running || activeSprint.status === 'running');
+    if (isRunning) {
+      onShowToast('本轮仍在执行中，请等待结束后再复核');
+      return;
+    }
+    if (!forceVerdict && activeSprint.active_contract?.status !== 'agreed') {
+      onShowToast('请先签署验收契约后再执行自动复核');
+      return;
+    }
+    evalLockRef.current = true;
     setEvaluatingSprint(true);
     try {
-      const res = await api.evaluateMissionSprint(activeSprint.id, {
-        manual_note: evalNote.trim(),
+      const res = await api.evaluateMissionSprint(sid, {
+        manual_note: (evalNotes[sid] || '').trim(),
         force_verdict: forceVerdict,
+        mode,
+        expected_contract_id: activeSprint.active_contract?.id || '',
+        expected_contract_revision: activeSprint.active_contract?.revision,
+        expected_attempt_id: activeSprint.latest_attempt?.id || '',
       });
       replaceMission(res.mission);
-      setEvalNote('');
-      onShowToast(
-        res.evaluation.overall_passed
-          ? `Sprint ${activeSprint.sprint_number} 独立验收通过（${res.evaluation.overall_score}/10），已自动沉淀至知识代谢！`
-          : `独立验收未通过（${res.evaluation.overall_score}/10），已生成返工指引`,
-      );
+      setEvalNotes((prev) => ({ ...prev, [sid]: '' }));
+      const ev = res.evaluation;
+      const src = describeEvaluationSource(ev.evaluator_mode);
+      if (src.kind === 'offline_precheck') {
+        onShowToast(`离线预检完成（参考 ${ev.overall_score}/10），正式通过请运行独立模型复核或人工裁定`);
+      } else if (src.kind === 'llm_blind_error') {
+        onShowToast('独立模型复核异常或未通过校验，已拒绝自动通过');
+      } else if (src.kind === 'manual_verdict') {
+        onShowToast(ev.overall_passed ? `已人工裁定第 ${activeSprint.sprint_number} 阶段通过` : '已打回本阶段返工');
+      } else {
+        onShowToast(
+          ev.overall_passed
+            ? `第 ${activeSprint.sprint_number} 阶段独立复核通过（${ev.overall_score}/10）`
+            : `独立复核未通过（${ev.overall_score}/10），已生成返工意见`,
+        );
+      }
     } catch (e: any) {
-      onShowToast(e.message || '独立验收失败');
+      onShowToast(e.message || '复核操作失败');
+      if (activeMissionId) {
+        api
+          .getMission(activeMissionId)
+          .then((r) => replaceMission(r.mission))
+          .catch(() => {});
+      }
     } finally {
+      evalLockRef.current = false;
       setEvaluatingSprint(false);
     }
   };
 
   const handleAddSprint = async () => {
     if (!activeMission) return;
-    const title = window.prompt('输入新冲刺阶段名称：', `Sprint ${activeMission.sprints.length + 1} · 补充实验验证`);
+    const title = window.prompt('输入新阶段名称：', `Sprint ${activeMission.sprints.length + 1} · 补充验证`);
     if (!title?.trim()) return;
     try {
       const res = await api.createMissionSprint(activeMission.id, { title: title.trim() });
@@ -271,11 +448,17 @@ export const MissionsStudio: React.FC<Props> = ({
     }
   };
 
+  const isActiveContractDirty = Boolean(activeSprint && contractDirty[activeSprint.id]);
+
   return (
-    <div className="h-full flex overflow-hidden" style={{ backgroundColor: 'var(--dl-bg)' }}>
-      {/* Left Mission List Rail */}
+    <div
+      data-testid="missions-studio"
+      className="h-full w-full flex flex-col md:flex-row overflow-hidden"
+      style={{ backgroundColor: 'var(--dl-bg)' }}
+    >
+      {/* Desktop Left Mission Rail */}
       <aside
-        className="w-72 shrink-0 border-r flex flex-col overflow-hidden"
+        className="hidden md:flex w-64 lg:w-72 shrink-0 border-r flex-col overflow-hidden"
         style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
       >
         <div className="px-4 py-4 border-b flex items-center justify-between gap-2" style={{ borderColor: 'var(--dl-border)' }}>
@@ -302,14 +485,14 @@ export const MissionsStudio: React.FC<Props> = ({
               className="rounded-2xl border border-dashed p-4 text-center space-y-2 text-[12.5px]"
               style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
             >
-              <div>尚未创建长周期科研冲刺</div>
+              <div>当前项目尚未创建科研冲刺</div>
               <button
                 type="button"
                 onClick={() => setCreating(true)}
                 className="text-[12.5px] font-medium hover:underline"
                 style={{ color: 'var(--dl-accent)' }}
               >
-                + 从模板新建冲刺契约
+                + 从模板新建冲刺
               </button>
             </div>
           ) : (
@@ -318,11 +501,20 @@ export const MissionsStudio: React.FC<Props> = ({
               return (
                 <div
                   key={m.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => {
                     setCreating(false);
                     setActiveId(m.id);
                   }}
-                  className="group rounded-2xl p-3 border cursor-pointer transition space-y-2"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setCreating(false);
+                      setActiveId(m.id);
+                    }
+                  }}
+                  className="group rounded-2xl p-3 border cursor-pointer transition space-y-2 focus-visible:outline-none focus-visible:ring-2"
                   style={{
                     backgroundColor: active ? 'var(--dl-card)' : 'transparent',
                     borderColor: active ? 'var(--dl-border-strong)' : 'transparent',
@@ -334,11 +526,12 @@ export const MissionsStudio: React.FC<Props> = ({
                     </span>
                     <button
                       type="button"
+                      aria-label={`删除冲刺 ${m.title}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         void handleDeleteMission(m.id);
                       }}
-                      className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-rose-500 transition shrink-0"
+                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:text-rose-400 transition shrink-0"
                       title="删除冲刺"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -368,17 +561,68 @@ export const MissionsStudio: React.FC<Props> = ({
         </div>
       </aside>
 
-      {/* Right Main Mission & Sprint Workspace */}
-      <main className="flex-1 min-w-0 flex flex-col overflow-hidden">
+      {/* Narrow-Screen Compact Mission Switcher Bar */}
+      <div
+        className="flex md:hidden items-center gap-2 px-3 py-2.5 border-b shrink-0 min-w-0"
+        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
+      >
+        <Target className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+        <select
+          aria-label="选择科研冲刺"
+          value={activeMission?.id || ''}
+          onChange={(e) => {
+            setCreating(false);
+            setActiveId(e.target.value);
+          }}
+          className="flex-1 min-w-0 rounded-xl border px-2.5 py-1.5 text-[13px] outline-none truncate"
+          style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+        >
+          {missions.length === 0 ? (
+            <option value="">暂无科研冲刺</option>
+          ) : (
+            missions.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.title} ({m.progress.passed}/{m.progress.total})
+              </option>
+            ))
+          )}
+        </select>
+        <button
+          type="button"
+          onClick={() => setCreating((v) => !v)}
+          className="dl-interactive dl-btn-primary inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[12px] font-medium shrink-0"
+        >
+          <Plus className="h-3.5 w-3.5" /> 新建
+        </button>
+      </div>
+
+      {/* Main Mission & Sprint Workspace */}
+      <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+        {loadError && (
+          <div className="mx-4 mt-3 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-rose-300">
+            <span className="inline-flex items-center gap-1.5">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{loadError}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadMissions(false)}
+              className="px-2.5 py-1 rounded-lg border border-rose-500/40 hover:bg-rose-500/15 text-[12px]"
+            >
+              重试
+            </button>
+          </div>
+        )}
+
         {creating ? (
-          <div className="flex-1 overflow-y-auto p-8">
-            <form onSubmit={handleCreateMission} className="max-w-2xl mx-auto dl-card rounded-3xl p-6 space-y-5 dl-fade-up">
+          <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-8">
+            <form onSubmit={handleCreateMission} className="max-w-2xl mx-auto dl-card rounded-3xl p-5 sm:p-6 space-y-5 dl-fade-up">
               <div>
                 <h2 className="text-[18px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                  新建长周期科研冲刺 (Mission Harness)
+                  新建科研冲刺计划
                 </h2>
                 <p className="text-[13px] mt-1" style={{ color: 'var(--dl-text-muted)' }}>
-                  借鉴 Alma Missions 架构：每个冲刺阶段先签署可验证契约，由执行引擎推进，再交由完全隔离（--isolated）的独立盲审 Evaluator 逐条评分验收。
+                  将课题拆分为阶段性冲刺：每阶段先明确可检验契约，再执行并记录每次尝试与产物，最后由独立复核或人工裁定验收。
                 </p>
               </div>
 
@@ -389,26 +633,26 @@ export const MissionsStudio: React.FC<Props> = ({
                   autoFocus
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="例如：固态电解质界面稳定性 DFT + 机器学习势完整验证冲刺"
+                  placeholder="例如：固态电解质界面稳定性复算与消融验证"
                   className="w-full rounded-xl border px-3.5 py-2.5 text-[14px] outline-none"
                   style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-[13px] font-medium">总科研目标与核心约束</label>
+                <label className="text-[13px] font-medium">研究目标与核心约束</label>
                 <textarea
                   rows={3}
                   value={newObjective}
                   onChange={(e) => setNewObjective(e.target.value)}
-                  placeholder="说明总体科学假设、目标会场/期刊标准、必备基线与不允许数据泄露等硬约束…"
+                  placeholder="说明科学假设、必备对照基线及防数据泄露等关键要求…"
                   className="w-full rounded-xl border px-3.5 py-2.5 text-[13.5px] outline-none resize-none"
                   style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-[13px] font-medium">冲刺阶段模板</label>
+                <label className="text-[13px] font-medium">阶段模板</label>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   {(
                     [
@@ -441,7 +685,7 @@ export const MissionsStudio: React.FC<Props> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                    执行引擎 (Generator)
+                    执行引擎
                   </label>
                   <select
                     value={genEngine}
@@ -458,7 +702,7 @@ export const MissionsStudio: React.FC<Props> = ({
                 </div>
                 <div className="space-y-1">
                   <label className="text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                    独立盲审引擎 (Evaluator · --isolated)
+                    独立复核模型
                   </label>
                   <select
                     value={evalEngine}
@@ -489,19 +733,23 @@ export const MissionsStudio: React.FC<Props> = ({
                   disabled={submittingMission || !newTitle.trim()}
                   className="dl-interactive dl-btn-primary rounded-xl px-5 py-2 text-[13.5px] font-medium disabled:opacity-50"
                 >
-                  {submittingMission ? '创建中…' : '创建并生成验收契约'}
+                  {submittingMission ? '创建中…' : '创建并生成契约'}
                 </button>
               </div>
             </form>
           </div>
+        ) : loading && !activeMission ? (
+          <div className="flex-1 flex items-center justify-center gap-2 text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+            <Loader2 className="h-4 w-4 animate-spin" /> 正在加载项目冲刺记录…
+          </div>
         ) : !activeMission ? (
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
+          <div className="flex-1 flex flex-col items-center justify-center p-6 sm:p-8 text-center space-y-3">
             <Target className="h-10 w-10 opacity-30" />
             <div className="text-[16px] font-medium" style={{ color: 'var(--dl-text)' }}>
-              长周期科研冲刺与独立验收 (Missions)
+              阶段性科研冲刺与独立复核
             </div>
             <p className="text-[13.5px] max-w-md" style={{ color: 'var(--dl-text-muted)' }}>
-              把跨天科研课题拆解为阶段性冲刺：先定可验证契约，再执行，最后由完全隔离的盲审验收官逐条核验打分，杜绝智能体自卖自夸。
+              为每个研究阶段签署明确验收标准，按次保存执行摘要与产物，并基于当次记录完成独立复核或人工裁定。
             </p>
             <button
               type="button"
@@ -515,58 +763,58 @@ export const MissionsStudio: React.FC<Props> = ({
           <>
             {/* Top Mission Header */}
             <div
-              className="px-6 py-4 border-b flex flex-wrap items-center justify-between gap-3 shrink-0"
+              className="px-4 sm:px-6 py-3.5 border-b flex flex-wrap items-center justify-between gap-3 shrink-0 min-w-0"
               style={{ borderColor: 'var(--dl-border)' }}
             >
-              <div className="min-w-0">
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <h1 className="text-[17px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h1 className="text-[16px] sm:text-[17px] font-semibold break-words" style={{ color: 'var(--dl-text)' }}>
                     {activeMission.title}
                   </h1>
                   <span
-                    className="px-2.5 py-0.5 rounded-full text-[11.5px] font-medium"
-                    style={{
-                      backgroundColor: activeMission.status === 'completed' ? 'rgba(16,185,129,0.14)' : 'var(--dl-accent-soft)',
-                      color: activeMission.status === 'completed' ? '#059669' : 'var(--dl-accent)',
-                    }}
+                    className={`px-2.5 py-0.5 rounded-full text-[11.5px] font-medium border ${
+                      activeMission.status === 'completed'
+                        ? 'bg-emerald-500/14 text-emerald-300 border-emerald-500/35'
+                        : 'border-[var(--dl-border)]'
+                    }`}
+                    style={
+                      activeMission.status !== 'completed'
+                        ? { backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }
+                        : undefined
+                    }
                   >
-                    {activeMission.status === 'completed' ? '全部冲刺已通关' : `进度 ${activeMission.progress.percent}%`}
+                    {activeMission.status === 'completed' ? '全部阶段已通过' : `进度 ${activeMission.progress.percent}%`}
                   </span>
                 </div>
                 {activeMission.objective && (
-                  <p className="text-[12.5px] mt-1 line-clamp-1" style={{ color: 'var(--dl-text-muted)' }}>
+                  <p className="text-[12.5px] mt-1 line-clamp-2 break-words" style={{ color: 'var(--dl-text-muted)' }}>
                     {activeMission.objective}
                   </p>
                 )}
               </div>
 
               <div className="flex items-center gap-2 shrink-0 text-[12px]">
-                <span className="px-2.5 py-1 rounded-xl border" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}>
-                  执行：{activeMission.generator_runtime_kind === 'cli' ? `CLI:${activeMission.generator_engine_id}` : activeMission.generator_engine_id}
-                </span>
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-violet-500/12 text-violet-700 dark:text-violet-300">
-                  <EyeOff className="h-3 w-3" /> 独立盲审：{activeMission.evaluator_engine_id}
-                </span>
                 <button
                   type="button"
                   onClick={() => void loadMissions(false)}
-                  className="h-8 w-8 rounded-xl border flex items-center justify-center hover:bg-[var(--dl-hover)]"
+                  className="h-8 px-2.5 rounded-xl border inline-flex items-center gap-1.5 hover:bg-[var(--dl-hover)]"
                   style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
                   title="刷新状态"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">刷新</span>
                 </button>
               </div>
             </div>
 
-            {/* Sprint Step Strip + Active Sprint Harness Detail */}
+            {/* Sprint Step List + Active Sprint Detail */}
             <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-              {/* Sprint Step List */}
+              {/* Sprint Step List (compact horizontal strip on narrow/tablet, left rail on lg) */}
               <div
-                className="lg:w-64 shrink-0 border-b lg:border-b-0 lg:border-r p-3 overflow-y-auto space-y-1.5"
+                className="lg:w-64 shrink-0 border-b lg:border-b-0 lg:border-r p-3 overflow-y-auto overflow-x-hidden space-y-2"
                 style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
               >
-                <div className="flex items-center justify-between px-1 pb-1">
+                <div className="flex items-center justify-between px-1">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
                     冲刺阶段 ({activeMission.sprints.length})
                   </span>
@@ -579,81 +827,109 @@ export const MissionsStudio: React.FC<Props> = ({
                     + 追加
                   </button>
                 </div>
-                {activeMission.sprints.map((sp) => {
-                  const sel = activeSprint?.id === sp.id;
-                  const meta = SPRINT_STATUS_META[sp.status] || SPRINT_STATUS_META.pending;
-                  return (
-                    <button
-                      key={sp.id}
-                      type="button"
-                      onClick={() => setActiveSprintId(sp.id)}
-                      className="w-full rounded-2xl border p-3 text-left transition space-y-1.5"
-                      style={{
-                        backgroundColor: sel ? 'var(--dl-card)' : 'transparent',
-                        borderColor: sel ? 'var(--dl-accent)' : 'var(--dl-border)',
-                      }}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11.5px] font-mono" style={{ color: 'var(--dl-text-muted)' }}>
-                          Sprint {sp.sprint_number}
-                        </span>
-                        <span
-                          className="text-[10.5px] px-2 py-0.5 rounded-full font-medium"
-                          style={{ color: meta.color, backgroundColor: meta.bg }}
-                        >
-                          {meta.label}
-                        </span>
-                      </div>
-                      <div className="text-[13px] font-medium leading-snug" style={{ color: 'var(--dl-text)' }}>
-                        {sp.title}
-                      </div>
-                      <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
-                        <span>轮次 {sp.attempt_count}/{sp.max_attempts}</span>
-                        {sp.latest_evaluation && (
-                          <span className="font-mono" style={{ color: sp.latest_evaluation.overall_passed ? '#059669' : '#e11d48' }}>
-                            {sp.latest_evaluation.overall_score}/10
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
 
-              {/* Active Sprint Harness Detail */}
-              {activeSprint && (
-                <div className="flex-1 overflow-y-auto p-6 space-y-5 dl-tab-swap" key={activeSprint.id}>
-                  {/* 1. Sprint Contract Card */}
-                  <section className="dl-card rounded-2xl p-5 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2 text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                          <ClipboardCheck className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
-                          <span>阶段验收契约 (Sprint Contract v{activeSprint.active_contract?.version || 1})</span>
-                          <span
-                            className="text-[11px] px-2 py-0.5 rounded-full"
-                            style={{
-                              backgroundColor:
-                                activeSprint.active_contract?.status === 'agreed'
-                                  ? 'rgba(16,185,129,0.14)'
-                                  : 'rgba(99,102,241,0.14)',
-                              color: activeSprint.active_contract?.status === 'agreed' ? '#059669' : '#6366f1',
-                            }}
-                          >
-                            {activeSprint.active_contract?.status === 'agreed' ? '已签署生效' : '草案待签'}
+                <div className="flex flex-wrap lg:flex-col gap-1.5" role="tablist" aria-label="冲刺阶段列表">
+                  {activeMission.sprints.map((sp) => {
+                    const sel = activeSprint?.id === sp.id;
+                    const meta = SPRINT_STATUS_META[sp.status] || SPRINT_STATUS_META.pending;
+                    const attCount = Math.max(sp.attempts?.length || 0, sp.attempt_count || 0);
+                    return (
+                      <button
+                        key={sp.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={sel}
+                        onClick={() => setActiveSprintId(sp.id)}
+                        className="rounded-xl lg:rounded-2xl border px-2.5 py-1.5 lg:p-3 text-left transition lg:w-full lg:space-y-1 focus-visible:outline-none focus-visible:ring-2"
+                        style={{
+                          backgroundColor: sel ? 'var(--dl-card)' : 'transparent',
+                          borderColor: sel ? 'var(--dl-accent)' : 'var(--dl-border)',
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-1.5 lg:gap-2">
+                          <span className="text-[11.5px] font-mono font-medium lg:font-normal" style={{ color: sel ? 'var(--dl-text)' : 'var(--dl-text-muted)' }}>
+                            阶段 {sp.sprint_number}
+                          </span>
+                          <span className={`text-[10.5px] px-1.5 lg:px-2 py-0.5 rounded-full font-medium border ${meta.badgeClass}`}>
+                            {meta.label}
                           </span>
                         </div>
-                        <p className="text-[12.5px] mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
-                          {activeSprint.description}
-                        </p>
+                        <div className="hidden lg:block text-[13px] font-medium leading-snug break-words" style={{ color: 'var(--dl-text)' }}>
+                          {sp.title}
+                        </div>
+                        <div className="hidden lg:flex items-center justify-between text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+                          <span>{attCount} 次尝试</span>
+                          {sp.latest_evaluation && (
+                            <span
+                              className={`font-mono ${
+                                sp.latest_evaluation.overall_passed ? 'text-emerald-300' : 'text-rose-300'
+                              }`}
+                            >
+                              {sp.latest_evaluation.overall_score}/10
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Active Sprint Detail */}
+              {activeSprint && (
+                <div
+                  data-testid="missions-detail-scroll"
+                  className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden p-4 sm:p-6 space-y-5 dl-tab-swap"
+                  key={activeSprint.id}
+                >
+                  {/* 1. Sprint Contract Card */}
+                  <section className="dl-card rounded-2xl p-4 sm:p-5 space-y-3.5 min-w-0">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2 text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                          <ClipboardCheck className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+                          <span>阶段验收契约</span>
+                          <span
+                            className="text-[11.5px] font-mono px-2 py-0.5 rounded-full border"
+                            style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                          >
+                            v{activeSprint.active_contract?.version || 1}
+                          </span>
+                          <span
+                            className={`text-[11px] px-2 py-0.5 rounded-full border ${
+                              activeSprint.active_contract?.status === 'agreed'
+                                ? 'bg-emerald-500/14 text-emerald-300 border-emerald-500/35'
+                                : 'bg-indigo-500/14 text-indigo-300 border-indigo-500/35'
+                            }`}
+                          >
+                            {activeSprint.active_contract?.status === 'agreed' ? '已签署' : '草案待签'}
+                          </span>
+                          {isActiveContractDirty && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full border bg-amber-500/14 text-amber-300 border-amber-500/35">
+                              未保存修改
+                            </span>
+                          )}
+                        </div>
+                        {activeSprint.description && (
+                          <p className="text-[12.5px] break-words" style={{ color: 'var(--dl-text-muted)' }}>
+                            {activeSprint.description}
+                          </p>
+                        )}
                       </div>
-                      <div className="flex items-center gap-2">
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button
                           type="button"
                           onClick={() =>
-                            setDraftCriteria((prev) => [
+                            updateActiveDraftCriteria((prev) => [
                               ...prev,
-                              { id: `c${prev.length + 1}`, label: '', check: '', threshold: '明确可验证', required: true },
+                              {
+                                id: allocateNextCriterionId(prev),
+                                label: '',
+                                check: '',
+                                threshold: '明确可验证',
+                                required: true,
+                              },
                             ])
                           }
                           className="rounded-xl border px-2.5 py-1.5 text-[12px] hover:bg-[var(--dl-hover)]"
@@ -680,37 +956,47 @@ export const MissionsStudio: React.FC<Props> = ({
                           style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
                         >
                           <input
+                            aria-label={`条款 ${idx + 1} 名称`}
                             value={c.label}
                             onChange={(e) =>
-                              setDraftCriteria((list) => list.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x)))
+                              updateActiveDraftCriteria((list) =>
+                                list.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x)),
+                              )
                             }
                             placeholder="验收维度"
-                            className="md:col-span-3 rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none"
+                            className="md:col-span-3 rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none min-w-0"
                             style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                           />
                           <input
+                            aria-label={`条款 ${idx + 1} 要求`}
                             value={c.check}
                             onChange={(e) =>
-                              setDraftCriteria((list) => list.map((x, i) => (i === idx ? { ...x, check: e.target.value } : x)))
+                              updateActiveDraftCriteria((list) =>
+                                list.map((x, i) => (i === idx ? { ...x, check: e.target.value } : x)),
+                              )
                             }
                             placeholder="具体可核查验收要求"
-                            className="md:col-span-6 rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none"
+                            className="md:col-span-6 rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none min-w-0"
                             style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                           />
                           <input
+                            aria-label={`条款 ${idx + 1} 门槛`}
                             value={c.threshold}
                             onChange={(e) =>
-                              setDraftCriteria((list) => list.map((x, i) => (i === idx ? { ...x, threshold: e.target.value } : x)))
+                              updateActiveDraftCriteria((list) =>
+                                list.map((x, i) => (i === idx ? { ...x, threshold: e.target.value } : x)),
+                              )
                             }
                             placeholder="门槛"
-                            className="md:col-span-2 rounded-lg border px-2.5 py-1.5 text-[12px] outline-none"
+                            className="md:col-span-2 rounded-lg border px-2.5 py-1.5 text-[12px] outline-none min-w-0"
                             style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                           />
                           <div className="md:col-span-1 flex items-center justify-end gap-1">
                             <button
                               type="button"
-                              onClick={() => setDraftCriteria((list) => list.filter((_, i) => i !== idx))}
-                              className="p-1.5 rounded hover:text-rose-500 opacity-60 hover:opacity-100"
+                              aria-label={`移除条款 ${c.label || idx + 1}`}
+                              onClick={() => updateActiveDraftCriteria((list) => list.filter((_, i) => i !== idx))}
+                              className="p-1.5 rounded hover:text-rose-400 opacity-65 hover:opacity-100"
                               title="移除条款"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -721,222 +1007,26 @@ export const MissionsStudio: React.FC<Props> = ({
                     </div>
                   </section>
 
-                  {/* 2. Generator Execution Panel */}
-                  <section className="dl-card rounded-2xl p-5 space-y-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                        <Sparkles className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
-                        <span>执行器推进 (Generator · Attempt {activeSprint.attempt_count}/{activeSprint.max_attempts})</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {activeSprint.generator_conversation_id && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenConversation(activeSprint.generator_conversation_id)}
-                            className="inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-[12.5px] hover:bg-[var(--dl-hover)]"
-                            style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" /> 打开执行线程
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={runningSprint || activeSprint.generator_running}
-                          onClick={() => void handleRunSprint()}
-                          className="dl-interactive dl-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-[13px] font-medium disabled:opacity-50"
-                        >
-                          {runningSprint || activeSprint.generator_running ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Play className="h-3.5 w-3.5" />
-                          )}
-                          <span>
-                            {activeSprint.generator_running
-                              ? `执行中 (${activeSprint.generator_elapsed_s || 0}s)`
-                              : activeSprint.attempt_count > 0
-                                ? '带返工反馈再跑一轮'
-                                : '签署并启动冲刺'}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
+                  {/* 2. Modular Execution & Attempt History Panel */}
+                  <SprintAttemptHistory
+                    sprint={activeSprint}
+                    evaluatorModelConfigured={evaluatorModelConfigured}
+                    extraNote={extraNotes[activeSprint.id] || ''}
+                    onExtraNoteChange={(val) => setExtraNotes((prev) => ({ ...prev, [activeSprint.id]: val }))}
+                    runningSprint={runningSprint}
+                    onRunSprint={() => void handleRunSprint()}
+                    onOpenConversation={onOpenConversation}
+                  />
 
-                    <input
-                      value={extraNote}
-                      onChange={(e) => setExtraNote(e.target.value)}
-                      placeholder="可选补充执行指示（会连同已签署验收契约一并注入执行线程）"
-                      className="w-full rounded-xl border px-3 py-2 text-[13px] outline-none"
-                      style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                    />
-
-                    {activeSprint.generator_preview && (
-                      <div
-                        className="rounded-xl border p-3 text-[12.5px] leading-relaxed"
-                        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
-                      >
-                        <div className="text-[11.5px] font-medium mb-1" style={{ color: 'var(--dl-text-muted)' }}>
-                          最近产出摘录
-                        </div>
-                        {activeSprint.generator_preview}
-                      </div>
-                    )}
-
-                    {Boolean(activeSprint.workspace_files?.length) && (
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
-                        <span style={{ color: 'var(--dl-text-muted)' }}>已落盘产物：</span>
-                        {activeSprint.workspace_files!.slice(0, 8).map((f) => (
-                          <span
-                            key={f}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono"
-                            style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
-                          >
-                            <FileText className="h-3 w-3" /> {f}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-
-                  {/* 3. Independent Blind Evaluator Scorecard */}
-                  <section className="dl-card rounded-2xl p-5 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2 text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                          <ShieldCheck className="h-4 w-4 text-violet-500" />
-                          <span>独立盲审验收官 (Independent Evaluator · --isolated)</span>
-                        </div>
-                        <p className="text-[12.5px] mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
-                          完全隔离项目历史偏见，仅按已签署契约条款与真实落盘证据逐条打分；验收通过后自动沉淀至项目知识代谢。
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          disabled={evaluatingSprint}
-                          onClick={() => void handleEvaluateSprint('')}
-                          className="dl-interactive inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-violet-600 hover:bg-violet-500 text-white px-4 py-1.5 text-[13px] font-medium disabled:opacity-50"
-                        >
-                          {evaluatingSprint ? <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" /> : <EyeOff className="h-3.5 w-3.5 shrink-0" />}
-                          <span>执行独立盲审验收</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={evaluatingSprint}
-                          onClick={() => void handleEvaluateSprint('pass')}
-                          className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-xl border border-emerald-500/40 px-3 py-1.5 text-[12.5px] text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> 人工通过
-                        </button>
-                        <button
-                          type="button"
-                          disabled={evaluatingSprint}
-                          onClick={() => void handleEvaluateSprint('rework')}
-                          className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-xl border border-rose-500/40 px-3 py-1.5 text-[12.5px] text-rose-600 dark:text-rose-300 hover:bg-rose-500/10"
-                        >
-                          <RotateCcw className="h-3.5 w-3.5 shrink-0" /> 打回返工
-                        </button>
-                      </div>
-                    </div>
-
-                    <input
-                      value={evalNote}
-                      onChange={(e) => setEvalNote(e.target.value)}
-                      placeholder="可选审阅重点或人工裁定说明（例如：重点核查多重比较校正与样本量）"
-                      className="w-full rounded-xl border px-3 py-2 text-[13px] outline-none"
-                      style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                    />
-
-                    {activeSprint.latest_evaluation ? (
-                      <div className="space-y-3">
-                        <div
-                          className="rounded-2xl border p-3.5 flex flex-wrap items-center justify-between gap-2"
-                          style={{
-                            borderColor: activeSprint.latest_evaluation.overall_passed
-                              ? 'rgba(16,185,129,0.35)'
-                              : 'rgba(244,63,94,0.35)',
-                            backgroundColor: activeSprint.latest_evaluation.overall_passed
-                              ? 'rgba(16,185,129,0.08)'
-                              : 'rgba(244,63,94,0.08)',
-                          }}
-                        >
-                          <div className="space-y-0.5">
-                            <div className="flex items-center gap-2 text-[13.5px] font-semibold">
-                              {activeSprint.latest_evaluation.overall_passed ? (
-                                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                              ) : (
-                                <XCircle className="h-4 w-4 text-rose-600" />
-                              )}
-                              <span>
-                                Attempt #{activeSprint.latest_evaluation.attempt_number} ·{' '}
-                                {activeSprint.latest_evaluation.overall_passed ? '验收通过' : '未通过 · 建议返工'}
-                              </span>
-                              <span className="text-[11.5px] font-mono opacity-75">
-                                ({activeSprint.latest_evaluation.evaluator_mode})
-                              </span>
-                            </div>
-                            <div className="text-[12.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                              {activeSprint.latest_evaluation.feedback_summary}
-                            </div>
-                          </div>
-                          <div
-                            className="text-[22px] font-bold font-mono"
-                            style={{
-                              color: activeSprint.latest_evaluation.overall_passed ? '#059669' : '#e11d48',
-                            }}
-                          >
-                            {activeSprint.latest_evaluation.overall_score}/10
-                          </div>
-                        </div>
-
-                        <div className="space-y-2">
-                          {activeSprint.latest_evaluation.grades.map((g) => (
-                            <div
-                              key={g.criterion_id}
-                              className="rounded-xl border p-3 flex flex-col sm:flex-row sm:items-start justify-between gap-2"
-                              style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
-                            >
-                              <div className="space-y-1 min-w-0">
-                                <div className="flex items-center gap-2 text-[13px] font-medium" style={{ color: 'var(--dl-text)' }}>
-                                  {g.passed ? (
-                                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
-                                  ) : (
-                                    <XCircle className="h-3.5 w-3.5 text-rose-500 shrink-0" />
-                                  )}
-                                  <span>{g.label}</span>
-                                </div>
-                                {g.evidence && (
-                                  <div className="text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                                    证据：{g.evidence}
-                                  </div>
-                                )}
-                                {g.critique && (
-                                  <div className="text-[12px]" style={{ color: g.passed ? 'var(--dl-text-muted)' : '#e11d48' }}>
-                                    意见：{g.critique}
-                                  </div>
-                                )}
-                              </div>
-                              <span
-                                className="font-mono text-[13px] font-semibold px-2.5 py-1 rounded-lg shrink-0 self-start"
-                                style={{
-                                  backgroundColor: 'var(--dl-card)',
-                                  color: g.passed ? '#059669' : '#e11d48',
-                                }}
-                              >
-                                {g.score}/10
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : (
-                      <div
-                        className="rounded-xl border border-dashed py-6 text-center text-[13px]"
-                        style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
-                      >
-                        尚未执行独立盲审验收。运行执行器后点击上方「执行独立盲审验收」即可生成逐条评分报告。
-                      </div>
-                    )}
-                  </section>
+                  {/* 3. Modular Independent Review & Verdict Panel */}
+                  <SprintEvaluationPanel
+                    sprint={activeSprint}
+                    evaluatorModelConfigured={evaluatorModelConfigured}
+                    evalNote={evalNotes[activeSprint.id] || ''}
+                    onEvalNoteChange={(val) => setEvalNotes((prev) => ({ ...prev, [activeSprint.id]: val }))}
+                    evaluatingSprint={evaluatingSprint}
+                    onEvaluate={(opts) => void handleEvaluateSprint(opts)}
+                  />
                 </div>
               )}
             </div>

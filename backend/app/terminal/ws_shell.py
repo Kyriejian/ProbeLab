@@ -10,11 +10,14 @@ from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from ..config import IS_FROZEN
+
 
 def _build_env(workspace_root: Path) -> dict[str, str]:
     env = dict(os.environ)
-    venv_bin = Path(sys.executable).parent
-    env["PATH"] = str(venv_bin) + os.pathsep + env.get("PATH", "")
+    if not IS_FROZEN:
+        venv_bin = Path(sys.executable).parent
+        env["PATH"] = str(venv_bin) + os.pathsep + env.get("PATH", "")
     env["PYTHONIOENCODING"] = "utf-8"
     env["TERM"] = "xterm-256color"
     env["PROBELAB_WORKSPACE"] = str(workspace_root)
@@ -56,13 +59,18 @@ async def handle_terminal_ws(websocket: WebSocket, workspace_root: Path) -> None
         rel = current_dir.relative_to(root).as_posix()
         return "workspace" if rel == "." else f"workspace/{rel}"
 
+    env_badge = (
+        "便携模式 · 依赖本机已安装命令行工具"
+        if IS_FROZEN
+        else f"Python {sys.version.split()[0]} · .venv active"
+    )
     await send(
         "output",
         data=(
             f"\x1b[1;36mProbeLab Scientific Terminal\x1b[0m  "
-            f"\x1b[90m(Python {sys.version.split()[0]} · .venv active)\x1b[0m\r\n"
+            f"\x1b[90m({env_badge})\x1b[0m\r\n"
             f"\x1b[90mWorkspace: {root}\x1b[0m\r\n"
-            f"\x1b[90mType any PowerShell/Python command (e.g. `python --version`, `ls`, `pytest`). Ctrl+C stops running commands.\x1b[0m\r\n"
+            f"\x1b[90mType any PowerShell command. Ctrl+C stops running commands.\x1b[0m\r\n"
         ),
     )
     await send("prompt", cwd=rel_prompt())

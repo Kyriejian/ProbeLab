@@ -4,6 +4,7 @@ export type AppView =
   | 'boards'
   | 'missions'
   | 'plans'
+  | 'replication'
   | 'brainstorm'
   | 'focused'
   | 'paper'
@@ -993,9 +994,40 @@ export type KnowledgeCardType =
   | 'failure_lesson'
   | 'method_decision';
 
-export type KnowledgeCardStatus = 'active' | 'superseded' | 'deprecated';
+export type KnowledgeCardStatus = 'active' | 'candidate' | 'rejected' | 'superseded' | 'deprecated';
+
+export type KnowledgeReviewState = 'pending' | 'confirmed' | 'rejected' | 'not_required';
 
 export type PipelineStageStatus = 'not_started' | 'in_progress' | 'completed' | 'blocked';
+
+export interface KnowledgeReviewHistoryItem {
+  decision: 'confirm' | 'reject';
+  reason: string;
+  evidence_note?: string;
+  actor: string;
+  source: string;
+  prev_status: string;
+  next_status: string;
+  ts: number;
+}
+
+export interface KnowledgeSourceNav {
+  can_jump: boolean;
+  kind: 'conversation' | 'brainstorm' | 'paper' | 'mission' | 'none';
+  target_id: string;
+  paper_tab?: 'setup' | 'figures' | 'write' | 'audit';
+  label: string;
+  reason: string;
+}
+
+export interface KnowledgeAllowedActions {
+  can_confirm: boolean;
+  can_reject: boolean;
+  can_archive: boolean;
+  can_restore: boolean;
+  can_pin: boolean;
+  can_edit_type_to_finding: boolean;
+}
 
 export interface KnowledgeCard {
   id: string;
@@ -1016,6 +1048,16 @@ export interface KnowledgeCard {
   metrics: number[];
   fingerprint: string;
   superseded_by: string;
+  verification_source?: string;
+  verification_source_label?: string;
+  review_state?: KnowledgeReviewState;
+  reviewed_by?: string;
+  reviewed_at?: number;
+  review_note?: string;
+  review_history?: KnowledgeReviewHistoryItem[];
+  revision?: number;
+  source_nav?: KnowledgeSourceNav;
+  allowed_actions?: KnowledgeAllowedActions;
   created_at: number;
   updated_at: number;
 }
@@ -1059,11 +1101,15 @@ export interface KnowledgeContextPreview {
   auto_inject_knowledge: boolean;
   max_chars: number;
   char_count: number;
+  candidate_count?: number;
+  rejected_count?: number;
   context: string;
 }
 
 export interface ProjectKnowledgeSummary {
   active_total: number;
+  candidate_total?: number;
+  rejected_total?: number;
   archived_total: number;
   verified_finding: number;
   literature_evidence: number;
@@ -1091,10 +1137,12 @@ export interface KnowledgeMetabolizeStats {
   created: number;
   updated: number;
   total_active?: number;
+  total_candidates?: number;
   distilled_mode?: 'llm_hybrid' | 'deterministic_only' | 'deterministic_fallback';
   model?: string;
   new_syntheses?: number;
   superseded_ids?: string[];
+  suggested_superseded_ids?: string[];
   note?: string;
 }
 
@@ -1237,6 +1285,38 @@ export interface HandoffResponse {
 }
 
 export type BoardColumnStatus = 'todo' | 'doing' | 'review' | 'done';
+export type BoardCardSourceKind = 'plan_block' | 'manual' | 'gathered_thread';
+export type BoardCardSourceState =
+  | 'synced'
+  | 'stale_version'
+  | 'missing_plan'
+  | 'missing_block'
+  | 'cross_project_mismatch'
+  | 'manual';
+export type BoardCardExecutionState =
+  | 'running'
+  | 'waiting_deps'
+  | 'waiting_review'
+  | 'retryable'
+  | 'stopped'
+  | 'ready'
+  | 'passed'
+  | 'done_manual';
+
+export interface BoardCardDepItem {
+  id: string;
+  title: string;
+  status: string;
+  passed: boolean;
+}
+
+export interface BoardConcurrencyInfo {
+  project_id: string;
+  max_parallel: number;
+  active_count: number;
+  available_slots: number;
+  scope_note: string;
+}
 
 export interface BoardCardItem {
   id: string;
@@ -1252,6 +1332,31 @@ export interface BoardCardItem {
   conversation_id: string;
   last_summary: string;
   order_index: number;
+  source_kind?: BoardCardSourceKind;
+  source_label?: string;
+  source_state?: BoardCardSourceState;
+  plan_id?: string;
+  plan_block_id?: string;
+  plan_version?: number;
+  plan_title?: string;
+  plan_current_version?: number;
+  depends_on?: string[];
+  depends_on_items?: BoardCardDepItem[];
+  requires_review?: boolean;
+  is_plan_verified?: boolean;
+  execution_state?: BoardCardExecutionState;
+  can_run?: boolean;
+  run_disabled_reason?: string;
+  can_review?: boolean;
+  review_disabled_reason?: string;
+  can_move_manually?: boolean;
+  review_cycles?: number;
+  max_review_cycles?: number;
+  review_notes?: string;
+  last_run_status?: string;
+  last_run_error?: string;
+  next_step?: string;
+  revision?: number;
   created_at: number;
   updated_at: number;
   running?: boolean;
@@ -1271,10 +1376,50 @@ export interface ResearchBoardItem {
   max_parallel: number;
   default_runtime_kind: 'native' | 'cli';
   default_engine_id: string;
+  source_plan_id?: string;
+  source_plan_version?: number;
+  ready_count?: number;
+  concurrency?: BoardConcurrencyInfo;
   created_at: number;
   updated_at: number;
   cards: BoardCardItem[];
   counts: Record<BoardColumnStatus, number>;
+}
+
+export interface ReadyPreviewCard {
+  card_id: string;
+  title: string;
+  source_kind: BoardCardSourceKind;
+  source_label: string;
+  isolated: boolean;
+  agent_label: string;
+  execution_state: BoardCardExecutionState;
+  plan_id: string;
+  plan_block_id: string;
+  plan_version: number;
+  reason?: string;
+}
+
+export interface ReadyPreviewResponse {
+  board_id: string;
+  project_id: string;
+  max_parallel: number;
+  active_count: number;
+  available_slots: number;
+  planned_cards: ReadyPreviewCard[];
+  planned_card_ids: string[];
+  deferred_cards: ReadyPreviewCard[];
+  skipped_cards: ReadyPreviewCard[];
+  scope_note: string;
+}
+
+export interface RunReadyResponse {
+  started: { ok: boolean; card_id: string; title: string; run_id: string | null; conversation_id: string }[];
+  failed: { ok: boolean; card_id: string; title: string; error: string }[];
+  deferred: { card_id: string; title: string; reason: string }[];
+  skipped: { card_id: string; title: string; reason: string }[];
+  board: ResearchBoardItem;
+  concurrency: BoardConcurrencyInfo;
 }
 
 // ---- Round 5C: Scientific Missions & Plan Weave ----
@@ -1291,11 +1436,65 @@ export interface SprintContract {
   id: string;
   sprint_id: string;
   version: number;
+  revision?: number;
+  contract_hash?: string;
   criteria: SprintCriterion[];
   negotiation_log: { ts: number; actor: string; note: string }[];
   status: 'draft' | 'agreed' | 'revised';
   created_at: number;
   updated_at: number;
+}
+
+export type SprintAttemptStatus =
+  | 'launching'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'stopped'
+  | 'needs_api_key'
+  | 'interrupted'
+  | 'missing_record'
+  | 'launch_failed';
+
+export interface SprintAttempt {
+  id: string;
+  project_id: string;
+  mission_id: string;
+  sprint_id: string;
+  attempt_number: number;
+  contract_id: string;
+  contract_version: number;
+  contract_revision: number;
+  contract_hash: string;
+  contract_snapshot?: {
+    id?: string;
+    version?: number;
+    revision?: number;
+    contract_hash?: string;
+    status?: string;
+    criteria?: SprintCriterion[];
+    updated_at?: number;
+  };
+  conversation_id: string;
+  run_id: string;
+  user_message_id: string;
+  assistant_message_id: string;
+  status: SprintAttemptStatus;
+  error_detail: string;
+  result_summary: string;
+  artifacts: string[];
+  extra_instruction: string;
+  started_at: number;
+  finished_at: number;
+  created_at: number;
+  updated_at: number;
+  contract_matches_current?: boolean;
+  evaluation_count?: number;
+  latest_evaluation_id?: string;
+  latest_evaluator_mode?: string;
+  latest_evaluation_passed?: boolean;
+  latest_evaluation_score?: number | null;
+  is_passed_attempt?: boolean;
 }
 
 export interface SprintGradeItem {
@@ -1313,8 +1512,15 @@ export interface SprintEvaluation {
   sprint_id: string;
   contract_id: string;
   attempt_number: number;
+  attempt_id?: string;
+  contract_version?: number;
+  contract_revision?: number;
+  contract_hash?: string;
   generator_conversation_id: string;
   evaluator_conversation_id: string;
+  run_id?: string;
+  assistant_message_id?: string;
+  artifacts?: string[];
   grades: SprintGradeItem[];
   overall_score: number;
   overall_passed: boolean;
@@ -1329,6 +1535,7 @@ export type MissionSprintStatus =
   | 'running'
   | 'evaluating'
   | 'needs_rework'
+  | 'failed'
   | 'passed';
 
 export interface MissionSprint {
@@ -1342,14 +1549,26 @@ export interface MissionSprint {
   evaluator_conversation_id: string;
   attempt_count: number;
   max_attempts: number;
+  latest_attempt_id?: string;
+  passed_attempt_id?: string;
+  passed_evaluation_id?: string;
+  passed_contract_hash?: string;
+  passed_attempt_number?: number | null;
   contracts: SprintContract[];
   active_contract: SprintContract | null;
+  attempts?: SprintAttempt[];
+  latest_attempt?: SprintAttempt | null;
+  legacy_unbound?: boolean;
+  contract_stale?: boolean;
   evaluations: SprintEvaluation[];
   latest_evaluation: SprintEvaluation | null;
   generator_running?: boolean;
   generator_elapsed_s?: number;
   generator_preview?: string;
   workspace_files?: string[];
+  can_auto_evaluate?: boolean;
+  auto_evaluate_disabled_reason?: string;
+  can_manual_verdict?: boolean;
   created_at: number;
   updated_at: number;
 }
@@ -1544,4 +1763,623 @@ export interface HookEventMeta {
   id: LifecycleHookItem['event'];
   label: string;
   desc: string;
+}
+
+// ---- Batch D: Literature Replication Traceability, Comparison & Offline Audit Pack ----
+
+export interface ReplicationCacheStatus {
+  available: boolean;
+  state: 'ready' | 'missing' | 'corrupted';
+  cache_origin?: 'user_data_dir' | 'dev_readonly' | 'none';
+  reason: string;
+  case_id: string;
+  paper_label: string;
+  data_label: string;
+  paper_official_url?: string;
+  data_official_url?: string;
+  pdf_sha256_expected: string;
+  csv_sha256_expected: string;
+  files: { name: string; exists: boolean; bytes: number; sha256_match: boolean }[];
+}
+
+export type ReplicationVerdictStatus =
+  | 'passed_exact'
+  | 'discrepancy_rounding_explained'
+  | 'blocked'
+  | 'read_only'
+  | 'baseline_only'
+  | 'failed'
+  | 'stopped'
+  | 'partial';
+
+export interface ReplicationEvidenceExcerpt {
+  page: number;
+  offset: number;
+  exact_match: boolean;
+  snippet: string;
+}
+
+export interface ReplicationAuditRecord {
+  schema_version: string;
+  run_meta: {
+    run_id: string;
+    project_id: string;
+    conversation_id: string;
+    assistant_message_id: string;
+    source_run_id: string;
+    created_at: number;
+    status: string;
+    outcome: string;
+    verdict_status: ReplicationVerdictStatus;
+    verdict_label: string;
+    offline_cache: boolean;
+    legacy: boolean;
+    model_participation: string;
+    evidence_locator: string;
+    routes: string[];
+    error: string;
+  };
+  paper_target: {
+    paper_identifier: string;
+    paper_sha256: string;
+    pages_total: number;
+    characters_extracted: number;
+    empty_pages: number[];
+    ocr_pages: number[];
+    query: string;
+    target_value: string;
+    target_numeric: number | null;
+    precision_digits: number;
+    unit: string;
+    anchored: boolean;
+    anchor_pages: number[];
+    named_anchors: Record<string, number>;
+    evidence_excerpts: ReplicationEvidenceExcerpt[];
+  };
+  inputs_and_method: {
+    request_method: string;
+    effective_method: string;
+    metric_definition: string;
+    metric_description: string;
+    columns: string[];
+    group_column: string;
+    delimiter: string;
+    missing_policy: string;
+    missing_policy_label: string;
+    missing_tokens: string[];
+    sensitivity_enabled: boolean;
+    sensitivity_policy_label: string;
+    data_label: string;
+    data_sha256: string;
+    input_summary: {
+      rows_total: number;
+      used_rows: number;
+      dropped_rows: number;
+      cells_total: number;
+      missing_cells: number;
+    };
+  };
+  primary_calculation: {
+    algorithm: string;
+    value: number;
+    used_rows: number;
+    components: number[];
+    rounded_direct: number | null;
+    rounded_by_parts: number | null;
+  } | null;
+  independent_check: {
+    algorithm: string;
+    value: number;
+    used_rows: number;
+    components: number[];
+    methods_agree: boolean;
+    method_difference: number | null;
+    precision_audit: {
+      direct: string[];
+      by_parts: string[];
+      direct_match: boolean;
+      parts_match: boolean;
+      stable: boolean;
+    } | null;
+    row_audit: {
+      checked: boolean;
+      n?: number;
+      consistent: boolean;
+      value?: number;
+      delta_from_primary?: number;
+      unavailable?: boolean;
+    } | null;
+  } | null;
+  comparison_summary: {
+    delta_unrounded: number | null;
+    matches_printed_direct: boolean;
+    separate_rounding_matches: boolean;
+    accepted_by_gate: boolean;
+    discrepancy_explanation: string;
+    remaining_gaps: string[];
+  };
+  extra_analyses: {
+    grouped_correlations?: {
+      scope: string;
+      label: string;
+      group_column: string;
+      overall_r: number;
+      check_overall_r: number;
+      sign_reversal: boolean;
+      groups: { name: string; n: number; value: number }[];
+      note: string;
+    };
+    sensitivity_all_complete?: {
+      scope: string;
+      label: string;
+      n: number;
+      value?: number;
+      check_value?: number;
+      delta_from_primary?: number | null;
+      unavailable?: boolean;
+      note: string;
+    };
+  };
+  environment: {
+    python_version: string;
+    numpy_version: string;
+    pypdf_version: string;
+    platform_system: string;
+    offline_mode: boolean;
+    execution_engine: string;
+  };
+  limitations: string[];
+  artifacts_manifest: { name: string; role: string; bytes: number; sha256: string }[];
+}
+
+export interface RunDiagnosisStep {
+  label: string;
+  action_type: 'open_evidence' | 'open_settings' | 'open_custom_lab' | 'open_conversation' | 'switch_compare';
+  target?: string;
+}
+
+export interface RunDiagnosis {
+  code: string;
+  category_label: string;
+  severity: 'ok' | 'warning' | 'error' | 'info';
+  domain: 'program_stop' | 'scientific_evidence' | 'user_action' | 'runtime_config' | 'model_protocol' | 'verified';
+  domain_label: string;
+  summary: string;
+  affected_stage: string;
+  retryable: boolean;
+  retry_after_s: number | null;
+  evidence_signals: string[];
+  next_steps: RunDiagnosisStep[];
+  system_cannot_determine: string;
+}
+
+export interface ResearchEvidenceSummary {
+  id: string;
+  round: number;
+  tool: string;
+  stage: string;
+  file: string;
+  recorded_bytes: number | null;
+  recorded_sha256: string;
+  actual_sha256: string;
+  verification_status: 'verified' | 'changed' | 'missing' | 'unverified_legacy' | 'restricted';
+}
+
+export interface IndependentNumericFieldCheck {
+  target: string;
+  sample_policy?: string;
+  declared_n?: number | null;
+  observed_n?: number | null;
+  declared_value?: number | null;
+  observed_value?: number | null;
+  difference?: number | null;
+  declared_unit?: string;
+  observed_unit?: string;
+  comparison_direction?: string;
+  source_evidence_id?: string;
+  source_locator?: string;
+  status: 'consistent' | 'conflict' | 'insufficient' | string;
+  status_label?: string;
+  detail?: string;
+}
+
+export interface IndependentNumericComparison {
+  direction?: string;
+  left_label?: string;
+  right_label?: string;
+  left_value?: number | null;
+  right_value?: number | null;
+  difference?: number | null;
+  unit?: string;
+  status?: string;
+  detail?: string;
+}
+
+export interface IndependentNumericCheck {
+  schema_version?: string;
+  overall_status: 'consistent' | 'conflict' | 'insufficient' | string;
+  overall_label?: string;
+  fields_checked?: number;
+  fields_consistent?: number;
+  fields_conflict?: number;
+  fields_insufficient?: number;
+  fields?: IndependentNumericFieldCheck[];
+  comparisons?: IndependentNumericComparison[];
+  limitations?: string[];
+  scope_disclaimer?: string;
+}
+
+export interface ResearchFactDetail {
+  fact_id: string;
+  evidence_id?: string;
+  locator?: string;
+  summary?: string;
+}
+
+export interface ResearchGapItem {
+  code?: string;
+  check_index?: number;
+  claim_id?: string;
+  evidence_ids?: string[];
+  fact_ids?: string[];
+  detail?: string;
+  actionable_hint?: string;
+  reworkable?: boolean;
+}
+
+export interface ClauseVerifiedPart {
+  dimension?: string;
+  label: string;
+  detail: string;
+  evidence_ids?: string[];
+  fact_ids?: string[];
+  locators?: string[];
+}
+
+export interface ClauseMissingPart {
+  dimension?: string;
+  label: string;
+  detail: string;
+  required_material?: string;
+  gap_code?: string;
+}
+
+export interface ResearchReviewCheckItem {
+  index: number;
+  item: string;
+  statement?: string;
+  limitation?: string;
+  verdict: string;
+  verdict_label: string;
+  historical_verdict?: string;
+  historical_verdict_label?: string;
+  reaudit_status?: 'current_g4' | 'reaudited_changed' | 'reaudited_consistent' | 'legacy_unaudited' | string;
+  reaudit_verdict?: string;
+  reaudit_verdict_label?: string;
+  reaudit_issues?: string[];
+  verified_parts?: ClauseVerifiedPart[];
+  missing_parts?: ClauseMissingPart[];
+  model_verdict?: string;
+  model_judgment?: string;
+  model_stance?: string;
+  rule_verdict?: string;
+  evidence: string[];
+  fact_ids?: string[];
+  fact_details?: ResearchFactDetail[];
+  model_fact_ids?: string[];
+  model_evidence_ids?: string[];
+  mapped_evidence_ids?: string[];
+  evidence_binding_mode?: string;
+  independent_numeric_check?: IndependentNumericCheck | null;
+  locators?: string[];
+  issues?: string[];
+  gaps?: ResearchGapItem[];
+  missing_dimensions?: string[];
+}
+
+export interface ResearchRemediationAction {
+  action_id?: string;
+  stage?: string;
+  round?: number;
+  gap_codes?: string[];
+  action_type?: string;
+  remediation_kind?: string;
+  status?: string;
+  before_evidence_ids?: string[];
+  after_evidence_ids?: string[];
+  added_evidence_ids?: string[];
+  added_facts?: ResearchFactDetail[];
+  relocated_facts?: ResearchFactDetail[];
+  affected_checks?: number[];
+  reused_workers?: string[];
+  rerun_workers?: string[];
+  failed_rework_workers?: string[];
+  detail?: string;
+}
+
+export interface ResearcherTodoItem {
+  code?: string;
+  title?: string;
+  detail?: string;
+  required_material?: string;
+}
+
+export interface ResearchRemediationState {
+  schema_version?: string;
+  triggered?: boolean;
+  extra_rounds_used?: number;
+  max_extra_rounds?: number;
+  actions?: ResearchRemediationAction[];
+  before_after_reviews?: {
+    round?: number;
+    model_verdict?: string;
+    rule_verdict?: string;
+    effective_verdict?: string;
+    gap_codes?: string[];
+  }[];
+  stop_reason?: string;
+  researcher_todo?: ResearcherTodoItem[];
+  reused_workers?: string[];
+  rerun_workers?: string[];
+}
+
+export interface ResearchContextGuardEntry {
+  phase?: string;
+  context_limit?: number;
+  estimated_tokens_before?: number;
+  estimated_tokens_after?: number;
+  max_tokens?: number;
+  degraded?: boolean;
+  degradation_steps?: string[];
+}
+
+export interface ResearchTaskPriorFailure {
+  stage?: string;
+  status?: string;
+  reason?: string;
+}
+
+export interface ResearchRunSummary {
+  kind: 'multi_role_research';
+  project_id: string;
+  conversation_id: string;
+  assistant_message_id: string;
+  run_id: string;
+  title: string;
+  created_at: number;
+  source_replication_run_id: string;
+  model: string;
+  review_model: string;
+  controlled_small_model: boolean;
+  status: string;
+  outcome: string;
+  reason: string;
+  error: string;
+  phase: string;
+  rounds_executed: number;
+  max_rounds: number;
+  calls: number;
+  max_calls: number;
+  elapsed_seconds: number;
+  has_manifest: boolean;
+  is_legacy_incomplete: boolean;
+  incomplete?: boolean;
+  task_completion?: {
+    round?: number;
+    incomplete?: boolean;
+    done_tasks?: string[];
+    failed_tasks?: string[];
+    missing_or_blocked_tasks?: string[];
+  } | null;
+  folder: string;
+  roles: string[];
+  stages: { id?: string; agent?: string; model?: string; label?: string; round?: number; seconds?: number; status?: string }[];
+  tasks: {
+    round: number;
+    task_id: string;
+    name: string;
+    depends_on: string[];
+    status: string;
+    seconds?: number;
+    reason?: string;
+    activity?: string;
+    reworked?: boolean;
+    rework_reason?: string;
+    prior_failures?: ResearchTaskPriorFailure[];
+  }[];
+  http_concurrency: {
+    total_recorded_calls?: number;
+    http_overlap_detected?: boolean;
+    max_concurrent_http?: number;
+    max_overlap_ms?: number;
+  };
+  call_telemetry: {
+    seq?: number;
+    round?: number;
+    phase?: string;
+    role?: string;
+    model?: string;
+    attempt?: number;
+    retries?: number;
+    duration_s?: number;
+    prompt_tokens?: number | null;
+    completion_tokens?: number | null;
+    finish_reason?: string;
+    status?: string;
+  }[];
+  reviews: {
+    round: number;
+    verdict: string;
+    verdict_label: string;
+    model_verdict?: string;
+    rule_verdict?: string;
+    evidence: string[];
+    gaps?: ResearchGapItem[];
+    historical_reaudit?: {
+      is_historical_replay?: boolean;
+      changed_clause_count?: number;
+      unaudited_clause_count?: number;
+    };
+    checks: ResearchReviewCheckItem[];
+  }[];
+  context_guard?: ResearchContextGuardEntry[];
+  remediation?: ResearchRemediationState | null;
+  gaps?: ResearchGapItem[];
+  evidence: ResearchEvidenceSummary[];
+  evidence_coverage: {
+    registered_count: number;
+    cited_count: number;
+    registered_ids: string[];
+    cited_ids: string[];
+    uncited_ids: string[];
+    repeated_single_citation: boolean;
+    check_verdict_counts: Record<string, number>;
+    warnings: string[];
+  };
+  diagnosis: RunDiagnosis;
+}
+
+export interface ResearchRunCompareSide {
+  conversation_id: string;
+  run_id: string;
+  title: string;
+  created_at: number;
+  source_replication_run_id: string;
+  model: string;
+  controlled_small_model: boolean;
+  roles: string[];
+  rounds_executed: number;
+  calls: number;
+  status: string;
+  outcome: string;
+  review_verdict: string;
+  review_verdict_label: string;
+  evidence_registered: number;
+  evidence_cited: number;
+  evidence_cited_ids: string[];
+  evidence_uncited_ids: string[];
+  diagnosis_code: string;
+  diagnosis_label: string;
+  diagnosis_domain: string;
+  elapsed_seconds: number;
+  http_overlap_detected: boolean;
+  max_concurrent_http: number;
+  max_overlap_ms: number;
+  is_legacy_incomplete: boolean;
+}
+
+export interface ResearchRunCompareResponse {
+  kind: 'multi_role_research_comparison';
+  project_id: string;
+  same_source_replication: boolean;
+  disclaimer: string;
+  differences: string[];
+  run_a: ResearchRunCompareSide;
+  run_b: ResearchRunCompareSide;
+}
+
+export interface ResearchEvidenceDetail {
+  project_id: string;
+  conversation_id: string;
+  run_id: string;
+  source_replication_run_id: string;
+  evidence_id: string;
+  round: number;
+  stage: string;
+  tool: string;
+  source_file: string;
+  anchors: { pages: number[]; columns: string[] };
+  input_summary: Record<string, string>;
+  excerpt: string;
+  verification_status: 'verified' | 'changed' | 'missing' | 'unverified_legacy' | 'restricted';
+  verification_label: string;
+  recorded_bytes: number | null;
+  actual_bytes: number | null;
+  recorded_sha256: string;
+  actual_sha256: string;
+  citing_checks: ResearchReviewCheckItem[];
+  other_checks_count: number;
+  evidence_gaps: string[];
+  citation_text: string;
+}
+
+export interface ReplicationRunItem {
+  id: string;
+  project_id: string;
+  conversation_id: string;
+  assistant_message_id: string;
+  source_run_id: string;
+  method: string;
+  effective_method: string;
+  status: ReplicationVerdictStatus;
+  offline_cache: boolean;
+  paper_ref: string;
+  paper_sha256: string;
+  data_ref: string;
+  data_sha256: string;
+  folder: string;
+  run_folder: string;
+  legacy: boolean;
+  audit_pack_available?: boolean;
+  value_integrity_issues?: string[];
+  target_gaps?: string[];
+  diagnosis?: RunDiagnosis;
+  record: ReplicationAuditRecord;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ReplicationCompareSummary {
+  id: string;
+  created_at: number;
+  verdict_status: ReplicationVerdictStatus;
+  verdict_label: string;
+  effective_method: string;
+  metric_description: string;
+  paper_identifier: string;
+  data_label: string;
+  data_sha256: string;
+  columns: string[];
+  missing_policy?: string;
+  missing_policy_label?: string;
+  sensitivity_enabled?: boolean;
+  target_value: string;
+  target_numeric?: number | null;
+  precision_digits?: number;
+  unit: string;
+  diff_unit?: string;
+  used_rows: number;
+  primary_value: number | null;
+  check_value: number | null;
+  delta_to_target?: number | null;
+  value_integrity_issues?: string[];
+  legacy?: boolean;
+}
+
+export interface ReplicationCompareResponse {
+  project_id: string;
+  baseline?: string;
+  direction_label?: string;
+  comparable: boolean;
+  incomparable_reasons: string[];
+  inconsistency_explanations?: { dimension: string; detail: string }[];
+  metadata_gaps?: string[];
+  identical_reproduction: boolean;
+  target_same?: boolean;
+  summary?: string;
+  run_a: ReplicationCompareSummary;
+  run_b: ReplicationCompareSummary;
+  numeric_comparison: {
+    unit?: string;
+    diff_unit?: string;
+    primary_diff: number;
+    primary_relative_change?: number | null;
+    check_diff: number;
+    used_rows_diff: number;
+    delta_to_target_a: number | null;
+    delta_to_target_b: number | null;
+    delta_to_target_diff?: number | null;
+    component_diffs: { label: string; value_a: number; value_b: number; diff: number; unit?: string; diff_unit?: string }[];
+    sensitivity_comparison: { n_a: number; n_b: number; value_a: number; value_b: number; diff: number; unit?: string; diff_unit?: string } | null;
+  } | null;
 }

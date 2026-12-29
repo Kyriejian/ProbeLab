@@ -34,6 +34,9 @@ interface Props {
   onOpenArtifact: (path: string) => void;
   onUse: (text: string) => void;
   onRead?: (identifier: string) => void;
+  projectId?: string;
+  onOpenReplication?: (runId?: string) => void;
+  onOpenSettings?: (tab?: 'chat' | 'appearance') => void;
 }
 
 const ArtifactIcon: React.FC<{ kind?: string }> = ({ kind }) => {
@@ -352,7 +355,10 @@ const AssistantPartsView: React.FC<{
   onOpenArtifact: (path: string) => void;
   onUse: (text: string) => void;
   onRead?: (identifier: string) => void;
-}> = ({ parts, fallbackText, onOpenArtifact, cid, onUse, onRead, latest }) => {
+  projectId?: string;
+  onOpenReplication?: (runId?: string) => void;
+  onOpenSettings?: (tab?: 'chat' | 'appearance') => void;
+}> = ({ parts, fallbackText, onOpenArtifact, cid, onUse, onRead, projectId, onOpenReplication, onOpenSettings, latest }) => {
   const progress = parts.find((p) => p.type === 'research_progress') as Progress | undefined;
   const [copied, setCopied] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -435,7 +441,17 @@ const AssistantPartsView: React.FC<{
 
       {!stepParts.some((p) => p.type === 'text') && fallbackText && <MarkdownRenderer content={fallbackText} />}
 
-      {progress && <LoopProgress progress={progress} cid={cid} latest={latest} parts={parts} />}
+      {progress && (
+        <LoopProgress
+          progress={progress}
+          cid={cid}
+          latest={latest}
+          parts={parts}
+          projectId={projectId}
+          onOpenReplication={onOpenReplication}
+          onOpenSettings={onOpenSettings}
+        />
+      )}
 
       {artifacts.length > 0 && (
         <div className="pt-2 flex flex-wrap gap-2.5">
@@ -506,7 +522,7 @@ const AssistantPartsView: React.FC<{
   );
 };
 
-export const MessageStream: React.FC<Props> = ({ messages, liveParts, isRunning, onOpenArtifact, onUse, onRead }) => {
+export const MessageStream: React.FC<Props> = ({ messages, liveParts, isRunning, onOpenArtifact, onUse, onRead, projectId, onOpenReplication, onOpenSettings }) => {
   return (
     <div className="space-y-8 pb-6">
       {messages.map((msg, idx) => {
@@ -563,6 +579,9 @@ export const MessageStream: React.FC<Props> = ({ messages, liveParts, isRunning,
                 cid={msg.conversation_id}
                 onUse={onUse}
                 onRead={onRead}
+                projectId={projectId}
+                onOpenReplication={onOpenReplication}
+                onOpenSettings={onOpenSettings}
                 fallbackText={msg.content}
                 onOpenArtifact={onOpenArtifact}
               />

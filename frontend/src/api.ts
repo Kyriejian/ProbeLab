@@ -48,6 +48,12 @@ import type {
   ProjectPipelineState,
   PublicConfig,
   ReferenceItem,
+  ReplicationCacheStatus,
+  ReplicationCompareResponse,
+  ReplicationRunItem,
+  ResearchEvidenceDetail,
+  ResearchRunCompareResponse,
+  ResearchRunSummary,
   ResearchBoardItem,
   ResearchMission,
   ResearchPlan,
@@ -809,12 +815,33 @@ export const api = {
       status: KnowledgeCardStatus;
       pinned: boolean;
       tags: string[];
+      expected_revision: number;
     }>,
   ) =>
     req<{ card: KnowledgeCard; pipeline: ProjectPipelineState }>(
       `/api/projects/${encodeURIComponent(projectId)}/knowledge/${encodeURIComponent(cardId)}`,
       {
         method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  reviewProjectKnowledge: (
+    projectId: string,
+    cardId: string,
+    payload: {
+      decision: 'confirm' | 'reject';
+      reason: string;
+      evidence_note?: string;
+      expected_revision?: number;
+      expected_status?: KnowledgeCardStatus;
+    },
+  ) =>
+    req<{ card: KnowledgeCard; pipeline: ProjectPipelineState }>(
+      `/api/projects/${encodeURIComponent(projectId)}/knowledge/${encodeURIComponent(cardId)}/review`,
+      {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       },
@@ -1016,8 +1043,18 @@ export const api = {
     }),
 
   runBoardCard: (cardId: string, payload: { extra_note?: string; permission_mode?: string } = {}) =>
-    req<{ card: BoardCardItem; board: ResearchBoardItem; run_id: string | null; conversation_id: string }>(
+    req<{ card: BoardCardItem; board: ResearchBoardItem; plan?: ResearchPlan; run_id: string | null; conversation_id: string }>(
       `/api/boards/cards/${encodeURIComponent(cardId)}/run`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  reviewBoardCard: (cardId: string, payload: { passed: boolean; notes?: string }) =>
+    req<{ card: BoardCardItem; board: ResearchBoardItem; plan?: ResearchPlan }>(
+      `/api/boards/cards/${encodeURIComponent(cardId)}/review`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1032,6 +1069,24 @@ export const api = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ feedback }),
+      },
+    ),
+
+  previewReadyBoardCards: (boardId: string) =>
+    req<import('./types').ReadyPreviewResponse>(
+      `/api/boards/${encodeURIComponent(boardId)}/ready-preview`,
+    ),
+
+  runReadyBoardCards: (
+    boardId: string,
+    payload: { card_ids: string[]; confirmed: boolean; permission_mode?: string },
+  ) =>
+    req<import('./types').RunReadyResponse>(
+      `/api/boards/${encodeURIComponent(boardId)}/run-ready`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
       },
     ),
 
@@ -1113,18 +1168,29 @@ export const api = {
     ),
 
   runMissionSprint: (sprintId: string, payload: { extra_instruction?: string; permission_mode?: string } = {}) =>
-    req<{ mission: ResearchMission; sprint_id: string; conversation_id: string; run_id: string | null }>(
-      `/api/missions/sprints/${encodeURIComponent(sprintId)}/run`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      },
-    ),
+    req<{
+      mission: ResearchMission;
+      sprint_id: string;
+      attempt?: import('./types').SprintAttempt | null;
+      conversation_id: string;
+      run_id: string | null;
+    }>(`/api/missions/sprints/${encodeURIComponent(sprintId)}/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
 
   evaluateMissionSprint: (
     sprintId: string,
-    payload: { evaluator_model_id?: string; manual_note?: string; force_verdict?: '' | 'pass' | 'rework' } = {},
+    payload: {
+      evaluator_model_id?: string;
+      manual_note?: string;
+      force_verdict?: '' | 'pass' | 'rework';
+      mode?: '' | 'auto' | 'offline_precheck';
+      expected_contract_id?: string;
+      expected_contract_revision?: number;
+      expected_attempt_id?: string;
+    } = {},
   ) =>
     req<{ evaluation: SprintEvaluation; mission: ResearchMission }>(
       `/api/missions/sprints/${encodeURIComponent(sprintId)}/evaluate`,
@@ -1247,9 +1313,10 @@ export const api = {
     ),
 
   exportPlanToBoard: (planId: string) =>
-    req<{ board: ResearchBoardItem }>(`/api/plans/${encodeURIComponent(planId)}/export-board`, {
-      method: 'POST',
-    }),
+    req<{ board: ResearchBoardItem; reused?: boolean; created_cards?: number; updated_cards?: number }>(
+      `/api/plans/${encodeURIComponent(planId)}/export-board`,
+      { method: 'POST' },
+    ),
 
   // ---- Round 5D: Harness Infrastructure (MCP, Write-Only Secrets, Usage, Lifecycle Hooks) ----
   listMcpServers: () => req<{ servers: McpServerItem[]; presets: McpPresetItem[] }>('/api/infra/mcp'),
@@ -1347,4 +1414,118 @@ export const api = {
       result: { hook_id: string; name: string; ok: boolean; exit_code: number; elapsed_ms: number; output: string };
       hook: LifecycleHookItem;
     }>(`/api/infra/hooks/${encodeURIComponent(hookId)}/test`, { method: 'POST' }),
+
+  // ---- Batch D: Literature Replication Traceability, Comparison & Offline Audit Pack ----
+  getReplicationCacheStatus: () => req<ReplicationCacheStatus>('/api/replication/cache-status'),
+
+  importReplicationCache: async (paperPdf: File, penguinsCsv: File): Promise<ReplicationCacheStatus> => {
+    const form = new FormData();
+    form.append('paper_pdf', paperPdf);
+    form.append('penguins_csv', penguinsCsv);
+    const res = await fetch('/api/replication/cache/import', {
+      method: 'POST',
+      body: form,
+    });
+    if (!res.ok) {
+      let detail = `导入失败（HTTP ${res.status}）`;
+      try {
+        const body = await res.json();
+        if (body?.detail) detail = String(body.detail);
+      } catch {
+        // fallback detail
+      }
+      throw new ApiError(res.status, detail);
+    }
+    return res.json();
+  },
+
+  listProjectReplications: (projectId: string) =>
+    req<{ runs: ReplicationRunItem[] }>(`/api/projects/${encodeURIComponent(projectId)}/replications`),
+
+  getProjectReplication: (projectId: string, runId: string) =>
+    req<{ run: ReplicationRunItem }>(
+      `/api/projects/${encodeURIComponent(projectId)}/replications/${encodeURIComponent(runId)}`,
+    ),
+
+  runProjectReplication: (
+    projectId: string,
+    payload: { method?: string; offline_cache?: boolean; sensitivity?: boolean; cloud?: boolean; ocr?: string; title?: string },
+  ) =>
+    req<{ run: ReplicationRunItem; conversation_id: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/replications/run`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  compareProjectReplications: (projectId: string, runIdA: string, runIdB: string) =>
+    req<ReplicationCompareResponse>(`/api/projects/${encodeURIComponent(projectId)}/replications/compare`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ run_id_a: runIdA, run_id_b: runIdB }),
+    }),
+
+  replicationAuditPackUrl: (projectId: string, runId: string) =>
+    `/api/projects/${encodeURIComponent(projectId)}/replications/${encodeURIComponent(runId)}/audit-pack`,
+
+  launchReplicationResearchLoop: (
+    projectId: string,
+    runId: string,
+    payload: { question?: string; max_rounds?: number; max_calls?: number; parallelism?: number } = {},
+  ) =>
+    req<{
+      conversation_id: string;
+      run_id: string;
+      source_replication_run_id: string;
+      candidate_id: string;
+      staged_evidence: string[];
+    }>(
+      `/api/projects/${encodeURIComponent(projectId)}/replications/${encodeURIComponent(runId)}/research-loop`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  listProjectResearchRuns: (projectId: string, sourceReplicationRunId = '') => {
+    const qs = sourceReplicationRunId
+      ? `?source_replication_run_id=${encodeURIComponent(sourceReplicationRunId)}`
+      : '';
+    return req<{ project_id: string; runs: ResearchRunSummary[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/research-runs${qs}`,
+    );
+  },
+
+  getProjectResearchRun: (projectId: string, conversationId: string, runId = '') => {
+    const qs = runId ? `?run_id=${encodeURIComponent(runId)}` : '';
+    return req<{ run: ResearchRunSummary }>(
+      `/api/projects/${encodeURIComponent(projectId)}/research-runs/${encodeURIComponent(conversationId)}${qs}`,
+    );
+  },
+
+  compareProjectResearchRuns: (projectId: string, conversationIdA: string, conversationIdB: string) =>
+    req<ResearchRunCompareResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/research-runs/compare`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversation_id_a: conversationIdA, conversation_id_b: conversationIdB }),
+      },
+    ),
+
+  inspectResearchEvidence: (projectId: string, conversationId: string, evidenceId: string, runId = '') => {
+    const qs = runId ? `?run_id=${encodeURIComponent(runId)}` : '';
+    return req<{ evidence: ResearchEvidenceDetail }>(
+      `/api/projects/${encodeURIComponent(projectId)}/research-runs/${encodeURIComponent(conversationId)}/evidence/${encodeURIComponent(evidenceId)}${qs}`,
+    );
+  },
+
+  researchVerificationSummaryUrl: (projectId: string, conversationId: string, format: 'md' | 'json' = 'md', runId = '') => {
+    const params = new URLSearchParams({ format });
+    if (runId) params.set('run_id', runId);
+    return `/api/projects/${encodeURIComponent(projectId)}/research-runs/${encodeURIComponent(conversationId)}/verification-summary?${params.toString()}`;
+  },
 };

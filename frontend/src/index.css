@@ -1,5 +1,5 @@
 @import "tailwindcss";
-@import "katex/dist/katex.min.css";
+@custom-variant dark (&:where(.dark, .dark *));
 
 :root {
   --dl-base-font: 15.5px;
@@ -26,6 +26,17 @@ body {
   background-color: var(--dl-bg);
   color: var(--dl-text);
   margin: 0;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--dl-accent);
+  outline-offset: 2px;
 }
 
 /* Prevent Chromium CSS-variable transition repaint glitches during theme switches */

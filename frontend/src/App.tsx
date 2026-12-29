@@ -32,6 +32,7 @@ import {
   Lightbulb,
   Loader2,
   Lock,
+  MessageSquare,
   MessageSquareDashed,
   Moon,
   Package,
@@ -61,29 +62,15 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from './api';
-import { AgentDispatchSidebar } from './components/AgentDispatchSidebar';
-import BackgroundWatch from './components/BackgroundWatch';
-import { CommandPalette } from './components/CommandPalette';
 import { ContextRingButton } from './components/ContextRingButton';
-import { Exploration } from './components/Exploration';
-import { HandoffModal } from './components/HandoffModal';
-import { LeadDrawer } from './components/LeadDrawer';
-import { MessageStream } from './components/MessageStream';
+import { FirstUseStartCard } from './components/FirstUseStartCard';
+import { LazyBoundary } from './components/LazyBoundary';
 import { ReferencePicker } from './components/ReferencePicker';
-import { ReplicationLab, type LabPlan } from './components/ReplicationLab';
-import { Checklist, LoopSettings, initialOptions } from './components/ResearchLoop';
+import type { LabPlan } from './components/ReplicationLab';
+import type { LoopOptions } from './components/ResearchLoop';
 import { CliKindGlyph, RuntimeModelPicker, type ActiveRuntimeSelection } from './components/RuntimeModelPicker';
-import { SettingsModal, type SettingsTab } from './components/SettingsModal';
-import { SideChatDrawer } from './components/SideChatDrawer';
+import type { SettingsTab } from './components/SettingsModal';
 import { SplashIntro } from './components/SplashIntro';
-import { BrainstormStudio } from './pages/BrainstormStudio';
-import { ImageStudio } from './pages/ImageStudio';
-import { MissionsStudio } from './pages/MissionsStudio';
-import { PaperStudio } from './pages/PaperStudio';
-import { PlanWeaveStudio } from './pages/PlanWeaveStudio';
-import { ProjectHub } from './pages/ProjectHub';
-import { ResearchBoard } from './pages/ResearchBoard';
-import { SkillsLab } from './pages/SkillsLab';
 import {
   DEFAULT_APPEARANCE,
   applyAppearanceToDOM,
@@ -110,8 +97,81 @@ import type {
   WorkflowMode,
 } from './types';
 
+const initialOptions: LoopOptions = {
+  parallel: false,
+  parallelism: 2,
+  fail_fast: false,
+  max_rounds: 3,
+  max_calls: 40,
+  criteria: '',
+  pause_after_plan: false,
+  review_model: '',
+};
+
+// Lazy-loaded workspaces & heavy feature panels (kept off initial home bundle)
 const SplitFileWorkbench = React.lazy(() =>
   import('./components/SplitFileWorkbench').then((m) => ({ default: m.SplitFileWorkbench })),
+);
+const MessageStream = React.lazy(() =>
+  import('./components/MessageStream').then((m) => ({ default: m.MessageStream })),
+);
+const AgentDispatchSidebar = React.lazy(() =>
+  import('./components/AgentDispatchSidebar').then((m) => ({ default: m.AgentDispatchSidebar })),
+);
+const BackgroundWatch = React.lazy(() => import('./components/BackgroundWatch'));
+const CommandPalette = React.lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })),
+);
+const Exploration = React.lazy(() =>
+  import('./components/Exploration').then((m) => ({ default: m.Exploration })),
+);
+const HandoffModal = React.lazy(() =>
+  import('./components/HandoffModal').then((m) => ({ default: m.HandoffModal })),
+);
+const LeadDrawer = React.lazy(() =>
+  import('./components/LeadDrawer').then((m) => ({ default: m.LeadDrawer })),
+);
+const ReplicationLab = React.lazy(() =>
+  import('./components/ReplicationLab').then((m) => ({ default: m.ReplicationLab })),
+);
+const LoopSettings = React.lazy(() =>
+  import('./components/ResearchLoop').then((m) => ({ default: m.LoopSettings })),
+);
+const Checklist = React.lazy(() =>
+  import('./components/ResearchLoop').then((m) => ({ default: m.Checklist })),
+);
+const SettingsModal = React.lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+);
+const SideChatDrawer = React.lazy(() =>
+  import('./components/SideChatDrawer').then((m) => ({ default: m.SideChatDrawer })),
+);
+const BrainstormStudio = React.lazy(() =>
+  import('./pages/BrainstormStudio').then((m) => ({ default: m.BrainstormStudio })),
+);
+const ImageStudio = React.lazy(() =>
+  import('./pages/ImageStudio').then((m) => ({ default: m.ImageStudio })),
+);
+const MissionsStudio = React.lazy(() =>
+  import('./pages/MissionsStudio').then((m) => ({ default: m.MissionsStudio })),
+);
+const PaperStudio = React.lazy(() =>
+  import('./pages/PaperStudio').then((m) => ({ default: m.PaperStudio })),
+);
+const PlanWeaveStudio = React.lazy(() =>
+  import('./pages/PlanWeaveStudio').then((m) => ({ default: m.PlanWeaveStudio })),
+);
+const ProjectHub = React.lazy(() =>
+  import('./pages/ProjectHub').then((m) => ({ default: m.ProjectHub })),
+);
+const ReplicationStudio = React.lazy(() =>
+  import('./pages/ReplicationStudio').then((m) => ({ default: m.ReplicationStudio })),
+);
+const ResearchBoard = React.lazy(() =>
+  import('./pages/ResearchBoard').then((m) => ({ default: m.ResearchBoard })),
+);
+const SkillsLab = React.lazy(() =>
+  import('./pages/SkillsLab').then((m) => ({ default: m.SkillsLab })),
 );
 
 const MODE_ICONS: Record<string, React.ReactNode> = {
@@ -127,6 +187,13 @@ const MODE_ICONS: Record<string, React.ReactNode> = {
 };
 
 const SPLIT_PREF_KEY = 'deeplab-split-ratio-v1';
+const SIDEBAR_NARROW_BREAKPOINT = 1120;
+
+const normalizeProjectId = (pid?: string | null) => (!pid || pid === 'all' ? 'default' : pid);
+const getDraftKey = (pid: string, conv: ConversationItem | null, targetView: AppView) =>
+  conv
+    ? `conv:${conv.id}`
+    : `proj:${normalizeProjectId(pid)}:${targetView === 'auto_discovery' ? 'auto_discovery' : 'focused'}`;
 
 const DISPLAY_PROJECT_NAME = (p?: ProjectItem) => {
   if (!p) return 'ProbeLab';
@@ -163,7 +230,19 @@ export default function App() {
   const splashMountTimeRef = useRef<number>(Date.now());
 
   // Navigation & shell state
-  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 1120);
+  const [isNarrowViewport, setIsNarrowViewport] = useState(() => window.innerWidth < SIDEBAR_NARROW_BREAKPOINT);
+  const desktopSidebarPrefRef = useRef<boolean>(true);
+  const prevNarrowRef = useRef<boolean>(window.innerWidth < SIDEBAR_NARROW_BREAKPOINT);
+  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= SIDEBAR_NARROW_BREAKPOINT);
+  const setUserSidebarOpen = useCallback((nextOrUpdater: boolean | ((cur: boolean) => boolean)) => {
+    setSidebarOpen((cur) => {
+      const next = typeof nextOrUpdater === 'function' ? nextOrUpdater(cur) : nextOrUpdater;
+      if (typeof window !== 'undefined' && window.innerWidth >= SIDEBAR_NARROW_BREAKPOINT) {
+        desktopSidebarPrefRef.current = next;
+      }
+      return next;
+    });
+  }, []);
   const [sidebarMode, setSidebarMode] = useState<'research' | 'dispatch'>('research');
   const [sideChatOpen, setSideChatOpen] = useState(false);
   const [leadDrawerOpen, setLeadDrawerOpen] = useState(false);
@@ -176,6 +255,9 @@ export default function App() {
   const [showInspiration, setShowInspiration] = useState(false);
   const [brainstormSeed, setBrainstormSeed] = useState('');
   const [brainstormTargetSessionId, setBrainstormTargetSessionId] = useState('');
+  const [boardTargetId, setBoardTargetId] = useState('');
+  const [planTargetId, setPlanTargetId] = useState('');
+  const [replicationTargetId, setReplicationTargetId] = useState('');
   const [paperSeed, setPaperSeed] = useState('');
   const [paperTarget, setPaperTarget] = useState<{
     paperId?: string;
@@ -238,12 +320,35 @@ export default function App() {
   const busy = useRef(false);
   const [streamDown, setStreamDown] = useState(false);
   const [instance, setInstance] = useState<'loading' | 'legacy' | 'research' | 'preview' | 'main' | 'offline'>('loading');
+  const [appVersion, setAppVersion] = useState('2.1.0-rc.3');
 
   // Composer state
   const [workflowMode, setWorkflowMode] = useState('auto_pilot');
   const [modeParams, setModeParams] = useState<Record<string, string>>({});
   const [paperUrlInput, setPaperUrlInput] = useState('');
-  const [inputText, setInputText] = useState('');
+  const [inputText, setInputTextState] = useState('');
+  const inputTextRef = useRef('');
+  const draftsByScopeRef = useRef<Record<string, string>>({});
+  const currentDraftKeyRef = useRef<string>('proj:default:focused');
+  const lastChatViewRef = useRef<'focused' | 'auto_discovery'>('focused');
+  const setInputText = useCallback((next: React.SetStateAction<string>) => {
+    setInputTextState((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next;
+      inputTextRef.current = resolved;
+      draftsByScopeRef.current[currentDraftKeyRef.current] = resolved;
+      return resolved;
+    });
+  }, []);
+  const switchDraftContext = useCallback((nextKey: string, overrideText?: string) => {
+    if (currentDraftKeyRef.current !== nextKey) {
+      draftsByScopeRef.current[currentDraftKeyRef.current] = inputTextRef.current;
+    }
+    currentDraftKeyRef.current = nextKey;
+    const resolved = overrideText !== undefined ? overrideText : (draftsByScopeRef.current[nextKey] ?? '');
+    draftsByScopeRef.current[nextKey] = resolved;
+    inputTextRef.current = resolved;
+    setInputTextState(resolved);
+  }, []);
   const [executionStyle, setExecutionStyle] = useState<'auto' | 'discuss' | 'task' | 'loop'>('auto');
   const [topology, setTopology] = useState<'single' | 'master_worker' | 'novix_5_agent'>('single');
   const [computeTarget, setComputeTarget] = useState<'cpu' | 'gpu'>('cpu');
@@ -325,6 +430,30 @@ export default function App() {
     return () => mq.removeEventListener?.('change', onChange);
   }, [themeMode, appearance]);
 
+  // Responsive sidebar auto-yield on narrow screens while preserving desktop user preference
+  useEffect(() => {
+    const syncViewport = () => {
+      const nowNarrow = window.innerWidth < SIDEBAR_NARROW_BREAKPOINT;
+      setIsNarrowViewport(nowNarrow);
+      if (nowNarrow !== prevNarrowRef.current) {
+        prevNarrowRef.current = nowNarrow;
+        if (nowNarrow) {
+          setSidebarOpen(false);
+        } else {
+          setSidebarOpen(desktopSidebarPrefRef.current);
+        }
+      }
+    };
+    const mq = window.matchMedia(`(max-width: ${SIDEBAR_NARROW_BREAKPOINT - 1}px)`);
+    window.addEventListener('resize', syncViewport);
+    mq.addEventListener?.('change', syncViewport);
+    syncViewport();
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      mq.removeEventListener?.('change', syncViewport);
+    };
+  }, []);
+
   // Global Alma-inspired keyboard shortcuts (Ctrl+K, Ctrl+,, Ctrl+B, Ctrl+Shift+A, Ctrl+Alt+B/S, Ctrl+J, Ctrl+D, Ctrl+Shift+S, Escape)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -338,7 +467,9 @@ export default function App() {
         setSettingsOpen((v) => !v);
       } else if (mod && !e.shiftKey && !e.altKey && k === 'b') {
         e.preventDefault();
-        setSidebarOpen((v) => !v);
+        setUserSidebarOpen((v) => !v);
+      } else if (e.key === 'Escape' && isNarrowViewport && sidebarOpen) {
+        setSidebarOpen(false);
       } else if (mod && e.shiftKey && !e.altKey && k === 'a') {
         e.preventDefault();
         setSidebarOpen(true);
@@ -378,7 +509,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeConv, view, splitOpen, splitTab, openSplitWorkbench]);
+  }, [activeConv, view, splitOpen, splitTab, openSplitWorkbench, isNarrowViewport, sidebarOpen, setUserSidebarOpen]);
 
   // Click outside composer closes popovers
   useEffect(() => {
@@ -418,6 +549,7 @@ export default function App() {
         setSupportsTree(Boolean(info.research_tree));
         setScheduling(Boolean(info.scheduling));
         setSupportsReplication(Boolean(info.replication));
+        if (info.version) setAppVersion(info.version);
         setInstance(
           info.version === '1.0.0'
             ? 'legacy'
@@ -506,21 +638,29 @@ export default function App() {
   const openConversation = useCallback(
     async (cid: string) => {
       if (cid === activeConv?.id) {
-        setView(activeConv.workspace_mode === 'auto_discovery' ? 'auto_discovery' : 'focused');
+        const nextView: 'focused' | 'auto_discovery' =
+          activeConv.workspace_mode === 'auto_discovery' ? 'auto_discovery' : 'focused';
+        lastChatViewRef.current = nextView;
+        switchDraftContext(`conv:${activeConv.id}`);
+        setView(nextView);
         return;
       }
       const current = ++session.current;
       const res = await api.getConversation(cid);
       if (current !== session.current) return;
+      const nextView: 'focused' | 'auto_discovery' =
+        res.conversation.workspace_mode === 'auto_discovery' ? 'auto_discovery' : 'focused';
+      lastChatViewRef.current = nextView;
+      switchDraftContext(`conv:${res.conversation.id}`);
       setModelOverride(res.conversation.model || '');
       setSelectedFile(null);
       setSplitOpen(false);
-      setInputText('');
       setSelectedRefs([]);
       setRefPickerOpen(false);
       setRefQuery('');
       setSelectedSkills([]);
       setPaperUrlInput('');
+      setStashedDraft('');
       setActiveConv(res.conversation);
       setActiveProjectId(res.conversation.project_id || 'default');
       setMessages(res.messages);
@@ -548,9 +688,9 @@ export default function App() {
       setComputeTarget(res.conversation.compute_target || 'cpu');
       setLiveParts([]);
       setAttachments([]);
-      setView(res.conversation.workspace_mode === 'auto_discovery' ? 'auto_discovery' : 'focused');
+      setView(nextView);
     },
-    [activeConv],
+    [activeConv, switchDraftContext],
   );
 
   const syncConversation = useCallback(async (cid: string) => {
@@ -651,33 +791,78 @@ export default function App() {
     };
   }, []);
 
-  const startNewTask = useCallback((targetView: AppView = 'focused', modeId = 'auto_pilot') => {
-    session.current++;
-    setModelOverride('');
-    setInputText('');
-    setSelectedRefs([]);
-    setRefPickerOpen(false);
-    setRefQuery('');
-    setPaperUrlInput('');
-    setSelectedSkills([]);
-    setStreamDown(false);
-    setActiveConv(null);
-    setMessages([]);
-    setLiveParts([]);
-    setIsRunning(false);
-    setAttachments([]);
-    setSelectedFile(null);
-    setSplitOpen(false);
-    setOpenPopover(null);
-    setView(targetView);
-    setWorkflowMode(modeId);
-    setLoopOptions(initialOptions);
-    setChecks([]);
-    setCandidate(undefined);
-    setPendingLoop(undefined);
-    setTopology(targetView === 'auto_discovery' ? 'novix_5_agent' : 'single');
-    setExecutionStyle(targetView === 'auto_discovery' ? 'loop' : 'auto');
-  }, []);
+  const startNewTask = useCallback(
+    (targetView: AppView = 'focused', modeId = 'auto_pilot', projectIdOverride?: string) => {
+      session.current++;
+      const targetPid = normalizeProjectId(projectIdOverride ?? activeProjectId);
+      const chatMode: 'focused' | 'auto_discovery' = targetView === 'auto_discovery' ? 'auto_discovery' : 'focused';
+      lastChatViewRef.current = chatMode;
+      const nextKey = getDraftKey(targetPid, null, chatMode);
+      switchDraftContext(nextKey, '');
+      setModelOverride('');
+      setSelectedRefs([]);
+      setRefPickerOpen(false);
+      setRefQuery('');
+      setPaperUrlInput('');
+      setSelectedSkills([]);
+      setStashedDraft('');
+      setStreamDown(false);
+      setActiveConv(null);
+      setMessages([]);
+      setLiveParts([]);
+      setIsRunning(false);
+      setAttachments([]);
+      setSelectedFile(null);
+      setSplitOpen(false);
+      setOpenPopover(null);
+      setView(targetView);
+      setWorkflowMode(modeId);
+      setLoopOptions(initialOptions);
+      setChecks([]);
+      setCandidate(undefined);
+      setPendingLoop(undefined);
+      setTopology(targetView === 'auto_discovery' ? 'novix_5_agent' : 'single');
+      setExecutionStyle(targetView === 'auto_discovery' ? 'loop' : 'auto');
+      if (typeof window !== 'undefined' && window.innerWidth < SIDEBAR_NARROW_BREAKPOINT) {
+        setSidebarOpen(false);
+      }
+    },
+    [activeProjectId, switchDraftContext],
+  );
+
+  const selectProject = useCallback(
+    (rawPid: string) => {
+      const curPid = normalizeProjectId(activeProjectId);
+      const nextPid = normalizeProjectId(rawPid);
+      if (curPid === nextPid) return;
+      let nextConv = activeConv;
+      if (activeConv && normalizeProjectId(activeConv.project_id) !== nextPid) {
+        session.current++;
+        nextConv = null;
+        setActiveConv(null);
+        setMessages([]);
+        setLiveParts([]);
+        setIsRunning(false);
+        setAttachments([]);
+        setSelectedFile(null);
+        setSplitOpen(false);
+        setStreamDown(false);
+      }
+      setSelectedRefs([]);
+      setRefPickerOpen(false);
+      setRefQuery('');
+      setSelectedSkills([]);
+      setPaperUrlInput('');
+      setStashedDraft('');
+      setCandidate(undefined);
+      setPendingLoop(undefined);
+      setActiveProjectId(nextPid);
+      const chatMode: AppView = view === 'auto_discovery' ? 'auto_discovery' : lastChatViewRef.current;
+      const nextKey = getDraftKey(nextPid, nextConv, chatMode);
+      switchDraftContext(nextKey);
+    },
+    [activeProjectId, activeConv, view, switchDraftContext],
+  );
 
   const switchWorkspace = useCallback(
     (next: AppView) => {
@@ -687,18 +872,24 @@ export default function App() {
         setLeadDrawerOpen(false);
       }
       if (next === 'focused' || next === 'auto_discovery') {
+        lastChatViewRef.current = next;
         if (activeConv && (activeConv.workspace_mode === 'auto_discovery') !== (next === 'auto_discovery')) {
           startNewTask(next);
           return;
         }
+        const nextKey = getDraftKey(activeProjectId, activeConv, next);
+        switchDraftContext(nextKey);
         if (!activeConv) {
           setTopology(next === 'auto_discovery' ? 'novix_5_agent' : 'single');
           setExecutionStyle(next === 'auto_discovery' ? 'loop' : 'auto');
         }
       }
+      if (typeof window !== 'undefined' && window.innerWidth < SIDEBAR_NARROW_BREAKPOINT) {
+        setSidebarOpen(false);
+      }
       setView(next);
     },
-    [activeConv, startNewTask],
+    [activeConv, activeProjectId, startNewTask, switchDraftContext],
   );
 
   const ensureConversation = async (): Promise<ConversationItem> => {
@@ -714,6 +905,12 @@ export default function App() {
       compute_target: computeTarget,
     });
     if (current !== session.current) throw new Error('已切换会话');
+    const oldKey = currentDraftKeyRef.current;
+    const curText = inputTextRef.current;
+    const newKey = `conv:${res.conversation.id}`;
+    draftsByScopeRef.current[oldKey] = '';
+    draftsByScopeRef.current[newKey] = curText;
+    currentDraftKeyRef.current = newKey;
     setActiveConv(res.conversation);
     refreshConversations().catch(() => {});
     return res.conversation;
@@ -1025,7 +1222,8 @@ export default function App() {
       setSplitTab('preview');
       setModelOverride('');
       setAttachments([]);
-      setInputText('');
+      lastChatViewRef.current = 'focused';
+      switchDraftContext(`conv:${conv.id}`, '');
       setWorkflowMode('auto_pilot');
       setActiveConv(conv);
       setMessages([]);
@@ -1060,8 +1258,12 @@ export default function App() {
       const res = await api.createProject(name.trim());
       setProjects((p) => [...p, res.project]);
       setExpandedProjects((e) => ({ ...e, [res.project.id]: true }));
-      setActiveProjectId(res.project.id);
-      if (!stayInView) startNewTask();
+      if (!stayInView) {
+        setActiveProjectId(res.project.id);
+        startNewTask('focused', 'auto_pilot', res.project.id);
+      } else {
+        selectProject(res.project.id);
+      }
       showToast(`已创建项目「${res.project.name}」`);
     } catch (err: any) {
       showToast(err.message || '创建项目失败');
@@ -1188,7 +1390,9 @@ export default function App() {
           ? '科研冲刺'
           : view === 'plans'
             ? '方案编排'
-            : view === 'brainstorm'
+            : view === 'replication'
+              ? '文献复算'
+              : view === 'brainstorm'
               ? '头脑风暴'
               : view === 'paper'
                 ? '论文工坊'
@@ -1506,7 +1710,7 @@ export default function App() {
         />
 
         {/* Bottom Action Bar inside Floating Card */}
-        <div className="flex items-center justify-between gap-2 pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
           {/* Left: "+" & Mode trigger & optional CLI permission pill */}
           <div className="flex items-center gap-1 relative shrink-0">
             {/* "+" Button */}
@@ -1946,11 +2150,14 @@ export default function App() {
           </div>
 
           {/* Right: Unified Runtime & Model Picker + Circular Send / Stop */}
-          <div className="flex items-center justify-end gap-1.5 min-w-0 flex-1 relative">
+          <div className="flex items-center justify-end gap-1.5 min-w-[180px] flex-1 relative">
             <div className="relative min-w-0 max-w-[240px]">
               <button
                 ref={pickerTriggerRef}
                 type="button"
+                data-testid="composer-model-picker-btn"
+                aria-label={`当前运行模型：${effectiveModel}（${shortStrategyLabel}）`}
+                title={`${effectiveModel} · ${shortStrategyLabel}`}
                 onClick={() => setOpenPopover((cur) => (cur === 'strategy' ? null : 'strategy'))}
                 className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[13px] transition hover:bg-[var(--dl-hover)] max-w-full min-w-0 overflow-hidden border whitespace-nowrap"
                 style={{
@@ -2063,7 +2270,7 @@ export default function App() {
                 aria-label="发送"
                 onClick={() => void handleSend()}
                 disabled={!canSubmit}
-                className="h-8 w-8 rounded-full flex items-center justify-center transition-all duration-150"
+                className="h-8 w-8 shrink-0 rounded-full flex items-center justify-center transition-all duration-150"
                 style={{
                   backgroundColor: canSubmit
                     ? 'var(--dl-accent)'
@@ -2085,15 +2292,17 @@ export default function App() {
       {/* Expandable Loop / Multi-Agent Settings Drawer */}
       {loopDrawerOpen && researchEnabled && supportsLoop && (
         <div className="mt-3 dl-fade-up">
-          <LoopSettings
-            master={master}
-            scheduling={scheduling}
-            options={loopOptions}
-            setOptions={setLoopOptions}
-            discovery={isDiscovery}
-            limit={callLimit}
-            disabled={disabled}
-          />
+          <LazyBoundary label="循环验证配置" compact>
+            <LoopSettings
+              master={master}
+              scheduling={scheduling}
+              options={loopOptions}
+              setOptions={setLoopOptions}
+              discovery={isDiscovery}
+              limit={callLimit}
+              disabled={disabled}
+            />
+          </LazyBoundary>
         </div>
       )}
     </div>
@@ -2133,12 +2342,29 @@ export default function App() {
         brandName={appearance.brand_name || 'ProbeLab'}
       />
 
+      {/* Narrow-screen overlay backdrop when user explicitly opens sidebar */}
+      {isNarrowViewport && sidebarOpen && (
+        <div
+          aria-hidden="true"
+          data-testid="sidebar-backdrop"
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-30 bg-black/35"
+        />
+      )}
+
       {/* Minimalist Collapsible Left Sidebar (Percho-inspired) */}
       <aside
-        className="shrink-0 flex flex-col overflow-hidden transition-[width,opacity] duration-200 ease-out select-none"
+        data-testid="app-sidebar"
+        aria-hidden={!sidebarOpen}
+        className={
+          isNarrowViewport
+            ? 'fixed inset-y-0 left-0 z-40 flex flex-col overflow-hidden transition-[width,opacity] duration-200 ease-out select-none shadow-2xl'
+            : 'shrink-0 flex flex-col overflow-hidden transition-[width,opacity] duration-200 ease-out select-none'
+        }
         style={{
           width: sidebarOpen ? 238 : 0,
           opacity: sidebarOpen ? 1 : 0,
+          pointerEvents: sidebarOpen ? 'auto' : 'none',
           backgroundColor: 'var(--dl-sidebar)',
           borderRight: sidebarOpen ? '1px solid var(--dl-border)' : 'none',
         }}
@@ -2197,28 +2423,56 @@ export default function App() {
           </div>
 
           {sidebarMode === 'dispatch' ? (
-            <AgentDispatchSidebar
-              activeConvId={activeConv?.id}
-              onOpenConversation={(cid) => void openConversation(cid)}
-              onQuickStartCli={handleQuickStartCli}
-              onShowToast={showToast}
-            />
+            <LazyBoundary label="调度侧栏" compact>
+              <AgentDispatchSidebar
+                activeConvId={activeConv?.id}
+                onOpenConversation={(cid) => void openConversation(cid)}
+                onQuickStartCli={handleQuickStartCli}
+                onShowToast={showToast}
+              />
+            </LazyBoundary>
           ) : (
             <>
               {/* Top Navigation Items */}
               <nav className="px-2.5 pt-2 space-y-0.5">
             <button
               type="button"
+              data-testid="sidebar-new-session-btn"
               onClick={() => startNewTask('focused', 'auto_pilot')}
               className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
               style={{
-                color: view === 'focused' && isEmptyChat ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                background: view === 'focused' && isEmptyChat ? 'var(--dl-hover)' : undefined,
-                fontWeight: view === 'focused' && isEmptyChat ? 500 : 400,
+                color: 'var(--dl-text)',
+                fontWeight: 500,
               }}
             >
               <SquarePen className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
               <span>新会话</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-nav-chat"
+              onClick={() => switchWorkspace('focused')}
+              className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
+              style={{
+                color: view === 'focused' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                backgroundColor: view === 'focused' ? 'var(--dl-hover)' : undefined,
+                fontWeight: view === 'focused' ? 500 : 400,
+              }}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <MessageSquare className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+                <span className="truncate">研究对话</span>
+              </span>
+              {view !== 'focused' && view !== 'auto_discovery' && inputText.trim().length > 0 && (
+                <span
+                  data-testid="sidebar-draft-indicator"
+                  className="text-[11px] px-1.5 py-0.5 rounded-full shrink-0"
+                  style={{ backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
+                >
+                  草稿
+                </span>
+              )}
             </button>
 
             <button
@@ -2275,6 +2529,20 @@ export default function App() {
             >
               <FileCheck2 className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
               <span>方案编排</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => switchWorkspace('replication')}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
+              style={{
+                color: view === 'replication' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                backgroundColor: view === 'replication' ? 'var(--dl-hover)' : undefined,
+                fontWeight: view === 'replication' ? 500 : 400,
+              }}
+            >
+              <FlaskConical className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+              <span>文献复算</span>
             </button>
 
             <button
@@ -2488,7 +2756,7 @@ export default function App() {
                   <div key={proj.id} className="space-y-0.5">
                     <div
                       onClick={() => {
-                        setActiveProjectId(proj.id);
+                        selectProject(proj.id);
                         setExpandedProjects((prev) => ({ ...prev, [proj.id]: !isExpanded }));
                       }}
                       className="group w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[14px] cursor-pointer transition hover:bg-[var(--dl-hover)]"
@@ -2751,7 +3019,8 @@ export default function App() {
             <button
               type="button"
               aria-label="切换侧边栏"
-              onClick={() => setSidebarOpen((v) => !v)}
+              aria-expanded={sidebarOpen}
+              onClick={() => setUserSidebarOpen((v) => !v)}
               className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
               style={{
                 color: 'var(--dl-text-secondary)',
@@ -2985,178 +3254,233 @@ export default function App() {
         <div ref={workspaceRef} className="flex-1 min-h-0 flex overflow-hidden relative">
           {view === 'projects' ? (
             <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
-              <ProjectHub
-                projects={projects}
-                activeProjectId={activeProjectId}
-                venues={allVenues}
-                config={config}
-                onSelectProject={(pid) => setActiveProjectId(pid)}
-                onCreateProject={() => void handleCreateProject(true)}
-                onNavigateView={(nextView) => switchWorkspace(nextView)}
-                onOpenConversation={(cid) => void openConversation(cid)}
-                onOpenBrainstormSession={(sid) => {
-                  setBrainstormTargetSessionId(sid);
-                  setView('brainstorm');
-                }}
-                onOpenPaperTarget={(target) => {
-                  setPaperTarget(target);
-                  setView('paper');
-                }}
-                onSendToBrainstorm={(topic) => {
-                  setBrainstormSeed(topic);
-                  setView('brainstorm');
-                  showToast('已将项目目标/知识卡带入头脑风暴工作台');
-                }}
-                onSendToPaper={(seed) => {
-                  setPaperSeed(seed);
-                  setView('paper');
-                  showToast('已将项目结论带入论文工坊 2.0');
-                }}
-                onStartLiteratureSearch={(q) => {
-                  startNewTask('focused', 'auto_pilot');
-                  setInputText(q ? `/search ${q}` : '/search ');
-                  showToast('已就绪公开文献检索指令，按回车立即搜索');
-                  window.setTimeout(() => textareaRef.current?.focus(), 60);
-                }}
-                onShowToast={showToast}
-              />
+              <LazyBoundary label="项目总控">
+                <ProjectHub
+                  projects={projects}
+                  activeProjectId={activeProjectId}
+                  venues={allVenues}
+                  config={config}
+                  onSelectProject={(pid) => selectProject(pid)}
+                  onCreateProject={() => void handleCreateProject(true)}
+                  onNavigateView={(nextView) => switchWorkspace(nextView)}
+                  onOpenConversation={(cid) => void openConversation(cid)}
+                  onOpenBrainstormSession={(sid) => {
+                    setBrainstormTargetSessionId(sid);
+                    setView('brainstorm');
+                  }}
+                  onOpenPaperTarget={(target) => {
+                    setPaperTarget(target);
+                    setView('paper');
+                  }}
+                  onSendToBrainstorm={(topic) => {
+                    setBrainstormSeed(topic);
+                    setView('brainstorm');
+                    showToast('已将项目目标/知识卡带入头脑风暴工作台');
+                  }}
+                  onSendToPaper={(seed) => {
+                    setPaperSeed(seed);
+                    setView('paper');
+                    showToast('已将项目结论带入论文工坊 2.0');
+                  }}
+                  onStartLiteratureSearch={(q) => {
+                    startNewTask('focused', 'auto_pilot');
+                    setInputText(q ? `/search ${q}` : '/search ');
+                    showToast('已就绪公开文献检索指令，按回车立即搜索');
+                    window.setTimeout(() => textareaRef.current?.focus(), 60);
+                  }}
+                  onShowToast={showToast}
+                />
+              </LazyBoundary>
             </div>
           ) : view === 'boards' ? (
             <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
-              <ResearchBoard
-                projectId={activeProjectId}
-                config={config}
-                cliAgents={cliAgents}
-                onOpenConversation={(cid) => void openConversation(cid)}
-                onShowToast={showToast}
-              />
+              <LazyBoundary label="科研看板">
+                <ResearchBoard
+                  projectId={activeProjectId}
+                  config={config}
+                  cliAgents={cliAgents}
+                  initialBoardId={boardTargetId}
+                  onConsumeInitialBoardId={() => setBoardTargetId('')}
+                  onOpenConversation={(cid) => void openConversation(cid)}
+                  onOpenPlan={(pid) => {
+                    setPlanTargetId(pid);
+                    switchWorkspace('plans');
+                  }}
+                  onShowToast={showToast}
+                />
+              </LazyBoundary>
             </div>
           ) : view === 'missions' ? (
             <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
-              <MissionsStudio
-                projectId={activeProjectId}
-                config={config}
-                cliAgents={cliAgents}
-                onOpenConversation={(cid) => void openConversation(cid)}
-                onShowToast={showToast}
-              />
+              <LazyBoundary label="科研冲刺">
+                <MissionsStudio
+                  projectId={activeProjectId}
+                  config={config}
+                  cliAgents={cliAgents}
+                  onOpenConversation={(cid) => void openConversation(cid)}
+                  onShowToast={showToast}
+                />
+              </LazyBoundary>
             </div>
           ) : view === 'plans' ? (
             <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
-              <PlanWeaveStudio
-                projectId={activeProjectId}
-                config={config}
-                cliAgents={cliAgents}
-                onOpenConversation={(cid) => void openConversation(cid)}
-                onNavigateBoards={() => switchWorkspace('boards')}
-                onShowToast={showToast}
-              />
+              <LazyBoundary label="方案编排">
+                <PlanWeaveStudio
+                  projectId={activeProjectId}
+                  config={config}
+                  cliAgents={cliAgents}
+                  initialPlanId={planTargetId}
+                  onConsumeInitialPlanId={() => setPlanTargetId('')}
+                  onOpenConversation={(cid) => void openConversation(cid)}
+                  onNavigateBoards={(bid) => {
+                    if (bid) setBoardTargetId(bid);
+                    switchWorkspace('boards');
+                  }}
+                  onShowToast={showToast}
+                />
+              </LazyBoundary>
+            </div>
+          ) : view === 'replication' ? (
+            <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
+              <LazyBoundary label="文献复算">
+                <ReplicationStudio
+                  projectId={activeProjectId}
+                  hasModelKey={Boolean(
+                    config?.chat.has_api_key ||
+                      (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(\/|$)/i.test(config?.chat.base_url || '') &&
+                        (config?.chat.model || '').trim()),
+                  )}
+                  initialRunId={replicationTargetId}
+                  onConsumeInitialRunId={() => setReplicationTargetId('')}
+                  onOpenConversation={(cid) => void openConversation(cid)}
+                  onOpenReplicationLab={() => setLabSource('')}
+                  onOpenSettings={(tab) => {
+                    setSettingsInitialTab(tab || 'chat');
+                    setSettingsOpen(true);
+                  }}
+                  onShowToast={showToast}
+                />
+              </LazyBoundary>
             </div>
           ) : view === 'brainstorm' ? (
             <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
-              <BrainstormStudio
-                projectId={activeProjectId}
-                config={config}
-                cliAgents={cliAgents}
-                initialTopic={brainstormSeed}
-                onConsumeInitialTopic={() => setBrainstormSeed('')}
-                initialSessionId={brainstormTargetSessionId}
-                onConsumeInitialSessionId={() => setBrainstormTargetSessionId('')}
-                onShowToast={showToast}
-                onOpenModelPool={() => {
-                  setSettingsInitialTab('pool');
-                  setSettingsOpen(true);
-                }}
-                onOpenCliSettings={() => {
-                  setSettingsInitialTab('cli');
-                  setSettingsOpen(true);
-                }}
-                onSendToFocused={(prompt) => {
-                  startNewTask('focused', 'auto_pilot');
-                  setInputText(prompt);
-                  showToast('已带入锁定假说与验证路径，核对后直接发送');
-                  window.setTimeout(() => textareaRef.current?.focus(), 60);
-                }}
-                onPromotedToDiscovery={(pid) => {
-                  setActiveProjectId(pid);
-                  startNewTask('auto_discovery', 'auto_pilot');
-                }}
-                onSendToPaper={(topic) => {
-                  setPaperSeed(topic);
-                  setView('paper');
-                  showToast('已将假说要点送入论文工坊');
-                }}
-                onSendToImages={(prompt) => {
-                  setImageSeed(prompt);
-                  setView('images');
-                  showToast('已生成机制图提示词并转入科研绘图');
-                }}
-              />
+              <LazyBoundary label="头脑风暴">
+                <BrainstormStudio
+                  projectId={activeProjectId}
+                  config={config}
+                  cliAgents={cliAgents}
+                  initialTopic={brainstormSeed}
+                  onConsumeInitialTopic={() => setBrainstormSeed('')}
+                  initialSessionId={brainstormTargetSessionId}
+                  onConsumeInitialSessionId={() => setBrainstormTargetSessionId('')}
+                  onShowToast={showToast}
+                  onOpenModelPool={() => {
+                    setSettingsInitialTab('pool');
+                    setSettingsOpen(true);
+                  }}
+                  onOpenCliSettings={() => {
+                    setSettingsInitialTab('cli');
+                    setSettingsOpen(true);
+                  }}
+                  onSendToFocused={(prompt) => {
+                    startNewTask('focused', 'auto_pilot');
+                    setInputText(prompt);
+                    showToast('已带入锁定假说与验证路径，核对后直接发送');
+                    window.setTimeout(() => textareaRef.current?.focus(), 60);
+                  }}
+                  onPromotedToDiscovery={(pid) => {
+                    setActiveProjectId(pid);
+                    startNewTask('auto_discovery', 'auto_pilot', pid);
+                  }}
+                  onSendToPaper={(topic) => {
+                    setPaperSeed(topic);
+                    setView('paper');
+                    showToast('已将假说要点送入论文工坊');
+                  }}
+                  onSendToImages={(prompt) => {
+                    setImageSeed(prompt);
+                    setView('images');
+                    showToast('已生成机制图提示词并转入科研绘图');
+                  }}
+                />
+              </LazyBoundary>
             </div>
           ) : view === 'paper' ? (
             <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
-              <PaperStudio
-                projectId={activeProjectId}
-                config={config}
-                busy={sending}
-                initialTopic={paperSeed}
-                onConsumeInitialTopic={() => setPaperSeed('')}
-                initialPaperId={paperTarget?.paperId}
-                initialTab={paperTarget?.tab}
-                initialFigureId={paperTarget?.figureId}
-                onConsumeInitialTarget={() => setPaperTarget(null)}
-                onShowToast={showToast}
-                onLaunchPaperTask={handleLaunchPaperTask}
-                onOpenHandoffConversation={async ({ conversationId, prompt, copiedFiles }) => {
-                  await refreshConversations();
-                  await openConversation(conversationId);
-                  setView('focused');
-                  setInputText(prompt);
-                  setSplitOpen(true);
-                  setSplitTab('preview');
-                  setSelectedFile('paper/main.tex');
-                  setFileRefreshSignal((n) => n + 1);
-                  showToast(`已同步 ${copiedFiles.length} 个论文资产至会话工作区，核对后直接发送`);
-                  window.setTimeout(() => textareaRef.current?.focus(), 80);
-                }}
-              />
+              <LazyBoundary label="论文工坊">
+                <PaperStudio
+                  projectId={activeProjectId}
+                  config={config}
+                  busy={sending}
+                  initialTopic={paperSeed}
+                  onConsumeInitialTopic={() => setPaperSeed('')}
+                  initialPaperId={paperTarget?.paperId}
+                  initialTab={paperTarget?.tab}
+                  initialFigureId={paperTarget?.figureId}
+                  onConsumeInitialTarget={() => setPaperTarget(null)}
+                  onShowToast={showToast}
+                  onLaunchPaperTask={handleLaunchPaperTask}
+                  onOpenHandoffConversation={async ({ conversationId, prompt, copiedFiles }) => {
+                    await refreshConversations();
+                    await openConversation(conversationId);
+                    setView('focused');
+                    setInputText(prompt);
+                    setSplitOpen(true);
+                    setSplitTab('preview');
+                    setSelectedFile('paper/main.tex');
+                    setFileRefreshSignal((n) => n + 1);
+                    showToast(`已同步 ${copiedFiles.length} 个论文资产至会话工作区，核对后直接发送`);
+                    window.setTimeout(() => textareaRef.current?.focus(), 80);
+                  }}
+                />
+              </LazyBoundary>
             </div>
           ) : view === 'images' ? (
             <div className="flex-1 overflow-y-auto dl-fade-up">
-              <ImageStudio
-                config={config}
-                initialPrompt={imageSeed}
-                onConsumeInitialPrompt={() => setImageSeed('')}
-                onOpenSettings={() => {
-                  setSettingsInitialTab('image');
-                  setSettingsOpen(true);
-                }}
-              />
+              <LazyBoundary label="科研绘图">
+                <ImageStudio
+                  config={config}
+                  initialPrompt={imageSeed}
+                  onConsumeInitialPrompt={() => setImageSeed('')}
+                  onOpenSettings={() => {
+                    setSettingsInitialTab('image');
+                    setSettingsOpen(true);
+                  }}
+                />
+              </LazyBoundary>
             </div>
           ) : view === 'skills' ? (
             <div className="flex-1 overflow-y-auto dl-fade-up">
-              <SkillsLab
-                onUseSkillInChat={(slug) => {
-                  setSelectedSkills((prev) => (prev.includes(slug) ? prev : [...prev, slug]));
-                  setView('focused');
-                  showToast(`已将技能 /${slug} 装载至当前科研对话`);
-                }}
-              />
+              <LazyBoundary label="技能中心">
+                <SkillsLab
+                  onUseSkillInChat={(slug) => {
+                    setSelectedSkills((prev) => (prev.includes(slug) ? prev : [...prev, slug]));
+                    switchWorkspace('focused');
+                    showToast(`已将技能 /${slug} 装载至当前科研对话`);
+                  }}
+                />
+              </LazyBoundary>
             </div>
           ) : (
             <>
               {/* Main Chat / Serene Home Column */}
               <main className="flex-1 min-w-0 flex flex-col overflow-hidden">
                 {isEmptyChat ? (
-                  /* Serene Minimalist Home Canvas (exact Percho aesthetic) */
-                  <div className="flex-1 overflow-y-auto flex flex-col items-center justify-center px-4 sm:px-8 py-10">
-                    <div className="w-full max-w-[760px] flex flex-col items-center dl-fade-up">
+                  /* Serene Minimalist Home Canvas */
+                  <div
+                    data-testid="home-scroll"
+                    className="flex-1 overflow-y-auto overflow-x-hidden flex flex-col items-center justify-start sm:justify-center px-4 sm:px-8 py-6 sm:py-10"
+                  >
+                    <div className="w-full max-w-[760px] flex flex-col items-center dl-fade-up min-w-0">
                       {/* Hero Headline */}
-                      <h1 className="text-[30px] sm:text-[38px] tracking-[-0.025em] leading-tight text-center mb-9 select-none font-normal">
-                        <span style={{ color: 'var(--dl-text-muted)' }}>
+                      <h1
+                        data-testid="home-hero-heading"
+                        className="text-[22px] sm:text-[36px] tracking-[-0.025em] leading-[1.28] sm:leading-tight text-center mb-6 sm:mb-8 select-none font-normal [text-wrap:balance]"
+                      >
+                        <span className="inline-block" style={{ color: 'var(--dl-text-muted)' }}>
                           {appearance.brand_name || 'ProbeLab'}
                         </span>{' '}
-                        <span style={{ color: 'var(--dl-text)' }}>
+                        <span className="inline-block" style={{ color: 'var(--dl-text)' }}>
                           {view === 'auto_discovery'
                             ? '自主探索，严谨验证'
                             : appearance.hero_slogan || '做你所想，严谨致知'}
@@ -3172,6 +3496,7 @@ export default function App() {
                         <div className="relative" data-dl-popover-anchor>
                           <button
                             type="button"
+                            data-testid="home-project-switcher"
                             onClick={() => setOpenPopover((cur) => (cur === 'project' ? null : 'project'))}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg transition hover:bg-[var(--dl-hover)]"
                             style={{ color: 'var(--dl-text-secondary)' }}
@@ -3187,7 +3512,7 @@ export default function App() {
                                   key={p.id}
                                   type="button"
                                   onClick={() => {
-                                    setActiveProjectId(p.id);
+                                    selectProject(p.id);
                                     setOpenPopover(null);
                                   }}
                                   className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)] transition"
@@ -3304,33 +3629,45 @@ export default function App() {
                         )}
                       </div>
 
+                      {/* First-Use Model-Free Offline Replication Entry (no forced wizard or popup) */}
+                      {supportsReplication && view === 'focused' && (
+                        <FirstUseStartCard
+                          hasModelKey={Boolean(config?.chat.has_api_key)}
+                          onOpenReplication={() => switchWorkspace('replication')}
+                          onOpenCustomLab={() => setLabSource('')}
+                          onShowToast={showToast}
+                        />
+                      )}
+
                       {/* Auto-Discovery Exploration Tree Entry (only shown when in Auto-Discovery view) */}
                       {supportsTree && view === 'auto_discovery' && (
                         <div className="w-full max-w-[710px] mt-7 dl-fade-up">
-                          <Exploration
-                            key={treeProject}
-                            project={treeProject}
-                            scheduling={scheduling}
-                            cid={activeConv?.id}
-                            files={attachments}
-                            attach={handleAttachFile}
-                            hasModel={Boolean(config?.chat.has_api_key)}
-                            model={modelOverride}
-                            disabled={disabled}
-                            openConversation={openConversation}
-                            active={candidate?.project === treeProject ? candidate.id : undefined}
-                            choose={(node, revision) => {
-                              setInputText(node.task);
-                              setWorkflowMode('auto_pilot');
-                              setLoopOptions((prev) => ({ ...prev, criteria: node.criteria }));
-                              const reference = 'reference' in node && typeof node.reference === 'string' ? node.reference : '';
-                              setCandidate({ id: node.id, revision, project: treeProject, title: node.title, reference });
-                              if (node.file_cid && node.file_cid === activeConv?.id) {
-                                setAttachments((old) => [...new Set([...old, ...node.files])]);
-                              }
-                              showToast('已填入研究目标与验收标准，核对后直接发送');
-                            }}
-                          />
+                          <LazyBoundary label="自主探索树" compact>
+                            <Exploration
+                              key={treeProject}
+                              project={treeProject}
+                              scheduling={scheduling}
+                              cid={activeConv?.id}
+                              files={attachments}
+                              attach={handleAttachFile}
+                              hasModel={Boolean(config?.chat.has_api_key)}
+                              model={modelOverride}
+                              disabled={disabled}
+                              openConversation={openConversation}
+                              active={candidate?.project === treeProject ? candidate.id : undefined}
+                              choose={(node, revision) => {
+                                setInputText(node.task);
+                                setWorkflowMode('auto_pilot');
+                                setLoopOptions((prev) => ({ ...prev, criteria: node.criteria }));
+                                const reference = 'reference' in node && typeof node.reference === 'string' ? node.reference : '';
+                                setCandidate({ id: node.id, revision, project: treeProject, title: node.title, reference });
+                                if (node.file_cid && node.file_cid === activeConv?.id) {
+                                  setAttachments((old) => [...new Set([...old, ...node.files])]);
+                                }
+                                showToast('已填入研究目标与验收标准，核对后直接发送');
+                              }}
+                            />
+                          </LazyBoundary>
                         </div>
                       )}
 
@@ -3384,28 +3721,39 @@ export default function App() {
                   <>
                     <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
                       <div className="max-w-[780px] mx-auto">
-                        <MessageStream
-                          onRead={
-                            supportsReplication && !disabled && activeConv?.workspace_mode !== 'paper'
-                              ? setLabSource
-                              : undefined
-                          }
-                          onUse={(text) => setInputText((old) => (old ? `${old}\n${text}` : text))}
-                          messages={messages}
-                          liveParts={liveParts}
-                          isRunning={isRunning}
-                          onOpenArtifact={(path) => {
-                            openSplitWorkbench('preview', path);
-                            setFileRefreshSignal((n) => n + 1);
-                          }}
-                        />
+                        <LazyBoundary label="对话流" compact>
+                          <MessageStream
+                            onRead={
+                              supportsReplication && !disabled && activeConv?.workspace_mode !== 'paper'
+                                ? setLabSource
+                                : undefined
+                            }
+                            projectId={activeConv?.project_id || (activeProjectId === 'all' ? 'default' : activeProjectId)}
+                            onOpenReplication={(rid) => {
+                              if (rid) setReplicationTargetId(rid);
+                              switchWorkspace('replication');
+                            }}
+                            onOpenSettings={(tab) => {
+                              setSettingsInitialTab(tab || 'chat');
+                              setSettingsOpen(true);
+                            }}
+                            onUse={(text) => setInputText((old) => (old ? `${old}\n${text}` : text))}
+                            messages={messages}
+                            liveParts={liveParts}
+                            isRunning={isRunning}
+                            onOpenArtifact={(path) => {
+                              openSplitWorkbench('preview', path);
+                              setFileRefreshSignal((n) => n + 1);
+                            }}
+                          />
+                        </LazyBoundary>
                         <div ref={bottomRef} />
                       </div>
                     </div>
 
                     <div className="px-4 sm:px-8 pb-5 pt-2 shrink-0">
                       {streamDown && (
-                        <div className="max-w-[780px] mx-auto mb-2 text-[13px] text-amber-600 dark:text-amber-400">
+                        <div className="max-w-[780px] mx-auto mb-2 text-[13px] text-amber-300">
                           正在恢复实时任务流连接…
                         </div>
                       )}
@@ -3415,36 +3763,44 @@ export default function App() {
                 )}
               </main>
 
-              {/* Ephemeral Side Chat Drawer (Alma Side Chat, Ctrl+Alt+S) */}
-              <SideChatDrawer
-                open={sideChatOpen}
-                conversationId={activeConv?.id || null}
-                conversationTitle={activeConv?.title || '新会话'}
-                config={config}
-                onClose={() => setSideChatOpen(false)}
-                onInsertToComposer={(txt) => setInputText((old) => (old ? `${old}\n${txt}` : txt))}
-                onShowToast={showToast}
-              />
+              {/* Ephemeral Side Chat Drawer (only mounted when open so chunk stays deferred) */}
+              {sideChatOpen && (
+                <LazyBoundary label="侧边快问" compact>
+                  <SideChatDrawer
+                    open={sideChatOpen}
+                    conversationId={activeConv?.id || null}
+                    conversationTitle={activeConv?.title || '新会话'}
+                    config={config}
+                    onClose={() => setSideChatOpen(false)}
+                    onInsertToComposer={(txt) => setInputText((old) => (old ? `${old}\n${txt}` : txt))}
+                    onShowToast={showToast}
+                  />
+                </LazyBoundary>
+              )}
 
-              {/* Lead Multi-Agent & Blind-Review Coordinator Drawer (Alma Lead) */}
-              <LeadDrawer
-                open={leadDrawerOpen}
-                conversationId={activeConv?.id || null}
-                conversationTitle={activeConv?.title || '新会话'}
-                config={config}
-                cliAgents={cliAgents}
-                onClose={() => setLeadDrawerOpen(false)}
-                onOpenChildConversation={(cid) => {
-                  setLeadDrawerOpen(false);
-                  void openConversation(cid);
-                }}
-                onInjectReportToComposer={(reportMd) => {
-                  setInputText((old) => (old ? `${old}\n\n${reportMd}` : `请综合以下各子线程与盲审汇报，给出最终收敛结论：\n\n${reportMd}`));
-                  textareaRef.current?.focus();
-                }}
-                onRefreshConversations={() => void refreshConversations()}
-                onShowToast={showToast}
-              />
+              {/* Lead Multi-Agent & Blind-Review Coordinator Drawer */}
+              {leadDrawerOpen && (
+                <LazyBoundary label="多智能体主控抽屉" compact>
+                  <LeadDrawer
+                    open={leadDrawerOpen}
+                    conversationId={activeConv?.id || null}
+                    conversationTitle={activeConv?.title || '新会话'}
+                    config={config}
+                    cliAgents={cliAgents}
+                    onClose={() => setLeadDrawerOpen(false)}
+                    onOpenChildConversation={(cid) => {
+                      setLeadDrawerOpen(false);
+                      void openConversation(cid);
+                    }}
+                    onInjectReportToComposer={(reportMd) => {
+                      setInputText((old) => (old ? `${old}\n\n${reportMd}` : `请综合以下各子线程与盲审汇报，给出最终收敛结论：\n\n${reportMd}`));
+                      textareaRef.current?.focus();
+                    }}
+                    onRefreshConversations={() => void refreshConversations()}
+                    onShowToast={showToast}
+                  />
+                </LazyBoundary>
+              )}
 
               {/* Resizable Split-Pane Scientific File Workbench */}
               {splitOpen && activeConv && (
@@ -3470,13 +3826,7 @@ export default function App() {
                     style={{ width: `${Math.round(splitRatio * 100)}%` }}
                     className="min-w-[360px] max-w-[78%] h-full shrink-0"
                   >
-                    <React.Suspense
-                      fallback={
-                        <div className="p-6 text-[14px]" style={{ color: 'var(--dl-text-muted)' }}>
-                          正在加载科学分屏工作台…
-                        </div>
-                      }
-                    >
+                    <LazyBoundary label="科学分屏工作台">
                       <SplitFileWorkbench
                         key={activeConv.id}
                         conversationId={activeConv.id}
@@ -3486,7 +3836,7 @@ export default function App() {
                         refreshSignal={fileRefreshSignal}
                         initialTab={splitTab}
                       />
-                    </React.Suspense>
+                    </LazyBoundary>
                   </section>
                 </>
               )}
@@ -3496,153 +3846,176 @@ export default function App() {
       </div>
 
       {/* Global Command Palette (Ctrl+K) */}
-      <CommandPalette
-        open={commandOpen}
-        onClose={() => setCommandOpen(false)}
-        conversations={conversations}
-        workflowModes={workflowModes}
-        isDark={isDark}
-        sidebarMode={sidebarMode}
-        onSelectConversation={(id) => void openConversation(id)}
-        onNewSession={startNewTask}
-        onNavigate={switchWorkspace}
-        onOpenWatch={() => setWatchModalOpen(true)}
-        onOpenReplication={() => setLabSource('')}
-        onOpenSettings={(tab) => {
-          setSettingsInitialTab(tab || 'appearance');
-          setSettingsOpen(true);
-        }}
-        onToggleTheme={() => handleAppearanceChange(isDark ? 'light' : 'dark', appearance)}
-        onToggleSidebarMode={() => {
-          setSidebarOpen(true);
-          setSidebarMode((m) => (m === 'research' ? 'dispatch' : 'research'));
-        }}
-        onToggleSideChat={() => {
-          setLeadDrawerOpen(false);
-          setSideChatOpen((v) => !v);
-        }}
-        supportsSchedule={scheduling}
-        supportsReplication={supportsReplication}
-      />
+      {commandOpen && (
+        <LazyBoundary label="命令面板" compact>
+          <CommandPalette
+            open={commandOpen}
+            onClose={() => setCommandOpen(false)}
+            conversations={conversations}
+            workflowModes={workflowModes}
+            isDark={isDark}
+            sidebarMode={sidebarMode}
+            onSelectConversation={(id) => void openConversation(id)}
+            onNewSession={startNewTask}
+            onNavigate={switchWorkspace}
+            onOpenWatch={() => setWatchModalOpen(true)}
+            onOpenReplication={() => setLabSource('')}
+            onOpenSettings={(tab) => {
+              setSettingsInitialTab(tab || 'appearance');
+              setSettingsOpen(true);
+            }}
+            onToggleTheme={() => handleAppearanceChange(isDark ? 'light' : 'dark', appearance)}
+            onToggleSidebarMode={() => {
+              setSidebarOpen(true);
+              setSidebarMode((m) => (m === 'research' ? 'dispatch' : 'research'));
+            }}
+            onToggleSideChat={() => {
+              setLeadDrawerOpen(false);
+              setSideChatOpen((v) => !v);
+            }}
+            supportsSchedule={scheduling}
+            supportsReplication={supportsReplication}
+          />
+        </LazyBoundary>
+      )}
 
-      {/* Cross-Agent Handoff Modal (Alma /handoff) */}
-      <HandoffModal
-        open={handoffOpen}
-        conversationId={activeConv?.id || null}
-        conversationTitle={activeConv?.title || ''}
-        config={config}
-        cliAgents={cliAgents}
-        onClose={() => setHandoffOpen(false)}
-        onHandoffComplete={async (res, opts) => {
-          await refreshConversations();
-          await openConversation(res.conversation.id);
-          if (opts.runtimeKind === 'cli') {
-            const target = cliAgents.find((a) => a.id === opts.engineId);
-            setRuntimeSelection({
-              kind: 'cli',
-              engineId: opts.engineId,
-              model: target?.default_model || '',
-              effort: target?.effort || 'high',
-              permissionMode: target?.permission_mode || 'workspace',
-              useWorktree: false,
-            });
-          } else {
-            setRuntimeSelection({
-              kind: 'api',
-              engineId: opts.engineId || 'primary',
-              model: config?.chat.model || '',
-              effort: 'high',
-              permissionMode: 'workspace',
-              useWorktree: false,
-            });
-          }
-          if (!opts.autoRun) {
-            setInputText(res.handoff_prompt);
-            showToast(`已交接至 ${res.target_label}，核对交接简报后直接发送`);
-            window.setTimeout(() => textareaRef.current?.focus(), 60);
-          } else {
-            showToast(`已交接至 ${res.target_label} 并启动执行`);
-          }
-        }}
-        onShowToast={showToast}
-      />
+      {/* Cross-Agent Handoff Modal */}
+      {handoffOpen && (
+        <LazyBoundary label="跨智能体交接" compact>
+          <HandoffModal
+            open={handoffOpen}
+            conversationId={activeConv?.id || null}
+            conversationTitle={activeConv?.title || ''}
+            config={config}
+            cliAgents={cliAgents}
+            onClose={() => setHandoffOpen(false)}
+            onHandoffComplete={async (res, opts) => {
+              await refreshConversations();
+              await openConversation(res.conversation.id);
+              if (opts.runtimeKind === 'cli') {
+                const target = cliAgents.find((a) => a.id === opts.engineId);
+                setRuntimeSelection({
+                  kind: 'cli',
+                  engineId: opts.engineId,
+                  model: target?.default_model || '',
+                  effort: target?.effort || 'high',
+                  permissionMode: target?.permission_mode || 'workspace',
+                  useWorktree: false,
+                });
+              } else {
+                setRuntimeSelection({
+                  kind: 'api',
+                  engineId: opts.engineId || 'primary',
+                  model: config?.chat.model || '',
+                  effort: 'high',
+                  permissionMode: 'workspace',
+                  useWorktree: false,
+                });
+              }
+              if (!opts.autoRun) {
+                setInputText(res.handoff_prompt);
+                showToast(`已交接至 ${res.target_label}，核对交接简报后直接发送`);
+                window.setTimeout(() => textareaRef.current?.focus(), 60);
+              } else {
+                showToast(`已交接至 ${res.target_label} 并启动执行`);
+              }
+            }}
+            onShowToast={showToast}
+          />
+        </LazyBoundary>
+      )}
 
-      {/* Scheduled Background Watch Modal (Sidebar "定时任务") */}
-      {scheduling && (
-        <BackgroundWatch
-          project={treeProject}
-          hasModel={Boolean(config?.chat.has_api_key)}
-          go={(cid) => void openConversation(cid)}
-          refreshTree={() => void refreshConversations()}
-          externalOpen={watchModalOpen}
-          onExternalClose={() => setWatchModalOpen(false)}
-          hideTrigger
-        />
+      {/* Scheduled Background Watch Modal */}
+      {scheduling && watchModalOpen && (
+        <LazyBoundary label="定时任务" compact>
+          <BackgroundWatch
+            project={treeProject}
+            hasModel={Boolean(config?.chat.has_api_key)}
+            go={(cid) => void openConversation(cid)}
+            refreshTree={() => void refreshConversations()}
+            externalOpen={watchModalOpen}
+            onExternalClose={() => setWatchModalOpen(false)}
+            hideTrigger
+          />
+        </LazyBoundary>
       )}
 
       {/* Fulltext & Experiment Replication Lab Modal */}
       {labSource !== undefined && (
-        <ReplicationLab
-          files={attachments}
-          initialURL={labSource}
-          hasModel={!!config?.chat.has_api_key}
-          busy={uploading || sending}
-          upload={handleAttachFile}
-          close={() => setLabSource(undefined)}
-          candidate={view === 'auto_discovery' && candidate?.project === treeProject ? candidate.title : undefined}
-          start={startReplication}
-        />
+        <LazyBoundary label="全文与实验复现面板" compact>
+          <ReplicationLab
+            files={attachments}
+            initialURL={labSource}
+            hasModel={!!config?.chat.has_api_key}
+            busy={uploading || sending}
+            upload={handleAttachFile}
+            close={() => setLabSource(undefined)}
+            candidate={view === 'auto_discovery' && candidate?.project === treeProject ? candidate.title : undefined}
+            start={startReplication}
+          />
+        </LazyBoundary>
       )}
 
       {/* Pre-execution Checklist Modal for Loop */}
       {pendingLoop && (
-        <Checklist
-          task={pendingLoop.task}
-          items={
-            checks.length
-              ? checks
-              : [
-                  loopOptions.criteria.trim().slice(0, 240) || '用本轮实际工具证据支持关键判断',
-                  '核对数据来源和复现步骤，指出结论适用范围与局限',
-                ]
-          }
-          close={() => setPendingLoop(undefined)}
-          confirm={(items) => {
-            setPendingLoop(undefined);
-            if (session.current !== pendingLoop.session) return;
-            setChecks(items);
-            void handleSend(pendingLoop.raw, pendingLoop.mode, items);
-          }}
-        />
+        <LazyBoundary label="执行前核对清单" compact>
+          <Checklist
+            task={pendingLoop.task}
+            items={
+              checks.length
+                ? checks
+                : [
+                    loopOptions.criteria.trim().slice(0, 240) || '用本轮实际工具证据支持关键判断',
+                    '核对数据来源和复现步骤，指出结论适用范围与局限',
+                  ]
+            }
+            close={() => setPendingLoop(undefined)}
+            confirm={(items) => {
+              setPendingLoop(undefined);
+              if (session.current !== pendingLoop.session) return;
+              setChecks(items);
+              void handleSend(pendingLoop.raw, pendingLoop.mode, items);
+            }}
+          />
+        </LazyBoundary>
       )}
 
-      {/* Release-Grade Tabbed Settings Modal (Appearance + Dual-Track Models + Workspace) */}
-      <SettingsModal
-        open={settingsOpen}
-        initialTab={settingsInitialTab}
-        onClose={() => setSettingsOpen(false)}
-        config={config}
-        themeMode={themeMode}
-        appearance={appearance}
-        hardware={hardware}
-        onAppearanceChange={handleAppearanceChange}
-        onReplaySplash={() => {
-          setSettingsOpen(false);
-          setSplashVisible(true);
-          window.setTimeout(() => setSplashVisible(false), 1450);
-        }}
-        onSaved={(c) => {
-          setConfig(c);
-          void refreshCliAgents(true);
-          showToast('设置已保存并生效');
-        }}
-      />
+      {/* Tabbed Settings Modal */}
+      {settingsOpen && (
+        <LazyBoundary label="系统设置" compact>
+          <SettingsModal
+            open={settingsOpen}
+            initialTab={settingsInitialTab}
+            appVersion={appVersion}
+            onClose={() => setSettingsOpen(false)}
+            config={config}
+            themeMode={themeMode}
+            appearance={appearance}
+            hardware={hardware}
+            onAppearanceChange={handleAppearanceChange}
+            onReplaySplash={() => {
+              setSettingsOpen(false);
+              setSplashVisible(true);
+              window.setTimeout(() => setSplashVisible(false), 1450);
+            }}
+            onSaved={(c) => {
+              setConfig(c);
+              void refreshCliAgents(true);
+              showToast('设置已保存并生效');
+            }}
+          />
+        </LazyBoundary>
+      )}
 
-      {/* Minimalist Floating Toast (bottom-right non-blocking so it never covers top-right page action buttons) */}
+      {/* Non-blocking Floating Toast */}
       {toast && (
-        <div className="dl-popover dl-pop-in pointer-events-none fixed bottom-5 right-5 z-50 rounded-full px-4 py-2 text-[13.5px] flex items-center gap-2">
-          <span className="h-2 w-2 rounded-full" style={{ background: 'var(--dl-accent)' }} />
-          <span style={{ color: 'var(--dl-text)' }}>{toast}</span>
+        <div
+          role="status"
+          aria-live="polite"
+          className="dl-popover dl-pop-in pointer-events-none fixed bottom-4 right-4 z-50 max-w-[calc(100vw-2rem)] rounded-2xl px-3.5 py-2 text-[13px] flex items-center gap-2"
+        >
+          <span className="h-2 w-2 rounded-full shrink-0" style={{ background: 'var(--dl-accent)' }} />
+          <span className="break-words" style={{ color: 'var(--dl-text)' }}>{toast}</span>
         </div>
       )}
     </div>

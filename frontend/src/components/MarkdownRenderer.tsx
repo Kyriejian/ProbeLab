@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import 'katex/dist/katex.min.css';
 import katex from 'katex';
 import { marked } from 'marked';
 

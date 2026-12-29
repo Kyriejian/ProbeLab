@@ -29,8 +29,10 @@ interface Props {
   projectId: string;
   config: PublicConfig | null;
   cliAgents: CliAgentPublic[];
+  initialPlanId?: string;
+  onConsumeInitialPlanId?: () => void;
   onOpenConversation: (cid: string) => void;
-  onNavigateBoards: () => void;
+  onNavigateBoards: (boardId?: string) => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -50,10 +52,96 @@ const BLOCK_STATUS_META: Record<string, { label: string; color: string; bg: stri
   passed: { label: '已通过 ✓', color: '#059669', bg: 'rgba(5,150,105,0.14)' },
 };
 
+type PlanBlockView = PlanBlock & {
+  missing_depends_on?: string[];
+  pending_depends_on?: string[];
+  can_execute?: boolean;
+  execute_disabled_reason?: string;
+  can_review?: boolean;
+  review_disabled_reason?: string;
+  last_run_status?: string;
+  last_run_error?: string;
+};
+
+function getBlockActionState(blk: PlanBlockView) {
+  const missing = blk.missing_depends_on || [];
+  const pending = blk.pending_depends_on || [];
+  const depsOk = blk.deps_satisfied !== false && missing.length === 0;
+  const isRunning = Boolean(blk.running || blk.status === 'running');
+
+  let canExecute = blk.can_execute;
+  let executeReason = blk.execute_disabled_reason || '';
+  if (typeof canExecute !== 'boolean') {
+    if (missing.length > 0) {
+      canExecute = false;
+      executeReason = `任务块存在未知前置依赖：${missing.join(', ')}。`;
+    } else if (isRunning) {
+      canExecute = false;
+      executeReason = '该任务块正在执行中，请勿重复启动。';
+    } else if (!depsOk) {
+      canExecute = false;
+      executeReason = pending.length
+        ? `前置依赖尚未通过验收（${pending.join(', ')}），暂不能启动。`
+        : '前置依赖尚未通过验收，暂不能启动。';
+    } else if (blk.status === 'ready' || blk.status === 'rework') {
+      canExecute = true;
+      executeReason = '';
+    } else if (blk.status === 'in_review') {
+      canExecute = false;
+      executeReason = '该任务块已完成本轮执行，请先完成审阅裁定。';
+    } else if (blk.status === 'blocked') {
+      canExecute = false;
+      executeReason = '该任务块已达最大返工次数并处于封锁状态，无法再次启动。';
+    } else if (blk.status === 'passed') {
+      canExecute = false;
+      executeReason = '该任务块已审阅通过，无需重复执行。';
+    } else {
+      canExecute = false;
+      executeReason = `当前状态（${blk.status}）不可启动执行。`;
+    }
+  }
+
+  let canReview = blk.can_review;
+  let reviewReason = blk.review_disabled_reason || '';
+  if (typeof canReview !== 'boolean') {
+    if (missing.length > 0) {
+      canReview = false;
+      reviewReason = `任务块存在未知前置依赖：${missing.join(', ')}，不能审阅。`;
+    } else if (isRunning) {
+      canReview = false;
+      reviewReason = '该任务块仍在运行中，完成后才可审阅。';
+    } else if (!depsOk) {
+      canReview = false;
+      reviewReason = pending.length
+        ? `前置依赖尚未全部通过（${pending.join(', ')}），不能审阅。`
+        : '前置依赖尚未全部通过，不能审阅。';
+    } else if (blk.status === 'in_review') {
+      canReview = true;
+      reviewReason = '';
+    } else if (blk.status === 'passed') {
+      canReview = false;
+      reviewReason = '该任务块已审阅通过，请勿重复审阅。';
+    } else if (blk.status === 'blocked') {
+      canReview = false;
+      reviewReason = '该任务块已达最大返工次数并被封锁，不能继续审阅。';
+    } else if (blk.status === 'rework') {
+      canReview = false;
+      reviewReason = '该返工任务块尚未重新执行，需重跑完成后才可再次审阅。';
+    } else {
+      canReview = false;
+      reviewReason = '该任务块尚未执行完成，请先启动执行并等待完成。';
+    }
+  }
+
+  return { canExecute, executeReason, canReview, reviewReason, isRunning, missing };
+}
+
 export const PlanWeaveStudio: React.FC<Props> = ({
   projectId,
   config,
   cliAgents,
+  initialPlanId,
+  onConsumeInitialPlanId,
   onOpenConversation,
   onNavigateBoards,
   onShowToast,
@@ -62,6 +150,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
   const [activeId, setActiveId] = useState('');
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState<'review' | 'edit' | 'dag'>('review');
+  const [exportingBoard, setExportingBoard] = useState(false);
 
   // Create new plan
   const [creating, setCreating] = useState(false);
@@ -78,6 +167,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
   // Revision & direct edit
   const [revising, setRevising] = useState(false);
   const [editDraft, setEditDraft] = useState('');
+  const [editDirty, setEditDirty] = useState(false);
   const [savingMd, setSavingMd] = useState(false);
 
   // DAG block creation & review
@@ -92,31 +182,94 @@ export const PlanWeaveStudio: React.FC<Props> = ({
   const effectivePid = projectId === 'all' ? 'default' : projectId;
 
   const loadPlans = useCallback(
-    async (silent = false) => {
+    async (silent = false, preferredPlanId?: string) => {
       if (!silent) setLoading(true);
       try {
         const res = await api.listPlans(effectivePid);
         setPlans(res.plans);
-        setActiveId((cur) => (cur && res.plans.some((p) => p.id === cur) ? cur : res.plans[0]?.id || ''));
+        setActiveId((cur) => {
+          if (preferredPlanId && res.plans.some((p) => p.id === preferredPlanId)) return preferredPlanId;
+          if (cur && res.plans.some((p) => p.id === cur)) return cur;
+          return res.plans[0]?.id || '';
+        });
+        if (preferredPlanId && res.plans.some((p) => p.id === preferredPlanId)) {
+          setMode('dag');
+          onConsumeInitialPlanId?.();
+        }
       } catch (e: any) {
         if (!silent) onShowToast(e.message || '加载实验方案失败');
       } finally {
         if (!silent) setLoading(false);
       }
     },
-    [effectivePid, onShowToast],
+    [effectivePid, onConsumeInitialPlanId, onShowToast],
   );
 
   useEffect(() => {
-    void loadPlans(false);
-  }, [loadPlans]);
+    void loadPlans(false, initialPlanId || undefined);
+  }, [loadPlans, initialPlanId]);
 
   const activePlan = useMemo(() => plans.find((p) => p.id === activeId) || plans[0] || null, [plans, activeId]);
 
   useEffect(() => {
     setEditDraft(activePlan?.plan_md || '');
+    setEditDirty(false);
     setAnnotatingLine(null);
-  }, [activePlan?.id, activePlan?.version]);
+  }, [activePlan?.id]);
+
+  useEffect(() => {
+    if (!editDirty) {
+      setEditDraft(activePlan?.plan_md || '');
+    }
+  }, [activePlan?.version, activePlan?.plan_md, editDirty]);
+
+  const activePlanId = activePlan?.id || '';
+  const hasRunningBlock = useMemo(
+    () => Boolean(activePlan?.blocks.some((b) => b.running || b.status === 'running')),
+    [activePlan],
+  );
+
+  useEffect(() => {
+    if (!hasRunningBlock || !activePlanId) return;
+    let cancelled = false;
+    let inFlight = false;
+    let timer: number | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      timer = window.setTimeout(() => {
+        void pollOnce();
+      }, 2500);
+    };
+
+    const pollOnce = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      let stillRunning = true;
+      try {
+        const res = await api.getPlan(activePlanId);
+        if (cancelled || res.plan.id !== activePlanId) return;
+        stillRunning = Boolean(res.plan.blocks.some((b) => b.running || b.status === 'running'));
+        setPlans((prev) => prev.map((p) => (p.id === activePlanId ? res.plan : p)));
+      } catch {
+        // Ignore transient poll errors; retry on next tick unless unmounted/switched
+      } finally {
+        inFlight = false;
+        if (!cancelled && stillRunning) {
+          scheduleNext();
+        }
+      }
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+  }, [hasRunningBlock, activePlanId]);
 
   const engineOptions = useMemo(() => {
     const opts: { key: string; label: string }[] = [
@@ -207,6 +360,8 @@ export const PlanWeaveStudio: React.FC<Props> = ({
     try {
       const res = await api.revisePlan(activePlan.id);
       replacePlan(res.plan);
+      setEditDraft(res.plan.plan_md);
+      setEditDirty(false);
       onShowToast(
         `方案已升级至 v${res.plan.version}（已落实 ${res.addressed_count} 条行内批注 · ${
           res.used_model ? 'AI 修订' : '本地结构化修订'
@@ -225,6 +380,8 @@ export const PlanWeaveStudio: React.FC<Props> = ({
     try {
       const res = await api.updatePlan(activePlan.id, { plan_md: editDraft });
       replacePlan(res.plan);
+      setEditDraft(res.plan.plan_md);
+      setEditDirty(false);
       setMode('review');
       onShowToast('已保存方案正文并同步至磁盘');
     } catch (e: any) {
@@ -258,22 +415,40 @@ export const PlanWeaveStudio: React.FC<Props> = ({
     }
   };
 
-  const handleExecuteBlock = async (blk: PlanBlock) => {
-    if (!activePlan) return;
+  const handleExecuteBlock = async (blk: PlanBlockView) => {
+    if (!activePlan || busyBlockId === blk.id) return;
+    const actionState = getBlockActionState(blk);
+    if (!actionState.canExecute) {
+      onShowToast(actionState.executeReason || '当前状态不可启动该任务块');
+      return;
+    }
     setBusyBlockId(blk.id);
     try {
       const res = await api.executePlanBlock(activePlan.id, blk.id);
       replacePlan(res.plan);
-      onShowToast(`已启动「${blk.title}」执行线程`);
+      const updatedBlk = (res.plan.blocks as PlanBlockView[]).find((b) => b.id === blk.id);
+      if (updatedBlk?.last_run_error) {
+        onShowToast(updatedBlk.last_run_error);
+      } else if (updatedBlk?.status === 'in_review') {
+        onShowToast(`「${blk.title}」已完成执行，已进入待审阅门控`);
+      } else {
+        onShowToast(`已启动「${blk.title}」执行线程`);
+      }
     } catch (e: any) {
       onShowToast(e.message || '启动块失败');
+      void loadPlans(true);
     } finally {
       setBusyBlockId(null);
     }
   };
 
-  const handleReviewBlock = async (blk: PlanBlock, passed: boolean) => {
-    if (!activePlan) return;
+  const handleReviewBlock = async (blk: PlanBlockView, passed: boolean) => {
+    if (!activePlan || busyBlockId === blk.id) return;
+    const actionState = getBlockActionState(blk);
+    if (!actionState.canReview) {
+      onShowToast(actionState.reviewReason || '当前状态不可审阅该任务块');
+      return;
+    }
     let notes = '';
     if (!passed) {
       const input = window.prompt(`打回「${blk.title}」返工的原因：`, '请补充统计显著性验证与原始数据核对');
@@ -287,19 +462,27 @@ export const PlanWeaveStudio: React.FC<Props> = ({
       onShowToast(passed ? `「${blk.title}」审阅通过，已解锁下游依赖` : `已打回「${blk.title}」返工`);
     } catch (e: any) {
       onShowToast(e.message || '提交审阅失败');
+      void loadPlans(true);
     } finally {
       setBusyBlockId(null);
     }
   };
 
   const handleExportToBoard = async () => {
-    if (!activePlan) return;
+    if (!activePlan || exportingBoard) return;
+    setExportingBoard(true);
     try {
-      await api.exportPlanToBoard(activePlan.id);
-      onShowToast('已将本方案 DAG 块一键导出至科研看板');
-      onNavigateBoards();
+      const res = await api.exportPlanToBoard(activePlan.id);
+      onShowToast(
+        res.reused
+          ? '已同步更新关联科研看板（未产生重复卡片）'
+          : '已将本方案 DAG 任务块导出至科研看板',
+      );
+      onNavigateBoards(res.board?.id);
     } catch (e: any) {
       onShowToast(e.message || '导出看板失败');
+    } finally {
+      setExportingBoard(false);
     }
   };
 
@@ -560,11 +743,13 @@ export const PlanWeaveStudio: React.FC<Props> = ({
 
                 <button
                   type="button"
+                  disabled={exportingBoard}
                   onClick={() => void handleExportToBoard()}
-                  className="dl-interactive inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[12.5px] hover:bg-[var(--dl-hover)]"
+                  className="dl-interactive inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[12.5px] hover:bg-[var(--dl-hover)] disabled:opacity-50"
                   style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
                 >
-                  <KanbanSquare className="h-3.5 w-3.5" /> 导出看板
+                  {exportingBoard ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KanbanSquare className="h-3.5 w-3.5" />}
+                  <span>导出看板</span>
                 </button>
               </div>
             </div>
@@ -799,7 +984,10 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                   <textarea
                     rows={22}
                     value={editDraft}
-                    onChange={(e) => setEditDraft(e.target.value)}
+                    onChange={(e) => {
+                      setEditDraft(e.target.value);
+                      setEditDirty(true);
+                    }}
                     className="w-full rounded-2xl border p-4 font-mono text-[13px] leading-relaxed outline-none"
                     style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
                   />
@@ -889,10 +1077,17 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                   )}
 
                   <div className="space-y-3">
-                    {activePlan.blocks.map((blk, idx) => {
+                    {(activePlan.blocks as PlanBlockView[]).map((blk, idx) => {
                       const sm = BLOCK_STATUS_META[blk.status] || BLOCK_STATUS_META.pending;
                       const isBusy = busyBlockId === blk.id;
-                      const canRun = blk.deps_satisfied !== false && !blk.running && blk.status !== 'passed';
+                      const actionState = getBlockActionState(blk);
+                      const hintParts: string[] = [];
+                      if (!actionState.canExecute && actionState.executeReason) {
+                        hintParts.push(`启动受限：${actionState.executeReason}`);
+                      }
+                      if (!actionState.canReview && actionState.reviewReason && actionState.reviewReason !== actionState.executeReason) {
+                        hintParts.push(`审阅受限：${actionState.reviewReason}`);
+                      }
                       return (
                         <div key={blk.id} className="dl-card rounded-2xl p-4 space-y-2.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -944,12 +1139,26 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                             </p>
                           )}
 
+                          {blk.last_run_error && (
+                            <div
+                              className="rounded-xl p-2.5 text-[12px] border flex items-start gap-2"
+                              style={{
+                                borderColor: 'rgba(225,29,72,0.35)',
+                                backgroundColor: 'rgba(225,29,72,0.08)',
+                                color: '#e11d48',
+                              }}
+                            >
+                              <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                              <span>{blk.last_run_error}</span>
+                            </div>
+                          )}
+
                           {blk.result_summary && (
                             <div
                               className="rounded-xl p-2.5 text-[12.5px] border"
                               style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
                             >
-                              产出摘要：{blk.result_summary}
+                              本轮产出摘要：{blk.result_summary}
                             </div>
                           )}
 
@@ -962,47 +1171,53 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                             </div>
                           )}
 
-                          <div className="pt-2 border-t flex flex-wrap items-center gap-2" style={{ borderColor: 'var(--dl-border)' }}>
-                            <button
-                              type="button"
-                              disabled={!canRun || isBusy}
-                              onClick={() => void handleExecuteBlock(blk)}
-                              className="dl-interactive dl-btn-primary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-40"
-                            >
-                              {isBusy || blk.running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-                              <span>{blk.status === 'rework' ? '返工重新执行' : '启动块执行'}</span>
-                            </button>
-
-                            {blk.conversation_id && (
+                          <div className="pt-2 border-t space-y-1.5" style={{ borderColor: 'var(--dl-border)' }}>
+                            <div className="flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => onOpenConversation(blk.conversation_id)}
-                                className="inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-[12.5px] hover:bg-[var(--dl-hover)]"
-                                style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                                disabled={!actionState.canExecute || isBusy}
+                                title={actionState.executeReason || undefined}
+                                onClick={() => void handleExecuteBlock(blk)}
+                                className="dl-interactive dl-btn-primary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-40 disabled:cursor-not-allowed"
                               >
-                                <ExternalLink className="h-3.5 w-3.5" /> 打开线程
+                                {isBusy || actionState.isRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                                <span>{blk.status === 'rework' ? '返工重新执行' : '启动块执行'}</span>
                               </button>
-                            )}
 
-                            {blk.status !== 'passed' && blk.deps_satisfied !== false && (
-                              <>
+                              {blk.conversation_id && (
                                 <button
                                   type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleReviewBlock(blk, true)}
-                                  className="inline-flex items-center gap-1 rounded-xl border border-emerald-500/40 px-3 py-1.5 text-[12.5px] text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+                                  onClick={() => onOpenConversation(blk.conversation_id)}
+                                  className="inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-[12.5px] hover:bg-[var(--dl-hover)]"
+                                  style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                                 >
-                                  <CheckCircle2 className="h-3.5 w-3.5" /> 审阅通过
+                                  <ExternalLink className="h-3.5 w-3.5" /> 打开线程
                                 </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleReviewBlock(blk, false)}
-                                  className="inline-flex items-center gap-1 rounded-xl border border-rose-500/40 px-3 py-1.5 text-[12.5px] text-rose-600 dark:text-rose-300 hover:bg-rose-500/10"
-                                >
-                                  <RotateCcw className="h-3.5 w-3.5" /> 打回返工
-                                </button>
-                              </>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={!actionState.canReview || isBusy}
+                                title={actionState.reviewReason || undefined}
+                                onClick={() => void handleReviewBlock(blk, true)}
+                                className="inline-flex items-center gap-1 rounded-xl border border-emerald-500/40 px-3 py-1.5 text-[12.5px] text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-40 disabled:cursor-not-allowed"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" /> 审阅通过
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!actionState.canReview || isBusy}
+                                title={actionState.reviewReason || undefined}
+                                onClick={() => void handleReviewBlock(blk, false)}
+                                className="inline-flex items-center gap-1 rounded-xl border border-rose-500/40 px-3 py-1.5 text-[12.5px] text-rose-600 dark:text-rose-300 hover:bg-rose-500/10 disabled:opacity-40 disabled:cursor-not-allowed"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" /> 打回返工
+                              </button>
+                            </div>
+                            {hintParts.length > 0 && (
+                              <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                {hintParts.join(' · ')}
+                              </div>
                             )}
                           </div>
                         </div>

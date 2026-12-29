@@ -19,12 +19,14 @@ from .agents.llm_client import list_models, test_connection
 from .agents.paper_studio import DISCIPLINES, list_venues
 from .agents.pipelines import CASE_GALLERY, NOVIX_FIVE_AGENTS, WORKFLOW_MODES
 from .agents.runtime import execute_conversation_turn, resume_research
-from .agents import background, brainstorm, cli_agents, council, discovery, exploration, harness, infra, literature, mcp_manager, missions, orchestrator, paper_audit, paper_studio, plan_weave, privacy, project_hub
+from .agents import background, brainstorm, cli_agents, council, discovery, exploration, harness, infra, literature, mcp_manager, missions, orchestrator, paper_audit, paper_studio, plan_weave, privacy, project_hub, replication, replication_audit, replication_research, research_diagnostics
 from .agents.tools import ToolExecutor
 from .config import (
     APP_ROOT,
     DATA_ROOT,
+    DATA_ROOT_FINGERPRINT,
     IMAGE_HISTORY_DIR,
+    IS_FROZEN,
     AppConfig,
     ChatModelConfig,
     PrivacyConfig,
@@ -33,6 +35,7 @@ from .config import (
     load_config,
     normalize_base_url,
     public_config_dict,
+    resolve_external_python,
     resolve_model_profile,
     save_config,
 )
@@ -75,7 +78,7 @@ async def lifespan(app: FastAPI):
         yield
 
 
-app = FastAPI(title="ProbeLab Scientific Research Agent", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="ProbeLab Scientific Research Agent", version="2.1.0-rc.3", lifespan=lifespan)
 
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 
@@ -100,9 +103,13 @@ async def restrict_origin(request: Request, call_next):
 @app.get("/api/health")
 def api_health() -> dict[str, Any]:
     cfg = load_config()
+    hw = detect_hardware()
     return {
         "ok": True,
+        "app": "probelab",
         "version": app.version,
+        "frozen": IS_FROZEN,
+        "data_root_fingerprint": DATA_ROOT_FINGERPRINT,
         "research_loop": True,
         "research_tree": True,
         "scheduling": True,
@@ -117,8 +124,17 @@ def api_health() -> dict[str, Any]:
         "cli_agents_count": len(cfg.cli_agents),
         "lab_v2": True,
         "instance": DATA_ROOT.name if DATA_ROOT in (APP_ROOT / "runtime" / "preview", APP_ROOT / "runtime" / "research") else "main",
-        "hardware": detect_hardware(),
+        "hardware": hw,
+        "capabilities": {
+            "offline_replication": True,
+            "external_python": bool(resolve_external_python()),
+            "cuda": bool(hw.get("gpu_available")),
+            "chat_model_configured": bool(
+                cfg.chat.api_key.strip() or (privacy.is_local_url(cfg.chat.base_url) and cfg.chat.model.strip())
+            ),
+        },
         "has_chat_api_key": bool(cfg.chat.api_key.strip()),
+        "has_local_chat_model": bool(privacy.is_local_url(cfg.chat.base_url) and cfg.chat.model.strip()),
         "chat_model": cfg.chat.model,
         "image_model": cfg.image.model,
     }
@@ -885,7 +901,7 @@ class CreateBoardReq(BaseModel):
     title: str = Field(default="科研任务看板", min_length=1, max_length=120)
     description: str = ""
     auto_run: bool = False
-    max_parallel: int = 3
+    max_parallel: int = 2
     default_runtime_kind: str = "native"
     default_engine_id: str = "primary"
 
@@ -931,6 +947,17 @@ class RunBoardCardReq(BaseModel):
 
 class CardFeedbackReq(BaseModel):
     feedback: str = Field(..., min_length=1, max_length=3000)
+
+
+class ReviewBoardCardReq(BaseModel):
+    passed: bool
+    notes: str = ""
+
+
+class RunReadyBoardReq(BaseModel):
+    card_ids: list[str] = Field(default_factory=list)
+    confirmed: bool = False
+    permission_mode: str = "workspace"
 
 
 @app.post("/api/conversations/{conversation_id}/lead")
@@ -1024,18 +1051,26 @@ def api_delete_board(board_id: str) -> dict[str, Any]:
 
 @app.post("/api/boards/{board_id}/cards")
 def api_create_board_card(board_id: str, req: CreateBoardCardReq) -> dict[str, Any]:
-    if not storage.get_board(board_id):
-        raise HTTPException(status_code=404, detail="找不到该科研看板。")
-    card = storage.create_board_card(board_id=board_id, **req.model_dump())
-    return {"card": card, "board": orchestrator.get_board_synced(board_id)}
+    try:
+        return orchestrator.create_board_card_guarded(board_id, req.model_dump())
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except orchestrator.BoardStateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.patch("/api/boards/cards/{card_id}")
 def api_update_board_card(card_id: str, req: UpdateBoardCardReq) -> dict[str, Any]:
-    updated = storage.update_board_card(card_id, **req.model_dump(exclude_none=True))
-    if not updated:
-        raise HTTPException(status_code=404, detail="找不到该任务卡片。")
-    return {"card": updated, "board": orchestrator.get_board_synced(updated["board_id"])}
+    try:
+        return orchestrator.update_board_card_guarded(card_id, req.model_dump(exclude_none=True))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except orchestrator.BoardStateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.delete("/api/boards/cards/{card_id}")
@@ -1057,6 +1092,22 @@ async def api_run_board_card(card_id: str, req: RunBoardCardReq) -> dict[str, An
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except orchestrator.BoardStateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except orchestrator.BoardLaunchError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/boards/cards/{card_id}/review")
+def api_review_board_card(card_id: str, req: ReviewBoardCardReq) -> dict[str, Any]:
+    try:
+        return orchestrator.review_board_card(card_id, passed=req.passed, notes=req.notes)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except orchestrator.BoardStateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1067,6 +1118,35 @@ async def api_send_board_card_feedback(card_id: str, req: CardFeedbackReq) -> di
         return await orchestrator.send_card_feedback(card_id, req.feedback)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except orchestrator.BoardStateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except orchestrator.BoardLaunchError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/boards/{board_id}/ready-preview")
+def api_preview_ready_board_cards(board_id: str) -> dict[str, Any]:
+    try:
+        return orchestrator.preview_ready_board_cards(board_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/boards/{board_id}/run-ready")
+async def api_run_ready_board_cards(board_id: str, req: RunReadyBoardReq) -> dict[str, Any]:
+    try:
+        return await orchestrator.run_ready_board_cards(
+            board_id,
+            card_ids=req.card_ids,
+            confirmed=req.confirmed,
+            permission_mode=req.permission_mode,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except orchestrator.BoardStateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1126,6 +1206,10 @@ class EvaluateSprintReq(BaseModel):
     evaluator_model_id: str = ""
     manual_note: str = ""
     force_verdict: str = ""
+    mode: str = ""
+    expected_contract_id: str = ""
+    expected_contract_revision: int | None = None
+    expected_attempt_id: str = ""
 
 
 @app.get("/api/missions/templates")
@@ -1186,9 +1270,13 @@ def api_save_sprint_contract(sprint_id: str, req: SaveContractReq) -> dict[str, 
     sp = storage.get_mission_sprint(sprint_id)
     if not sp:
         raise HTTPException(status_code=404, detail="找不到该冲刺阶段。")
+    try:
+        normalized = missions._normalize_contract_criteria(req.criteria)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     contract = storage.save_sprint_contract(
         sprint_id=sprint_id,
-        criteria=req.criteria,
+        criteria=normalized,
         status=req.status,
         note=req.note,
         bump_version=req.bump_version,
@@ -1206,6 +1294,10 @@ async def api_run_mission_sprint(sprint_id: str, req: RunSprintReq) -> dict[str,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except missions.MissionStateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except missions.MissionLaunchError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1218,11 +1310,17 @@ async def api_evaluate_mission_sprint(sprint_id: str, req: EvaluateSprintReq) ->
             evaluator_model_id=req.evaluator_model_id,
             manual_note=req.manual_note,
             force_verdict=req.force_verdict,
+            mode=req.mode,
+            expected_contract_id=req.expected_contract_id,
+            expected_contract_revision=req.expected_contract_revision,
+            expected_attempt_id=req.expected_attempt_id,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except privacy.PrivacyBlockedError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except missions.MissionStateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1290,7 +1388,10 @@ def api_list_plans(project_id: str | None = None) -> dict[str, Any]:
 
 @app.post("/api/plans")
 def api_create_plan(req: CreatePlanReq) -> dict[str, Any]:
-    return {"plan": plan_weave.create_plan(**req.model_dump())}
+    try:
+        return {"plan": plan_weave.create_plan(**req.model_dump())}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/plans/{plan_id}")
@@ -1307,6 +1408,8 @@ def api_update_plan(plan_id: str, req: UpdatePlanReq) -> dict[str, Any]:
         return {"plan": plan_weave.update_plan_content(plan_id, **req.model_dump(exclude_none=True))}
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.delete("/api/plans/{plan_id}")
@@ -1362,6 +1465,8 @@ def api_add_plan_block(plan_id: str, req: AddPlanBlockReq) -> dict[str, Any]:
         return plan_weave.add_plan_block(plan_id, **req.model_dump())
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/plans/{plan_id}/blocks/{block_id}/execute")
@@ -1370,6 +1475,8 @@ async def api_execute_plan_block(plan_id: str, block_id: str, req: ExecuteBlockR
         return await plan_weave.execute_plan_block(plan_id, block_id, permission_mode=req.permission_mode)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except plan_weave.PlanStateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1380,6 +1487,10 @@ def api_review_plan_block(plan_id: str, block_id: str, req: ReviewBlockReq) -> d
         return plan_weave.review_plan_block(plan_id, block_id, passed=req.passed, notes=req.notes)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except plan_weave.PlanStateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/plans/{plan_id}/export-board")
@@ -1601,6 +1712,281 @@ async def api_conversation_events(conversation_id: str) -> StreamingResponse:
         event_bus.subscribe(conversation_id),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
+
+
+# ---- Batch D: Literature Replication Traceability, Comparison & Offline Audit Pack ----
+
+class RunReplicationReq(BaseModel):
+    method: str = "example"
+    offline_cache: bool = True
+    sensitivity: bool = True
+    cloud: bool = False
+    ocr: str = "off"
+    pause_after_plan: bool = False
+    title: str = Field(default="", max_length=120)
+
+
+class CompareReplicationsReq(BaseModel):
+    run_id_a: str = Field(min_length=1, max_length=120)
+    run_id_b: str = Field(min_length=1, max_length=120)
+
+
+@app.get("/api/replication/cache-status")
+def api_replication_cache_status() -> dict[str, Any]:
+    return replication.cache_status()
+
+
+@app.post("/api/replication/cache/import")
+async def api_import_replication_cache(
+    paper_pdf: UploadFile = File(...),
+    penguins_csv: UploadFile = File(...),
+) -> dict[str, Any]:
+    pdf_bytes = await paper_pdf.read(32 * 1024 * 1024 + 1)
+    csv_bytes = await penguins_csv.read(16 * 1024 * 1024 + 1)
+    try:
+        return replication.import_verified_sample_cache(pdf_bytes, csv_bytes)
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/projects/{project_id}/replications")
+def api_list_project_replications(project_id: str, limit: int = Query(default=100, ge=1, le=200)) -> dict[str, Any]:
+    if not storage.get_project(project_id):
+        raise HTTPException(status_code=404, detail="找不到指定科研项目。")
+    return {"runs": replication_audit.list_project_replications(project_id, limit=limit)}
+
+
+@app.get("/api/projects/{project_id}/replications/{run_id}")
+def api_get_project_replication(project_id: str, run_id: str) -> dict[str, Any]:
+    if not storage.get_project(project_id):
+        raise HTTPException(status_code=404, detail="找不到指定科研项目。")
+    run = replication_audit.get_project_replication(project_id, run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="找不到该项目的复算记录。")
+    return {"run": run}
+
+
+@app.post("/api/projects/{project_id}/replications/run")
+async def api_run_project_replication(project_id: str, req: RunReplicationReq) -> dict[str, Any]:
+    if not storage.get_project(project_id):
+        raise HTTPException(status_code=404, detail="找不到指定科研项目。")
+    rep_payload: dict[str, Any] = {
+        "method": req.method,
+        "offline_cache": bool(req.offline_cache),
+        "sensitivity": bool(req.sensitivity),
+        "cloud": bool(req.cloud),
+        "ocr": req.ocr,
+    }
+    try:
+        replication.validate(rep_payload, [])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    conv_title = req.title.strip() or (
+        "离线复算 · Horst (2022) 企鹅数据" if req.offline_cache else f"文献复算 · {req.method}"
+    )
+    conv = storage.create_conversation(
+        project_id=project_id,
+        title=conv_title,
+        workspace_mode="focused",
+        workflow_mode="auto_pilot",
+        execution_style="task",
+        topology="single",
+    )
+    try:
+        turn_res = await execute_conversation_turn(
+            conversation_id=conv["id"],
+            user_text=f"{conv_title}（独立复算与离线核查归档）",
+            attachments=[],
+            explicit_skills=[],
+            mode_params={"replication": rep_payload, "pause_after_plan": bool(req.pause_after_plan)},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    active = event_bus.get_run(conv["id"])
+    if active and active.task:
+        await active.task
+
+    source_run_id = str(turn_res.get("run_id") or "")
+    saved = storage.find_replication_run_by_source(project_id, source_run_id)
+    if not saved:
+        runs = replication_audit.list_project_replications(project_id, limit=5)
+        saved = next((r for r in runs if r.get("conversation_id") == conv["id"]), None)
+    if not saved:
+        raise HTTPException(status_code=500, detail="复算执行后未能记录可追溯结果。")
+    decorated = replication_audit.get_project_replication(project_id, saved["id"]) or saved
+    return {"run": decorated, "conversation_id": conv["id"]}
+
+
+@app.post("/api/projects/{project_id}/replications/compare")
+def api_compare_project_replications(project_id: str, req: CompareReplicationsReq) -> dict[str, Any]:
+    if not storage.get_project(project_id):
+        raise HTTPException(status_code=404, detail="找不到指定科研项目。")
+    try:
+        return replication_audit.compare_project_replications(project_id, req.run_id_a, req.run_id_b)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class LaunchReplicationResearchReq(BaseModel):
+    question: str = Field(default="", max_length=1200)
+    max_rounds: int = Field(default=2, ge=1, le=2)
+    max_calls: int = Field(default=12, ge=6, le=14)
+    parallelism: int = Field(default=2, ge=1, le=2)
+    checklist: list[str] | None = None
+    criteria: str = Field(default="", max_length=1200)
+    pre_review_remediation: bool = True
+
+
+@app.post("/api/projects/{project_id}/replications/{run_id}/research-loop")
+async def api_launch_replication_research_loop(
+    project_id: str,
+    run_id: str,
+    req: LaunchReplicationResearchReq,
+) -> dict[str, Any]:
+    if not storage.get_project(project_id):
+        raise HTTPException(status_code=404, detail="找不到指定科研项目。")
+    try:
+        return await replication_research.launch_grounded_research_loop(
+            project_id,
+            run_id,
+            question=req.question,
+            max_rounds=req.max_rounds,
+            max_calls=req.max_calls,
+            parallelism=req.parallelism,
+            checklist=req.checklist,
+            criteria=req.criteria,
+            pre_review_remediation=req.pre_review_remediation,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except replication_audit.AuditPackIntegrityError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/projects/{project_id}/replications/{run_id}/audit-pack")
+def api_download_replication_audit_pack(project_id: str, run_id: str) -> Response:
+    if not storage.get_project(project_id):
+        raise HTTPException(status_code=404, detail="找不到指定科研项目。")
+    try:
+        filename, payload = replication_audit.build_offline_audit_pack(project_id, run_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except replication_audit.AuditPackIntegrityError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return Response(
+        content=payload,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+class CompareResearchRunsReq(BaseModel):
+    conversation_id_a: str = Field(..., min_length=1, max_length=120)
+    conversation_id_b: str = Field(..., min_length=1, max_length=120)
+
+
+@app.get("/api/projects/{project_id}/research-runs")
+def api_list_project_research_runs(
+    project_id: str,
+    source_replication_run_id: str = "",
+    limit: int = 50,
+) -> dict[str, Any]:
+    if not storage.get_project(project_id):
+        raise HTTPException(status_code=404, detail="找不到指定科研项目。")
+    runs = research_diagnostics.list_project_research_runs(
+        project_id,
+        source_replication_run_id=source_replication_run_id.strip(),
+        limit=max(1, min(100, limit)),
+    )
+    return {"project_id": project_id, "runs": runs}
+
+
+@app.get("/api/projects/{project_id}/research-runs/{conversation_id}")
+def api_get_project_research_run(
+    project_id: str,
+    conversation_id: str,
+    run_id: str = "",
+) -> dict[str, Any]:
+    if not storage.get_project(project_id):
+        raise HTTPException(status_code=404, detail="找不到指定科研项目。")
+    try:
+        run = research_diagnostics.get_research_run_detail(project_id, conversation_id, run_id=run_id.strip())
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"run": run}
+
+
+@app.post("/api/projects/{project_id}/research-runs/compare")
+def api_compare_project_research_runs(project_id: str, req: CompareResearchRunsReq) -> dict[str, Any]:
+    if not storage.get_project(project_id):
+        raise HTTPException(status_code=404, detail="找不到指定科研项目。")
+    try:
+        return research_diagnostics.compare_project_research_runs(
+            project_id, req.conversation_id_a, req.conversation_id_b
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/projects/{project_id}/research-runs/{conversation_id}/evidence/{evidence_id}")
+def api_inspect_research_evidence(
+    project_id: str,
+    conversation_id: str,
+    evidence_id: str,
+    run_id: str = "",
+) -> dict[str, Any]:
+    if not storage.get_project(project_id):
+        raise HTTPException(status_code=404, detail="找不到指定科研项目。")
+    try:
+        detail = research_diagnostics.inspect_research_evidence(
+            project_id, conversation_id, evidence_id, run_id=run_id.strip()
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"evidence": detail}
+
+
+@app.get("/api/projects/{project_id}/research-runs/{conversation_id}/verification-summary")
+def api_export_research_verification_summary(
+    project_id: str,
+    conversation_id: str,
+    run_id: str = "",
+    format: str = "md",
+) -> Response:
+    if not storage.get_project(project_id):
+        raise HTTPException(status_code=404, detail="找不到指定科研项目。")
+    fmt = "json" if format.lower() == "json" else "md"
+    try:
+        filename, content_type, body = research_diagnostics.export_research_verification_summary(
+            project_id, conversation_id, run_id=run_id.strip(), fmt=fmt
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return Response(
+        content=body.encode("utf-8"),
+        media_type=content_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
     )
 
 
@@ -2565,6 +2951,15 @@ class UpdateKnowledgeCardReq(BaseModel):
     status: str | None = None
     pinned: bool | None = None
     tags: list[str] | None = None
+    expected_revision: int | None = None
+
+
+class ReviewKnowledgeCardReq(BaseModel):
+    decision: str
+    reason: str = ""
+    evidence_note: str = ""
+    expected_revision: int | None = None
+    expected_status: str | None = None
 
 
 class DistillKnowledgeReq(BaseModel):
@@ -2599,10 +2994,13 @@ def api_list_project_knowledge(
     query: str = "",
 ) -> dict[str, Any]:
     try:
-        pid = project_hub.resolve_project_id(project_id, strict=True)
+        cards = project_hub.list_knowledge_cards_enriched(
+            project_id, card_type=card_type, status=status, query=query, strict=True
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    cards = storage.list_knowledge_cards(pid, card_type=card_type, status=status, query=query)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"cards": cards, "count": len(cards)}
 
 
@@ -2617,12 +3015,16 @@ def api_preview_knowledge_context(project_id: str, target: str = "chat", max_cha
     safe_chars = max(400, min(6000, int(max_chars)))
     rec = storage.get_project_pipeline_record(pid)
     ctx = project_hub.build_knowledge_context(pid, target=safe_target, max_chars=safe_chars)
+    cand_count = len(storage.list_knowledge_cards(pid, status="candidate", limit=300))
+    rej_count = len(storage.list_knowledge_cards(pid, status="rejected", limit=300))
     return {
         "project_id": pid,
         "target": safe_target,
         "auto_inject_knowledge": bool(rec.get("auto_inject_knowledge", True)),
         "max_chars": safe_chars,
         "char_count": len(ctx),
+        "candidate_count": cand_count,
+        "rejected_count": rej_count,
         "context": ctx,
     }
 
@@ -2630,54 +3032,56 @@ def api_preview_knowledge_context(project_id: str, target: str = "chat", max_cha
 @app.post("/api/projects/{project_id}/knowledge")
 def api_create_project_knowledge(project_id: str, req: CreateKnowledgeCardReq) -> dict[str, Any]:
     try:
-        pid = project_hub.resolve_project_id(project_id, strict=True)
+        return project_hub.create_manual_knowledge_card(
+            project_id,
+            card_type=req.card_type,
+            title=req.title,
+            summary=req.summary,
+            evidence=req.evidence,
+            avoid_rule=req.avoid_rule,
+            doi_or_ref=req.doi_or_ref,
+            confidence=req.confidence,
+            pinned=req.pinned,
+            tags=req.tags,
+            metrics=req.metrics,
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    if req.card_type not in project_hub.VALID_CARD_TYPES:
-        raise HTTPException(status_code=400, detail=f"不支持的知识卡类型：{req.card_type}")
-    metrics = list(req.metrics) or project_hub._extract_metrics_from_text(f"{req.title} {req.summary} {req.evidence}")
-    card, _ = storage.upsert_knowledge_card(
-        project_id=pid,
-        card_type=req.card_type,
-        title=req.title,
-        summary=req.summary,
-        evidence=req.evidence,
-        avoid_rule=req.avoid_rule,
-        doi_or_ref=req.doi_or_ref,
-        source_type="manual",
-        source_id=pid,
-        source_label="研究员手动沉淀",
-        confidence=req.confidence,
-        pinned=req.pinned,
-        tags=req.tags,
-        metrics=metrics,
-    )
-    project_hub.sync_project_knowledge_ledger(pid)
-    return {"card": card, "pipeline": project_hub.compute_project_pipeline(pid)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.patch("/api/projects/{project_id}/knowledge/{card_id}")
 def api_update_project_knowledge(project_id: str, card_id: str, req: UpdateKnowledgeCardReq) -> dict[str, Any]:
+    payload = {k: v for k, v in req.model_dump().items() if v is not None}
     try:
-        pid = project_hub.resolve_project_id(project_id, strict=True)
+        return project_hub.update_knowledge_card_guarded(project_id, card_id, payload)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    existing = storage.get_knowledge_card(card_id)
-    if not existing or existing["project_id"] != pid:
-        raise HTTPException(status_code=404, detail="找不到该知识卡片。")
-    payload = {k: v for k, v in req.model_dump().items() if v is not None}
-    if "card_type" in payload and payload["card_type"] not in project_hub.VALID_CARD_TYPES:
-        raise HTTPException(status_code=400, detail=f"不支持的知识卡类型：{payload['card_type']}")
-    if "status" in payload and payload["status"] not in project_hub.VALID_CARD_STATUSES:
-        raise HTTPException(status_code=400, detail=f"不支持的知识卡状态：{payload['status']}")
-    if any(k in payload for k in ("title", "summary", "evidence")):
-        merged_txt = f"{payload.get('title', existing['title'])} {payload.get('summary', existing['summary'])} {payload.get('evidence', existing['evidence'])}"
-        extracted = project_hub._extract_metrics_from_text(merged_txt)
-        if extracted:
-            payload["metrics"] = extracted
-    updated = storage.update_knowledge_card(card_id, **payload)
-    project_hub.sync_project_knowledge_ledger(pid)
-    return {"card": updated, "pipeline": project_hub.compute_project_pipeline(pid)}
+    except project_hub.KnowledgeStateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/knowledge/{card_id}/review")
+def api_review_project_knowledge(project_id: str, card_id: str, req: ReviewKnowledgeCardReq) -> dict[str, Any]:
+    try:
+        return project_hub.review_knowledge_card(
+            project_id,
+            card_id,
+            decision=req.decision,
+            reason=req.reason,
+            evidence_note=req.evidence_note,
+            expected_revision=req.expected_revision,
+            expected_status=req.expected_status,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except project_hub.KnowledgeStateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.delete("/api/projects/{project_id}/knowledge/{card_id}")

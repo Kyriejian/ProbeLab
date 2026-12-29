@@ -1211,17 +1211,19 @@ def test_round4_project_pipeline_and_knowledge_metabolism(monkeypatch):
             met1 = client.post(f"/api/projects/{pid}/knowledge/metabolize")
             assert met1.status_code == 200
             s1 = met1.json()["stats"]
-            assert s1["total_active"] >= 4
+            assert s1["total_active"] >= 3
+            assert s1["total_candidates"] >= 2
             assert (proj_cwd / "knowledge_metabolism.md").is_file()
 
             met2 = client.post(f"/api/projects/{pid}/knowledge/metabolize")
             assert met2.status_code == 200
             assert met2.json()["stats"]["created"] == 0, "Repeat metabolism must deduplicate via SHA-256 fingerprint"
 
-            # Verify all 4 card types exist
+            # Regular categories stay active, while auto-extracted quantitative/figure findings enter candidate queue
             k_all = client.get(f"/api/projects/{pid}/knowledge").json()["cards"]
-            ctypes = {c["card_type"] for c in k_all}
-            assert {"method_decision", "verified_finding", "failure_lesson", "literature_evidence"}.issubset(ctypes)
+            k_cands = client.get(f"/api/projects/{pid}/knowledge?status=candidate").json()["cards"]
+            assert {"method_decision", "failure_lesson", "literature_evidence"}.issubset({c["card_type"] for c in k_all})
+            assert any(c["card_type"] == "verified_finding" for c in k_cands)
             fail_card = next(c for c in k_all if c["card_type"] == "failure_lesson")
             assert fail_card["avoid_rule"], "Failure lesson must carry a negative constraint avoid_rule"
 
@@ -1333,13 +1335,32 @@ def test_round4_project_pipeline_and_knowledge_metabolism(monkeypatch):
             d_stats = distill_res.json()["stats"]
             assert d_stats["distilled_mode"] == "llm_hybrid", f"Unexpected distill stats: {d_stats}"
             assert d_stats["new_syntheses"] == 1
-            assert unpinned_card["id"] in d_stats["superseded_ids"]
-            assert pinned_id not in d_stats["superseded_ids"]
-            # Pinned card must NEVER be auto-superseded, while unpinned card IS superseded!
-            assert storage.get_knowledge_card(unpinned_card["id"])["status"] == "superseded"
+            # Pending synthesized finding MUST NOT prematurely supersede original active evidence!
+            assert d_stats["superseded_ids"] == []
+            assert unpinned_card["id"] in d_stats["suggested_superseded_ids"]
+            assert pinned_id not in d_stats["suggested_superseded_ids"]
+            assert storage.get_knowledge_card(unpinned_card["id"])["status"] == "active"
             assert storage.get_knowledge_card(pinned_id)["status"] == "active"
 
-            # 7. Export Markdown knowledge ledger
+            # Synthesized conclusion starts as candidate and enters ledger only after dedicated confirmation
+            synth_cands = client.get(f"/api/projects/{pid}/knowledge?status=candidate").json()["cards"]
+            synth_card = next(c for c in synth_cands if c["title"] == "Synthesized Equivariant Catalysis Conclusion")
+            assert synth_card["status"] == "candidate"
+            assert synth_card["verification_source"] == "auto_distill"
+
+            ledger_before = client.get(f"/api/projects/{pid}/knowledge/ledger")
+            assert ledger_before.status_code == 200
+            assert "ProbeLab Project Knowledge Metabolism Ledger" in ledger_before.text
+            assert "Synthesized Equivariant Catalysis Conclusion" not in ledger_before.text
+
+            confirm_synth = client.post(
+                f"/api/projects/{pid}/knowledge/{synth_card['id']}/review",
+                json={"decision": "confirm", "reason": "核对多会话指标一致，确认纳入台账"},
+            )
+            assert confirm_synth.status_code == 200
+            assert confirm_synth.json()["card"]["status"] == "active"
+
+            # 7. Export Markdown knowledge ledger after confirmation
             ledger = client.get(f"/api/projects/{pid}/knowledge/ledger")
             assert ledger.status_code == 200
             assert "ProbeLab Project Knowledge Metabolism Ledger" in ledger.text
@@ -1726,11 +1747,15 @@ def test_round5b_lead_blind_review_board_and_handoff() -> None:
 
 
 
-def test_round5c_missions_contracts_independent_eval_and_plan_weave() -> None:
+def test_round5c_missions_contracts_independent_eval_and_plan_weave(monkeypatch) -> None:
     """Round 5C: Scientific Missions (Contract + Independent Blind Eval + Metabolism) & Plan Weave (Inline Annotations + Disk DAG)."""
+    import json
     import shutil
+    import uuid
+    from types import SimpleNamespace
     from fastapi.testclient import TestClient
     from app import storage
+    from app.agents import missions, plan_weave
     from app.main import app
 
     pid = ""
@@ -1780,35 +1805,81 @@ def test_round5c_missions_contracts_independent_eval_and_plan_weave() -> None:
             )
             assert ctr_resp.status_code == 200 and ctr_resp.json()["contract"]["status"] == "agreed"
 
-            # 3. Independent Evaluator FAILS when generator has no grounded output yet -> needs_rework
+            # 3. Offline precheck FAILS when generator has no grounded output yet -> needs_rework
             ev_fail = client.post(f"/api/missions/sprints/{s1['id']}/evaluate", json={})
             assert ev_fail.status_code == 200
+            assert ev_fail.json()["evaluation"]["evaluator_mode"] == "offline_precheck"
             assert ev_fail.json()["evaluation"]["overall_passed"] is False
             assert ev_fail.json()["mission"]["sprints"][0]["status"] == "needs_rework"
 
-            # 4. Seed realistic generator output + workspace file -> Independent Evaluator PASSES + promotes to Knowledge Metabolism!
-            gen_conv = client.post("/api/conversations", json={"project_id": pid, "title": "S1 Generator"}).json()["conversation"]
-            created_cids.append(gen_conv["id"])
-            (Path(gen_conv["cwd"]) / "repro_metrics.csv").write_text("model,mae\nours,0.019\nbaseline,0.031\n", encoding="utf-8")
-            storage.add_message(
-                gen_conv["id"],
-                "assistant",
-                (
-                    "已完成独立复算（DOI: 10.1038/s41524-024-01234-5）：主方法 MAE = 0.019 ± 0.002 eV/atom，"
-                    "显著优于强基线 0.031 ± 0.004 (paired Wilcoxon p = 0.004 < 0.05, 95% CI [0.009, 0.015])。"
-                    "结果表与脚本已写入工作区 repro_metrics.csv。局限性（Limitations）：在小样本 OOD 体系与高温相变区仍存在外推误差风险。"
-                ),
-            )
-            storage.update_mission_sprint(s1["id"], generator_conversation_id=gen_conv["id"], attempt_count=1)
+            # 4. Run a real simulated sprint attempt producing grounded output + workspace file
+            async def _sim_r5c_turn(*, conversation_id: str, user_text: str, **kwargs):
+                conv = storage.get_conversation(conversation_id)
+                assert conv is not None
+                (Path(conv["cwd"]) / "repro_metrics.csv").write_text("model,mae\nours,0.019\nbaseline,0.031\n", encoding="utf-8")
+                u_msg = storage.add_message(conversation_id, "user", user_text)
+                a_msg = storage.add_message(
+                    conversation_id,
+                    "assistant",
+                    (
+                        "已完成独立复算（DOI: 10.1038/s41524-024-01234-5）：主方法 MAE = 0.019 ± 0.002 eV/atom，"
+                        "显著优于强基线 0.031 ± 0.004 (paired Wilcoxon p = 0.004 < 0.05, 95% CI [0.009, 0.015])。"
+                        "结果表与脚本已写入工作区 repro_metrics.csv。局限性（Limitations）：在小样本 OOD 体系与高温相变区仍存在外推误差风险。"
+                    ),
+                    parts=[{"id": "art_repro", "type": "artifact", "path": "repro_metrics.csv", "name": "repro_metrics.csv"}],
+                    metadata={"status": "completed", "artifacts": ["repro_metrics.csv"]},
+                )
+                return {"user_message": u_msg, "assistant_message": a_msg, "run_id": f"r5c_{uuid.uuid4().hex[:8]}"}
 
+            monkeypatch.setattr(missions, "execute_conversation_turn", _sim_r5c_turn)
+            run_s1 = client.post(f"/api/missions/sprints/{s1['id']}/run", json={})
+            assert run_s1.status_code == 200
+            created_cids.append(run_s1.json()["conversation_id"])
+
+            # 4a. Offline precheck scores well but MUST NOT auto-pass or write verified_finding alone
+            ev_pre = client.post(f"/api/missions/sprints/{s1['id']}/evaluate", json={})
+            assert ev_pre.status_code == 200
+            assert ev_pre.json()["evaluation"]["evaluator_mode"] == "offline_precheck"
+            assert ev_pre.json()["evaluation"]["overall_score"] >= 7.0
+            assert ev_pre.json()["evaluation"]["overall_passed"] is False
+            assert ev_pre.json()["mission"]["sprints"][0]["status"] == "evaluating"
+            k_cards_before = client.get(f"/api/projects/{pid}/knowledge").json()["cards"]
+            assert not any("冲刺验收通过" in c["title"] for c in k_cards_before)
+
+            # 4b. Independent Blind LLM Evaluator (mocked, no network) PASSES + promotes to Knowledge Metabolism!
+            client.put(
+                "/api/config",
+                json={"chat": {"base_url": "https://api.openai.com/v1", "api_key": "sk-mock-r5c", "model": "mock-r5c-eval"}},
+            )
+
+            async def _mock_blind_eval(**kwargs):
+                return SimpleNamespace(
+                    text=json.dumps(
+                        {
+                            "grades": [
+                                {"criterion_id": "c1", "label": "可复现实验脚本", "score": 9.0, "passed": True, "evidence": "工作区已生成 repro_metrics.csv", "critique": "达标"},
+                                {"criterion_id": "c2", "label": "定量指标与统计检验", "score": 9.2, "passed": True, "evidence": "MAE=0.019±0.002, paired Wilcoxon p=0.004", "critique": "统计检验完备"},
+                                {"criterion_id": "c3", "label": "局限性披露", "score": 8.5, "passed": True, "evidence": "已披露小样本 OOD 与高温相变区外推误差风险", "critique": "局限明确"},
+                            ],
+                            "overall_passed": True,
+                            "feedback_summary": "独立盲审模型核验全部必选契约条款达标。",
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+
+            monkeypatch.setattr(missions, "complete_chat", _mock_blind_eval)
             ev_pass = client.post(f"/api/missions/sprints/{s1['id']}/evaluate", json={})
             assert ev_pass.status_code == 200
+            assert ev_pass.json()["evaluation"]["evaluator_mode"] == "llm_blind:mock-r5c-eval"
             assert ev_pass.json()["evaluation"]["overall_passed"] is True
             assert ev_pass.json()["mission"]["sprints"][0]["status"] == "passed"
             assert ev_pass.json()["mission"]["progress"]["passed"] == 1
 
             k_cards = client.get(f"/api/projects/{pid}/knowledge").json()["cards"]
             assert any("冲刺验收通过" in c["title"] for c in k_cards)
+            # Reset api_key so Plan Weave revise step continues deterministic offline revision without network calls
+            client.put("/api/config", json={"chat": {"api_key": ""}})
 
             # 5. Plan Weave: Create plan -> verify crash-safe disk files (.probelab/plans/<id>/)
             pl_resp = client.post(
@@ -1837,14 +1908,37 @@ def test_round5c_missions_contracts_independent_eval_and_plan_weave() -> None:
             assert rev_plan["stats"]["open_annotations"] == 0
             assert "5 折分层划分" in rev_plan["plan_md"]
 
-            # 7. DAG Dependency Gating & Review Cycles
+            # 7. DAG Dependency Gating & Review Cycles (via real execution sync path with mocked assistant completion)
             blk1_id = rev_plan["blocks"][0]["id"]
             blk2_id = rev_plan["blocks"][1]["id"]
             assert client.post(f"/api/plans/{plan_id}/blocks/{blk2_id}/execute", json={}).status_code == 400
+            assert client.post(f"/api/plans/{plan_id}/blocks/{blk1_id}/review", json={"passed": True}).status_code == 409
+
+            async def _mock_plan_turn(*, conversation_id: str, user_text: str, **kwargs):
+                u_msg = storage.add_message(conversation_id, "user", user_text)
+                a_msg = storage.add_message(
+                    conversation_id,
+                    "assistant",
+                    "已完成基线核查与可复现脚本落盘，包含 5 折分层划分与多种子配置。",
+                    metadata={"status": "completed"},
+                )
+                return {"user_message": u_msg, "assistant_message": a_msg, "run_id": f"r5c_{uuid.uuid4().hex[:8]}"}
+
+            monkeypatch.setattr(plan_weave, "execute_conversation_turn", _mock_plan_turn)
+
+            ex1 = client.post(f"/api/plans/{plan_id}/blocks/{blk1_id}/execute", json={})
+            assert ex1.status_code == 200
+            assert ex1.json()["plan"]["blocks"][0]["status"] == "in_review"
+            created_cids.append(ex1.json()["conversation_id"])
 
             r_fail = client.post(f"/api/plans/{plan_id}/blocks/{blk1_id}/review", json={"passed": False, "notes": "补充基线表"})
             assert r_fail.status_code == 200 and r_fail.json()["plan"]["blocks"][0]["status"] == "rework"
             assert r_fail.json()["plan"]["blocks"][0]["review_cycles"] == 1
+            assert client.post(f"/api/plans/{plan_id}/blocks/{blk1_id}/review", json={"passed": True}).status_code == 409
+
+            ex1_rework = client.post(f"/api/plans/{plan_id}/blocks/{blk1_id}/execute", json={})
+            assert ex1_rework.status_code == 200
+            assert ex1_rework.json()["plan"]["blocks"][0]["status"] == "in_review"
 
             r_pass = client.post(f"/api/plans/{plan_id}/blocks/{blk1_id}/review", json={"passed": True, "notes": "已核验通过"})
             assert r_pass.status_code == 200

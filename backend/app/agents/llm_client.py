@@ -128,6 +128,44 @@ def _extract_think_tags(text: str) -> tuple[str, str]:
     return cleaned, "\n\n".join(t for t in thoughts if t)
 
 
+def _extract_inline_tool_calls(text: str, tools: list[dict[str, Any]] | None) -> tuple[str, list[ToolCallItem]]:
+    """Parse native <tool_call>{...}</tool_call> blocks emitted by local open-weight models (e.g. Qwen2.5)."""
+    if not tools or "<tool_call>" not in text:
+        return text, []
+    allowed = {
+        str((t.get("function") or {}).get("name") or "")
+        for t in tools
+        if isinstance(t, dict)
+    }
+    allowed.discard("")
+    calls: list[ToolCallItem] = []
+
+    def _consume(match: re.Match[str]) -> str:
+        raw = match.group(1).strip()
+        try:
+            obj = json.loads(raw)
+        except Exception:
+            return match.group(0)
+        if not isinstance(obj, dict):
+            return match.group(0)
+        name = str(obj.get("name") or "").strip()
+        if name not in allowed:
+            return match.group(0)
+        args = obj.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except Exception:
+                args = {"raw": args}
+        if not isinstance(args, dict):
+            args = {}
+        calls.append(ToolCallItem(id=f"inline_call_{len(calls) + 1}", name=name, arguments=args))
+        return ""
+
+    stripped = re.sub(r"<tool_call>\s*([\s\S]*?)\s*</tool_call>", _consume, text, flags=re.I).strip()
+    return stripped, calls
+
+
 def _openai_endpoint(base_url: str, path: str) -> str:
     base = normalize_base_url(base_url)
     if base.endswith("/v1") and path.startswith("/v1/"):
@@ -217,6 +255,7 @@ async def complete_chat(
     usage_purpose: str = "chat",
     usage_conversation_id: str = "",
     usage_project_id: str = "default",
+    response_format: dict[str, Any] | None = None,
 ) -> LLMResponse:
     t0 = time.monotonic()
     local = is_local_url(cfg.base_url)
@@ -265,6 +304,7 @@ async def complete_chat(
             stream,
             extra_headers=p_headers,
             no_store=bool(privacy.mode != "off" and privacy.send_no_train_headers and is_official_openai_host(cfg.base_url)),
+            response_format=response_format,
         )
 
     tail_reason = reason_restorer.flush()
@@ -313,6 +353,7 @@ async def _complete_openai(
     stream: bool = True,
     extra_headers: dict[str, str] | None = None,
     no_store: bool = False,
+    response_format: dict[str, Any] | None = None,
 ) -> LLMResponse:
     url = _openai_endpoint(cfg.base_url, "/v1/chat/completions")
     headers = {
@@ -333,6 +374,10 @@ async def _complete_openai(
     }
     if no_store:
         body["store"] = False
+    if stream and is_local_url(cfg.base_url):
+        body["stream_options"] = {"include_usage": True}
+    if response_format:
+        body["response_format"] = response_format
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
@@ -370,6 +415,8 @@ async def _complete_openai(
                     except Exception:
                         args = {"raw": fn.get("arguments") or ""}
                     calls.append(ToolCallItem(id=str(tc.get("id") or ""), name=str(fn.get("name") or ""), arguments=args))
+                if not calls and tools:
+                    cleaned, calls = _extract_inline_tool_calls(cleaned, tools)
                 return LLMResponse(
                     text=cleaned,
                     reasoning=full_reasoning,
@@ -440,6 +487,8 @@ async def _complete_openai(
                 arguments=args,
             )
         )
+    if not tool_calls and tools:
+        cleaned_text, tool_calls = _extract_inline_tool_calls(cleaned_text, tools)
     return LLMResponse(
         text=cleaned_text,
         reasoning=full_reasoning,

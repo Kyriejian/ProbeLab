@@ -51,11 +51,26 @@ def validate(items):
 
 
 def parse_plan(text):
-    text = re.sub(r"^\x60{3}(?:json)?\s*|\x60{3}$", "", text.strip(), flags=re.I)
+    cleaned = re.sub(r"^\x60{3}(?:json)?\s*|\x60{3}$", "", text.strip(), flags=re.I)
+    data = None
     try:
-        data = json.loads(text)
+        data = json.loads(cleaned)
     except ValueError:
-        raise ValueError("主智能体规划未返回 JSON，未派发子任务。") from None
+        # Extract JSON block if a real model wrapped it in brief prose or fenced markdown
+        fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, flags=re.I)
+        candidates = [fenced.group(1).strip()] if fenced else []
+        first_brace = text.find("{")
+        last_brace = text.rfind("}")
+        if first_brace >= 0 and last_brace > first_brace:
+            candidates.append(text[first_brace : last_brace + 1])
+        for cand in candidates:
+            try:
+                data = json.loads(cand)
+                break
+            except ValueError:
+                continue
+    if data is None:
+        raise ValueError("主智能体规划未返回 JSON，未派发子任务。")
     return validate(data.get("workers") if isinstance(data, dict) else data)
 
 
@@ -187,6 +202,69 @@ async def dispatch(state, executor, run_worker):
         for key,t in tasks.items():
             if t["status"] == "waiting":
                 task_event(state,t,"skipped",reason="调度已终止")
-    p["incomplete"] = any(t["status"] != "done" for t in tasks.values())
+    recompute_round_incomplete(state, current)
     return "\n\n".join(f"### {key} · {t['name']} · {t['status']}\n"
                        + (t.get("result") or t.get("reason", ""))[:3500] for key,t in tasks.items())
+
+
+def recompute_round_incomplete(state: ActiveRunState, round_num: int | None = None) -> dict[str, Any]:
+    """Deterministically recompute `state.progress['incomplete']` from current round's live task & dependency states.
+
+    Ensures successful rework clears a stale pre-rework `incomplete=True` (never misreporting
+    `outcome='dependencies'` when every required task and dependency is now 'done'), while
+    honestly preserving `incomplete=True` whenever any required task is still failed, stopped,
+    skipped, missing, or has an unsatisfied dependency.
+    """
+    p = state.progress or {}
+    current = int(round_num if round_num is not None else (p.get("round") or 1))
+    cur_parts = {t["task_id"]: t for t in task_parts(state, current)}
+    graph = list(p.get("graph") or [])
+
+    done_tasks: list[str] = []
+    failed_tasks: list[str] = []
+    missing_or_blocked: list[str] = []
+
+    if graph:
+        required_ids = [str(item.get("task_id") or "") for item in graph if item.get("task_id")]
+        deps_by_id = {
+            str(item.get("task_id") or ""): [str(d) for d in (item.get("depends_on") or []) if d]
+            for item in graph
+            if item.get("task_id")
+        }
+        for tid in required_ids:
+            part = cur_parts.get(tid)
+            if not part:
+                missing_or_blocked.append(tid)
+                continue
+            st = str(part.get("status") or "")
+            if st == "done":
+                unmet_deps = [d for d in deps_by_id.get(tid, []) if (cur_parts.get(d) or {}).get("status") != "done"]
+                if unmet_deps:
+                    missing_or_blocked.append(tid)
+                else:
+                    done_tasks.append(tid)
+            elif st in {"failed", "stopped"}:
+                failed_tasks.append(tid)
+            else:
+                missing_or_blocked.append(tid)
+    else:
+        for tid, part in cur_parts.items():
+            st = str(part.get("status") or "")
+            if st == "done":
+                done_tasks.append(tid)
+            elif st in {"failed", "stopped"}:
+                failed_tasks.append(tid)
+            else:
+                missing_or_blocked.append(tid)
+
+    incomplete = bool(failed_tasks or missing_or_blocked)
+    summary = {
+        "round": current,
+        "incomplete": incomplete,
+        "done_tasks": done_tasks,
+        "failed_tasks": failed_tasks,
+        "missing_or_blocked_tasks": missing_or_blocked,
+    }
+    p["incomplete"] = incomplete
+    p["task_completion"] = summary
+    return summary
