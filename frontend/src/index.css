@@ -14,6 +14,7 @@
   --dl-subtle: #f1f1f4;
   --dl-sel: #ececef;
   --dl-hover: rgba(28, 28, 33, 0.045);
+  --dl-wash-bg: rgba(28, 28, 33, 0.03);
   --dl-border: #e3e3e8;
   --dl-border-soft: #ececf0;
   --dl-border-strong: #d1d1d9;
@@ -75,6 +76,7 @@
   --dl-subtle: #2d2d33;
   --dl-sel: #2f3035;
   --dl-hover: rgba(237, 237, 241, 0.06);
+  --dl-wash-bg: rgba(237, 237, 241, 0.04);
   --dl-border: #333339;
   --dl-border-soft: #2c2c32;
   --dl-border-strong: #42424a;
@@ -115,20 +117,35 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-button:focus-visible,
-a:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible,
-summary:focus-visible,
-[role="switch"]:focus-visible,
-[role="tab"]:focus-visible,
-[role="radio"]:focus-visible,
-[role="separator"]:focus-visible,
-[tabindex]:focus-visible {
-  outline: 2px solid var(--dl-accent);
-  outline-offset: 2px;
-  box-shadow: 0 0 0 3px var(--dl-focus-ring);
+/* Base keyboard focus ring (layered so utilities and bare inputs can override cleanly) */
+@layer base {
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible,
+  [role="switch"]:focus-visible,
+  [role="tab"]:focus-visible,
+  [role="radio"]:focus-visible,
+  [role="separator"]:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--dl-accent);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 3px var(--dl-focus-ring);
+  }
+}
+
+@layer components {
+  .dl-input-bare:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+
+  .dl-pill-quiet {
+    background-color: var(--dl-hover);
+    color: var(--dl-text-secondary);
+  }
 }
 
 /* Native form controls: calm accent, crisp desktop geometry */

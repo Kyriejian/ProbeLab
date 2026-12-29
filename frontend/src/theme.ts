@@ -356,6 +356,7 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
   root.style.setProperty('--dl-subtle', subtle);
   root.style.setProperty('--dl-sel', sel);
   root.style.setProperty('--dl-hover', hover);
+  root.style.setProperty('--dl-wash-bg', isDark ? 'rgba(237, 237, 241, 0.04)' : 'rgba(28, 28, 33, 0.03)');
   root.style.setProperty('--dl-border', border);
   root.style.setProperty('--dl-border-soft', borderSoft);
   root.style.setProperty('--dl-border-strong', borderStrong);

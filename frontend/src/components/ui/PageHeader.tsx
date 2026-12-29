@@ -52,14 +52,8 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
           {leading && <div className="flex items-center shrink-0">{leading}</div>}
           {icon && (
             <div
-              className={`flex shrink-0 items-center justify-center rounded-lg border ${
-                isCompact ? 'h-7 w-7' : 'h-8 w-8'
-              }`}
-              style={{
-                borderColor: 'var(--dl-border)',
-                backgroundColor: 'var(--dl-subtle)',
-                color: 'var(--dl-text)',
-              }}
+              className="flex shrink-0 items-center justify-center"
+              style={{ color: 'var(--dl-text-secondary)' }}
             >
               {icon}
             </div>

@@ -23,7 +23,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
 }) => {
   const isStage = variant === 'stage';
   const isCompact = variant === 'compact' || (!isStage && compact);
-  const showBorder = bordered ?? !isStage;
+  const showBorder = bordered ?? false;
 
   return (
     <div
@@ -31,28 +31,18 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
         isStage
           ? 'px-6 py-14 gap-3'
           : isCompact
-            ? 'rounded-xl px-4 py-6 gap-2'
-            : 'rounded-xl px-6 py-10 gap-3'
-      } ${showBorder ? 'border border-dashed' : ''} ${className}`}
+            ? 'px-4 py-6 gap-2'
+            : 'px-6 py-10 gap-3'
+      } ${showBorder ? 'rounded-xl border' : ''} ${className}`}
       style={{
-        borderColor: showBorder ? 'var(--dl-border-strong)' : undefined,
+        borderColor: showBorder ? 'var(--dl-border)' : undefined,
         backgroundColor: showBorder ? 'var(--dl-card)' : 'transparent',
       }}
     >
       {icon && (
         <div
-          className={`flex items-center justify-center ${
-            isStage
-              ? 'h-10 w-10 rounded-xl'
-              : isCompact
-                ? 'h-8 w-8 rounded-lg border'
-                : 'h-10 w-10 rounded-lg border'
-          }`}
-          style={{
-            borderColor: isStage ? undefined : 'var(--dl-border)',
-            backgroundColor: isStage ? 'var(--dl-subtle)' : 'var(--dl-subtle)',
-            color: isStage ? 'var(--dl-text-muted)' : 'var(--dl-text-secondary)',
-          }}
+          className="flex shrink-0 items-center justify-center"
+          style={{ color: 'var(--dl-text-muted)' }}
         >
           {icon}
         </div>
