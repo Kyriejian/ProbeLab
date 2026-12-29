@@ -427,7 +427,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         aria-modal="true"
         aria-label="全局搜索与快捷跳转"
         onClick={(e) => e.stopPropagation()}
-        className={`dl-popover w-full max-w-[600px] rounded-2xl overflow-hidden ${
+        className={`dl-popover w-full max-w-[640px] rounded-[13px] overflow-hidden ${
           closing ? 'dl-sheet-out' : 'dl-sheet-in'
         }`}
       >
@@ -495,9 +495,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                             onClose();
                             item.run();
                           }}
-                          className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-left transition"
+                          className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left transition"
                           style={{
-                            backgroundColor: active ? 'var(--dl-hover)' : 'transparent',
+                            backgroundColor: active ? 'var(--dl-sel)' : 'transparent',
                           }}
                         >
                           <div className="flex items-center gap-2.5 min-w-0">

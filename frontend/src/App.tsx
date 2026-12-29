@@ -1431,9 +1431,9 @@ export default function App() {
 
   const canSubmit = !disabled && (Boolean(inputText.trim()) || (workflowMode === 'reproduce_paper' && Boolean(paperUrlInput.trim())));
 
-  // Reusable minimalist floating composer card (used both on Home Hero & Bottom of Active Chat)
+  // Reusable flat hairline composer card (used on Home Hero & Bottom of Active Chat)
   const renderComposerCard = (compact: boolean) => (
-    <div ref={composerRef} className={`w-full relative ${compact ? 'max-w-[780px] mx-auto' : 'max-w-[710px]'}`}>
+    <div ref={composerRef} className={`w-full relative ${compact ? 'max-w-[820px] mx-auto' : 'max-w-[820px]'}`}>
       <input
         ref={fileInputRef}
         type="file"
@@ -1500,13 +1500,13 @@ export default function App() {
         />
       )}
 
-      {/* Main Rounded Floating Card */}
-      <div className={`dl-composer rounded-2xl ${compact ? 'px-4 pt-3 pb-2.5' : 'px-4 pt-3.5 pb-3'}`}>
+      {/* Main Hairline Composer Card */}
+      <div className={`dl-composer rounded-[18px] ${compact ? 'px-4 pt-3 pb-2.5' : 'px-4 pt-3.5 pb-3'}`}>
         {/* Queued / Stashed Banner */}
         {((queuedPrompt && queuedPrompt.cid === activeConv?.id) || stashedDraft) && (
           <div className="flex flex-wrap items-center gap-2 pb-2 text-[12px]">
             {queuedPrompt && queuedPrompt.cid === activeConv?.id && (
-              <div className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/25 max-w-full">
+              <div className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 border dl-status-info max-w-full">
                 <Clock className="h-3 w-3 shrink-0" />
                 <span className="truncate max-w-[260px]">已排队：{queuedPrompt.text}</span>
                 <button type="button" onClick={() => setQueuedPrompt(null)} className="hover:opacity-100 opacity-75">
@@ -2385,7 +2385,7 @@ export default function App() {
       className="h-screen w-screen overflow-hidden flex"
       style={{ backgroundColor: 'var(--dl-bg)', color: 'var(--dl-text)' }}
     >
-      {/* Opening Particle-Halo Splash Screen */}
+      {/* Optional Startup Intro (disabled by default) */}
       <SplashIntro
         visible={splashVisible}
         brandName={appearance.brand_name || 'ProbeLab'}
@@ -2931,7 +2931,7 @@ export default function App() {
                                     <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" style={{ color: 'var(--dl-accent)' }} />
                                   )}
                                   {!c.running && isLead && (
-                                    <span title="统帅主线程" className="shrink-0 inline-flex">
+                                    <span title="主从编排主线程" className="shrink-0 inline-flex">
                                       <Crown className="h-3.5 w-3.5 text-amber-500" />
                                     </span>
                                   )}
@@ -3088,40 +3088,43 @@ export default function App() {
 
       {/* Right Main Column */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Minimalist 48px Top Header (matching Screenshot 1 & 2) */}
-        <header className="h-12 px-3 flex items-center justify-between gap-3 shrink-0 select-none">
+        {/* Minimalist 44px Top Header */}
+        <header
+          className="h-11 px-3 flex items-center justify-between gap-3 shrink-0 select-none border-b"
+          style={{
+            borderColor: isEmptyChat && (view === 'focused' || view === 'auto_discovery') ? 'transparent' : 'var(--dl-border)',
+            backgroundColor: 'var(--dl-bg)',
+          }}
+        >
           <div className="flex items-center gap-1 min-w-0">
             <button
               type="button"
               aria-label="切换侧边栏"
               aria-expanded={sidebarOpen}
               onClick={() => setUserSidebarOpen((v) => !v)}
-              className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
+              className="h-7 w-7 rounded-md flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
               style={{
                 color: 'var(--dl-text-secondary)',
                 background: !sidebarOpen ? 'var(--dl-subtle)' : undefined,
               }}
               title={sidebarOpen ? '收起侧边栏' : '展开侧边栏'}
             >
-              <PanelLeft className="h-[17px] w-[17px]" strokeWidth={1.75} />
+              <PanelLeft className="h-[16px] w-[16px]" strokeWidth={1.75} />
             </button>
 
             <button
               type="button"
               aria-label="全局搜索"
               onClick={() => setCommandOpen(true)}
-              className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
+              className="h-7 w-7 rounded-md flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
               style={{ color: 'var(--dl-text-secondary)' }}
               title="搜索会话与功能 (Ctrl+K)"
             >
-              <Search className="h-[17px] w-[17px]" strokeWidth={1.75} />
+              <Search className="h-[16px] w-[16px]" strokeWidth={1.75} />
             </button>
 
             <div className="flex items-center gap-2 pl-2 min-w-0">
-              <span className="text-[13px] font-bold tracking-tight" style={{ color: 'var(--dl-text-muted)' }}>
-                {(appearance.brand_name || 'P')[0].toUpperCase()}
-              </span>
-              <span className="text-[14px] truncate" style={{ color: 'var(--dl-text-secondary)' }}>
+              <span className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
                 {headerTitle}
               </span>
               {(view === 'focused' || view === 'auto_discovery') && Boolean(activeConv?.metadata?.isolated) && (
@@ -3220,7 +3223,7 @@ export default function App() {
                     color: leadDrawerOpen ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
                     background: leadDrawerOpen ? 'var(--dl-accent-soft)' : undefined,
                   }}
-                  title="统帅模式 Lead：派发并行子智能体与独立盲审线程"
+                  title="主从编排：派发并行子智能体与独立盲审线程"
                 >
                   <Crown className="h-[15px] w-[15px]" strokeWidth={1.8} />
                   <span className="hidden lg:inline">编排</span>
@@ -3547,11 +3550,11 @@ export default function App() {
                     data-testid="home-scroll"
                     className="flex-1 overflow-y-auto overflow-x-hidden flex flex-col items-center justify-start sm:justify-center px-4 sm:px-8 py-6 sm:py-10"
                   >
-                    <div className="w-full max-w-[760px] flex flex-col items-center dl-fade-up min-w-0">
+                    <div className="w-full max-w-[820px] flex flex-col items-center dl-fade-up min-w-0">
                       {/* Hero Headline */}
                       <h1
                         data-testid="home-hero-heading"
-                        className="text-[22px] sm:text-[36px] tracking-[-0.025em] leading-[1.28] sm:leading-tight text-center mb-6 sm:mb-8 select-none font-normal [text-wrap:balance]"
+                        className="text-[22px] sm:text-[30px] tracking-[-0.025em] leading-[1.3] text-center mb-6 select-none font-medium [text-wrap:balance]"
                       >
                         <span className="inline-block" style={{ color: 'var(--dl-text-muted)' }}>
                           {appearance.brand_name || 'ProbeLab'}
@@ -3717,7 +3720,7 @@ export default function App() {
 
                       {/* Auto-Discovery Exploration Tree Entry (only shown when in Auto-Discovery view) */}
                       {supportsTree && view === 'auto_discovery' && (
-                        <div className="w-full max-w-[710px] mt-7 dl-fade-up">
+                        <div className="w-full max-w-[820px] mt-6 dl-fade-up">
                           <LazyBoundary label="自主探索树" compact>
                             <Exploration
                               key={treeProject}
@@ -3749,7 +3752,7 @@ export default function App() {
 
                       {/* Optional Collapsible Research Inspiration Drawer (hidden by default for maximum serenity) */}
                       {showInspiration && (
-                        <div className="w-full max-w-[710px] mt-8 space-y-4 dl-fade-up">
+                        <div className="w-full max-w-[820px] mt-6 space-y-3 dl-fade-up">
                           {venues[0] && (
                             <div className="dl-card rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
                               <div className="text-[13.5px] truncate" style={{ color: 'var(--dl-text-secondary)' }}>
@@ -3793,10 +3796,10 @@ export default function App() {
                     </div>
                   </div>
                 ) : (
-                  /* Active Conversation Stream + Floating Bottom Composer */
+                  /* Active Conversation Stream + Quiet Hairline Composer */
                   <>
                     <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
-                      <div className="max-w-[780px] mx-auto">
+                      <div className="max-w-[820px] mx-auto">
                         <LazyBoundary label="对话流" compact>
                           <MessageStream
                             onRead={
@@ -3829,7 +3832,7 @@ export default function App() {
 
                     <div className="px-4 sm:px-8 pb-5 pt-2 shrink-0">
                       {streamDown && (
-                        <div className="max-w-[780px] mx-auto mb-2 text-[13px] text-amber-300">
+                        <div className="max-w-[820px] mx-auto mb-2 text-[12.5px] rounded-lg border px-3 py-1.5 dl-status-warn">
                           正在恢复实时任务流连接…
                         </div>
                       )}

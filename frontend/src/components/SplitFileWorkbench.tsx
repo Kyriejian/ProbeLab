@@ -397,17 +397,17 @@ export const SplitFileWorkbench: React.FC<Props> = ({
   };
 
   return (
-    <div className="h-full flex flex-col" style={{ background: 'var(--dl-bg)' }}>
-      {/* Clean Minimal Header Bar */}
+    <div className="h-full flex flex-col" style={{ background: 'color-mix(in srgb, var(--dl-subtle) 35%, var(--dl-bg))' }}>
+      {/* Clean Minimal Tab Header Bar */}
       <div
-        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 border-b"
+        className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 border-b shrink-0"
         style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-sidebar)' }}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             onClick={() => setShowTree((v) => !v)}
-            className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)] shrink-0"
+            className="h-7 w-7 rounded-md flex items-center justify-center transition hover:bg-[var(--dl-hover)] shrink-0"
             style={{ color: showTree ? 'var(--dl-text)' : 'var(--dl-text-muted)' }}
             title={showTree ? '隐藏文件目录' : '显示文件目录'}
           >
@@ -415,13 +415,13 @@ export const SplitFileWorkbench: React.FC<Props> = ({
           </button>
 
           <div
-            className="inline-flex rounded-xl p-0.5 text-[13px] shrink-0 border"
-            style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
+            className="inline-flex rounded-lg p-0.5 text-[12.5px] shrink-0"
+            style={{ background: 'var(--dl-subtle)' }}
           >
             <button
               type="button"
               onClick={() => setActiveTab('preview')}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 whitespace-nowrap transition"
+              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 whitespace-nowrap transition"
               style={{
                 background: activeTab === 'preview' ? 'var(--dl-card)' : 'transparent',
                 color: activeTab === 'preview' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
@@ -433,7 +433,7 @@ export const SplitFileWorkbench: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setActiveTab('changes')}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 whitespace-nowrap transition"
+              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 whitespace-nowrap transition"
               style={{
                 background: activeTab === 'changes' ? 'var(--dl-card)' : 'transparent',
                 color: activeTab === 'changes' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
@@ -446,7 +446,7 @@ export const SplitFileWorkbench: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setActiveTab('terminal')}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 whitespace-nowrap transition"
+              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 whitespace-nowrap transition"
               style={{
                 background: activeTab === 'terminal' ? 'var(--dl-card)' : 'transparent',
                 color: activeTab === 'terminal' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',

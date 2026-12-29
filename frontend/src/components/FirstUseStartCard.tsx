@@ -79,7 +79,8 @@ export const FirstUseStartCard: React.FC<Props> = ({
     <section
       data-testid="first-use-start-card"
       aria-label="免配置离线文献复算入口"
-      className="w-full max-w-[710px] mt-5 dl-card rounded-2xl p-4 space-y-3"
+      className="w-full max-w-[820px] mt-4 rounded-xl border px-4 py-3 space-y-2.5"
+      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
     >
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="min-w-0 space-y-1">

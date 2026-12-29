@@ -211,7 +211,7 @@ export const LeadDrawer: React.FC<Props> = ({
         {/* Spawn Child / Blind Reviewer Form */}
         <form
           onSubmit={handleSpawn}
-          className="dl-card rounded-2xl p-3.5 space-y-2.5"
+          className="dl-card rounded-xl p-3 space-y-2.5"
         >
           <div className="flex items-center justify-between">
             <span className="text-[13px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
@@ -304,7 +304,7 @@ export const LeadDrawer: React.FC<Props> = ({
             status.children.map((ch) => (
               <div
                 key={ch.conversation_id}
-                className="dl-card rounded-2xl p-3 space-y-1.5"
+                className="dl-card rounded-xl p-3 space-y-1.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -359,7 +359,7 @@ export const LeadDrawer: React.FC<Props> = ({
 
         {/* Live <lead-report> Digest */}
         {status && status.children.length > 0 && (
-          <div className="dl-card rounded-2xl p-3 space-y-2">
+          <div className="dl-card rounded-xl p-3 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-[12px] font-semibold font-mono" style={{ color: 'var(--dl-text)' }}>
                 &lt;lead-report&gt; 实时汇总

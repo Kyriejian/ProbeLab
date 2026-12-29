@@ -157,7 +157,7 @@ export const SideChatDrawer: React.FC<Props> = ({
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
         {turns.length === 0 ? (
           <div
-            className="rounded-2xl p-4 border border-dashed space-y-2 text-[13px]"
+            className="rounded-xl p-3.5 border border-dashed space-y-1.5 text-[13px]"
             style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
           >
             <div className="flex items-center gap-1.5 font-medium" style={{ color: 'var(--dl-text)' }}>
@@ -180,7 +180,7 @@ export const SideChatDrawer: React.FC<Props> = ({
                 </div>
               ) : (
                 <div
-                  className="dl-card rounded-2xl p-3.5 space-y-2 text-[13.5px]"
+                  className="dl-card rounded-xl p-3 space-y-2 text-[13px]"
                   style={{ borderColor: 'var(--dl-border)' }}
                 >
                   <MarkdownRenderer content={t.content} />
