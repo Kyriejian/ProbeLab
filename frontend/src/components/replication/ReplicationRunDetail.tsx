@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api';
 import type { ReplicationRunItem, ResearchRunSummary, RunDiagnosisStep } from '../../types';
+import { EmptyState } from '../ui';
 import { DiagnosisCard } from './DiagnosisCard';
 import { LinkedResearchPanel } from './LinkedResearchPanel';
 import { VERDICT_META, formatNum, formatTimestamp, shortHash, shortPaperName } from './replicationUiHelpers';
@@ -53,13 +54,12 @@ export const ReplicationRunDetail: React.FC<Props> = ({
 
   if (!run) {
     return (
-      <div className="dl-card rounded-2xl p-8 text-center space-y-2">
-        <div className="text-[14px] font-medium" style={{ color: 'var(--dl-text)' }}>
-          选择左侧一条复算记录查看原文锚点、双路结果与核查包
-        </div>
-        <p className="text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-          所有记录严格按项目隔离，支持一键下载离线核查包并与同项目其他运行对照。
-        </p>
+      <div className="h-full rounded-[10px] flex items-center justify-center p-6" style={{ backgroundColor: 'var(--dl-subtle)' }}>
+        <EmptyState
+          icon={<FlaskConical className="h-6 w-6" />}
+          title="选择左侧一条复算记录查看原文锚点、双路结果与核查包"
+          description="所有记录严格按项目隔离，支持一键下载离线核查包并与同项目其他运行对照。"
+        />
       </div>
     );
   }
@@ -157,7 +157,7 @@ export const ReplicationRunDetail: React.FC<Props> = ({
     <div data-testid="replication-run-detail" className="space-y-4 min-w-0">
       {/* Header Summary Card */}
       <section
-        className="dl-card rounded-2xl p-4 space-y-3 min-w-0"
+        className="dl-card rounded-lg p-4 space-y-3 min-w-0"
         style={{ borderColor: verdict.borderColor }}
       >
         <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 min-w-0">
@@ -165,7 +165,7 @@ export const ReplicationRunDetail: React.FC<Props> = ({
             <div className="flex flex-wrap items-center gap-2">
               <span
                 data-testid="detail-verdict-badge"
-                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[12px] font-semibold ${verdict.badgeClass}`}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border text-[12px] font-semibold leading-tight ${verdict.badgeClass}`}
               >
                 {run.status === 'passed_exact' ? (
                   <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
@@ -177,15 +177,12 @@ export const ReplicationRunDetail: React.FC<Props> = ({
                 <span>{verdict.label}</span>
               </span>
               {meta.offline_cache && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border bg-teal-500/14 text-teal-300 border-teal-500/35 text-[11.5px]">
+                <span className="dl-status-ok inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border text-[11.5px] leading-tight">
                   <ShieldCheck className="h-3 w-3 shrink-0" /> 离线已验证缓存（未联网）
                 </span>
               )}
               {run.legacy && (
-                <span
-                  className="inline-flex items-center px-2 py-0.5 rounded-full border text-[11.5px]"
-                  style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
-                >
+                <span className="dl-pill-quiet inline-flex items-center px-2 py-0.5 rounded-[5px] text-[11.5px] leading-tight">
                   旧版历史记录（只读兼容）
                 </span>
               )}
@@ -270,7 +267,7 @@ export const ReplicationRunDetail: React.FC<Props> = ({
         {downloadError && (
           <div
             role="alert"
-            className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[12.5px] text-rose-500 dark:text-rose-300 flex items-start gap-2"
+            className="dl-status-err rounded-lg border px-3 py-2 text-[12.5px] flex items-start gap-2"
           >
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
             <span className="break-words">{downloadError}</span>
@@ -302,10 +299,10 @@ export const ReplicationRunDetail: React.FC<Props> = ({
       )}
 
       {/* Section 1: Core Target vs Primary vs Independent Check */}
-      <section className="dl-card rounded-2xl p-4 space-y-3 min-w-0 scroll-mt-4">
+      <section className="dl-card rounded-lg p-4 space-y-3 min-w-0 scroll-mt-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-[14px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-            <FileCheck2 className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+            <FileCheck2 className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
             <span>1. 论文目标 · 主算 · 独立核对</span>
           </h3>
           <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
@@ -317,7 +314,7 @@ export const ReplicationRunDetail: React.FC<Props> = ({
           <div
             role="alert"
             data-testid="detail-value-integrity-alert"
-            className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 text-[12px] text-rose-600 dark:text-rose-300 space-y-1"
+            className="dl-status-err rounded-lg border p-3 text-[12px] space-y-1"
           >
             <div className="font-semibold flex items-center gap-1.5">
               <ShieldAlert className="h-4 w-4 shrink-0" />
@@ -335,54 +332,51 @@ export const ReplicationRunDetail: React.FC<Props> = ({
           <>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div
-                className="rounded-xl border p-3 space-y-1 min-w-0"
-                style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                className="rounded-lg p-3 space-y-1 min-w-0"
+                style={{ backgroundColor: 'var(--dl-wash-bg)' }}
               >
                 <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                   {hasTarget ? `论文宣称目标（精度 ${tgt.precision_digits} 位）` : '论文宣称目标'}
                 </div>
-                <div className="text-[20px] font-semibold font-mono tabular-nums" style={{ color: 'var(--dl-text)' }}>
+                <div className="text-[20px] font-semibold font-mono dl-tabular" style={{ color: 'var(--dl-text)' }}>
                   {hasTarget ? `${tgt.target_value}${unit}` : '未登记'}
                 </div>
-                <div className="text-[11px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                <div className="text-[11.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
                   原文锚定：{tgt.anchored ? `已定位（第 ${tgt.anchor_pages.join('、')} 页）` : '未定位'}
                 </div>
               </div>
 
               <div
-                className="rounded-xl border p-3 space-y-1 min-w-0"
-                style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                className="rounded-lg p-3 space-y-1 min-w-0"
+                style={{ backgroundColor: 'var(--dl-wash-bg)' }}
               >
                 <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                   主算（Path A）
                 </div>
                 <div
-                  className={`text-[20px] font-semibold font-mono tabular-nums ${
-                    comp.matches_printed_direct
-                      ? 'text-emerald-700 dark:text-emerald-300'
-                      : 'text-amber-700 dark:text-amber-300'
-                  }`}
+                  className="text-[20px] font-semibold font-mono dl-tabular"
+                  style={{ color: comp.matches_printed_direct ? 'var(--dl-status-ok)' : 'var(--dl-status-warn)' }}
                 >
                   {formatNum(prim.value, 6)}
                   {unit}
                 </div>
-                <div className="text-[11px] break-words" style={{ color: 'var(--dl-text-secondary)' }}>
+                <div className="text-[11.5px] break-words" style={{ color: 'var(--dl-text-secondary)' }}>
                   {prim.algorithm} · n={prim.used_rows}
                 </div>
               </div>
 
               <div
-                className="rounded-xl border p-3 space-y-1 min-w-0"
-                style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                className="rounded-lg p-3 space-y-1 min-w-0"
+                style={{ backgroundColor: 'var(--dl-wash-bg)' }}
               >
                 <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                   独立核对（Path B）
                 </div>
-                <div className="text-[20px] font-semibold font-mono tabular-nums" style={{ color: 'var(--dl-text)' }}>
+                <div className="text-[20px] font-semibold font-mono dl-tabular" style={{ color: 'var(--dl-text)' }}>
                   {formatNum(chk.value, 6)}
                   {unit}
                 </div>
-                <div className="text-[11px] break-words" style={{ color: 'var(--dl-text-secondary)' }}>
+                <div className="text-[11.5px] break-words" style={{ color: 'var(--dl-text-secondary)' }}>
                   {chk.algorithm} · 两路差{' '}
                   <span className="font-mono">
                     {chk.method_difference != null ? chk.method_difference.toExponential(2) : '—'}
@@ -393,10 +387,10 @@ export const ReplicationRunDetail: React.FC<Props> = ({
 
             {/* Precision & Component breakdown */}
             <div
-              className="rounded-xl border px-3 py-2.5 text-[12px] space-y-1.5"
-              style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+              className="rounded-lg px-3 py-2.5 text-[12px] space-y-1.5"
+              style={{ backgroundColor: 'var(--dl-wash-bg)' }}
             >
-              <div className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+              <div className="flex flex-wrap gap-x-4 gap-y-1 dl-tabular">
                 {hasTarget && comp.delta_unrounded != null && (
                   <span>
                     未舍入差值（主算 - 目标）：
@@ -417,12 +411,11 @@ export const ReplicationRunDetail: React.FC<Props> = ({
                 )}
               </div>
               {prim.components.length > 0 && (
-                <div className="flex flex-wrap gap-2 pt-0.5 font-mono text-[11.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                <div className="flex flex-wrap gap-1.5 pt-0.5 font-mono text-[11.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
                   {prim.components.map((v, idx) => (
                     <span
                       key={idx}
-                      className="px-2 py-0.5 rounded-md border"
-                      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                      className="dl-pill-quiet px-2 py-0.5 rounded-[5px]"
                     >
                       PC{idx + 1}: {v.toFixed(4)}%
                     </span>
@@ -432,7 +425,7 @@ export const ReplicationRunDetail: React.FC<Props> = ({
             </div>
           </>
         ) : (
-          <div className="rounded-xl border border-dashed p-3.5 text-[12.5px]" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}>
+          <div className="rounded-lg p-3.5 text-[12.5px]" style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-muted)' }}>
             本次运行未产出双路数值对照（状态：{verdict.label}）。
           </div>
         )}
@@ -440,23 +433,15 @@ export const ReplicationRunDetail: React.FC<Props> = ({
         {/* Prominent Discrepancy Explanation & Remaining Gaps — NEVER masked as green success */}
         <div
           data-testid="discrepancy-callout"
-          className={`rounded-xl border p-3.5 space-y-2 text-[12.5px] ${
+          className={`rounded-lg border p-3.5 space-y-2 text-[12.5px] ${
             run.status === 'passed_exact'
-              ? 'border-emerald-500/30 bg-emerald-500/8'
+              ? 'dl-status-ok'
               : run.status === 'discrepancy_rounding_explained'
-                ? 'border-amber-500/40 bg-amber-500/10'
-                : 'border-rose-500/35 bg-rose-500/10'
+                ? 'dl-status-warn'
+                : 'dl-status-err'
           }`}
         >
-          <div
-            className={`font-semibold flex items-center gap-1.5 ${
-              run.status === 'passed_exact'
-                ? 'text-emerald-300'
-                : run.status === 'discrepancy_rounding_explained'
-                  ? 'text-amber-300'
-                  : 'text-rose-300'
-            }`}
-          >
+          <div className="font-semibold flex items-center gap-1.5">
             {run.status === 'passed_exact' ? (
               <CheckCircle2 className="h-4 w-4 shrink-0" />
             ) : (
@@ -485,23 +470,23 @@ export const ReplicationRunDetail: React.FC<Props> = ({
       </section>
 
       {/* Section 2: Paper Source & Bounded Original Excerpts */}
-      <section className="dl-card rounded-2xl p-4 space-y-3 min-w-0">
+      <section className="dl-card rounded-lg p-4 space-y-3 min-w-0">
         <h3 className="text-[14px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-          <BookOpen className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+          <BookOpen className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
           <span>2. 来源与原文定位（有限片段）</span>
         </h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
-          <div className="rounded-xl border px-3 py-2 break-all" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}>
-            <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>论文标识 & PDF SHA-256</div>
+          <div className="rounded-lg px-3 py-2 break-all" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
+            <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>论文标识 & PDF SHA-256</div>
             <div className="font-medium mt-0.5 break-all" style={{ color: 'var(--dl-text)' }}>{tgt.paper_identifier}</div>
-            <div className="font-mono text-[11px] mt-0.5">
+            <div className="font-mono text-[11.5px] mt-0.5">
               SHA-256: {shortHash(tgt.paper_sha256, 20)}… · {tgt.pages_total} 页 / {tgt.characters_extracted.toLocaleString()} 字符
             </div>
           </div>
-          <div className="rounded-xl border px-3 py-2 break-all" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}>
-            <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>数据版本 & 样本摘要</div>
+          <div className="rounded-lg px-3 py-2 break-all" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
+            <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>数据版本 & 样本摘要</div>
             <div className="font-medium mt-0.5 break-all" style={{ color: 'var(--dl-text)' }}>{inp.data_label || '无数据表'}</div>
-            <div className="font-mono text-[11px] mt-0.5">
+            <div className="font-mono text-[11.5px] mt-0.5">
               SHA-256: {shortHash(inp.data_sha256, 20)}… · 总 {inp.input_summary.rows_total} 行 / 有效 n={inp.input_summary.used_rows} / 缺失 {inp.input_summary.missing_cells} 格
             </div>
           </div>
@@ -522,18 +507,16 @@ export const ReplicationRunDetail: React.FC<Props> = ({
             {tgt.evidence_excerpts.map((ex, i) => (
               <div
                 key={`${ex.page}-${i}`}
-                className="rounded-xl border px-3 py-2 text-[12px] space-y-1"
-                style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                className="rounded-lg px-3 py-2 text-[12px] space-y-1"
+                style={{ backgroundColor: 'var(--dl-wash-bg)' }}
               >
                 <div className="flex items-center gap-2">
                   <span className="font-mono font-semibold" style={{ color: 'var(--dl-text)' }}>
                     PDF 第 {ex.page} 页
                   </span>
                   <span
-                    className={`text-[10.5px] px-1.5 py-0.2 rounded-full border ${
-                      ex.exact_match
-                        ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/30'
-                        : 'border-[var(--dl-border)] text-[var(--dl-text-muted)]'
+                    className={`text-[11.5px] px-1.5 py-0.5 rounded-[5px] border leading-none ${
+                      ex.exact_match ? 'dl-status-ok' : 'dl-pill-quiet border-[var(--dl-border)]'
                     }`}
                   >
                     {ex.exact_match ? '精确命中' : '候选窗口'}
@@ -550,13 +533,13 @@ export const ReplicationRunDetail: React.FC<Props> = ({
 
       {/* Section 3: Extra Analyses (explicitly separated from primary target) */}
       {(extra.grouped_correlations || extra.sensitivity_all_complete) && (
-        <section className="dl-card rounded-2xl p-4 space-y-3 min-w-0">
+        <section className="dl-card rounded-lg p-4 space-y-3 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-[14px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-              <Info className="h-4 w-4 shrink-0 text-violet-300" />
+              <Info className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
               <span>3. 额外分析（独立于论文主目标）</span>
             </h3>
-            <span className="text-[11px] px-2 py-0.5 rounded-full border bg-violet-500/12 text-violet-300 border-violet-500/30">
+            <span className="dl-pill-quiet text-[11.5px] px-2 py-0.5 rounded-[5px] leading-tight">
               辅助诊断 · 不替代主目标
             </span>
           </div>
@@ -567,28 +550,28 @@ export const ReplicationRunDetail: React.FC<Props> = ({
                 {extra.grouped_correlations.label}
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full text-[12px] tabular-nums border-collapse">
+                <table className="dl-table text-[12px]">
                   <thead>
-                    <tr className="border-b text-left" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}>
-                      <th className="py-1.5 pr-3">组别</th>
-                      <th className="py-1.5 pr-3 text-right">样本量 n</th>
-                      <th className="py-1.5 text-right">Pearson r</th>
+                    <tr>
+                      <th>组别</th>
+                      <th style={{ textAlign: 'right' }}>样本量 n</th>
+                      <th style={{ textAlign: 'right' }}>Pearson r</th>
                     </tr>
                   </thead>
                   <tbody>
-                    <tr className="border-b" style={{ borderColor: 'var(--dl-border)' }}>
-                      <td className="py-1.5 pr-3 font-medium">合并总体</td>
-                      <td className="py-1.5 pr-3 text-right font-mono">{inp.input_summary.used_rows}</td>
-                      <td className="py-1.5 text-right font-mono text-amber-300">
+                    <tr>
+                      <td className="font-medium">合并总体</td>
+                      <td className="text-right font-mono">{inp.input_summary.used_rows}</td>
+                      <td className="text-right font-mono" style={{ color: 'var(--dl-status-warn)' }}>
                         {extra.grouped_correlations.overall_r >= 0 ? '+' : ''}
                         {extra.grouped_correlations.overall_r.toFixed(5)}
                       </td>
                     </tr>
                     {extra.grouped_correlations.groups.map((g) => (
-                      <tr key={g.name} className="border-b last:border-b-0" style={{ borderColor: 'var(--dl-border)' }}>
-                        <td className="py-1.5 pr-3">{g.name}</td>
-                        <td className="py-1.5 pr-3 text-right font-mono">{g.n}</td>
-                        <td className="py-1.5 text-right font-mono text-emerald-300">
+                      <tr key={g.name}>
+                        <td>{g.name}</td>
+                        <td className="text-right font-mono">{g.n}</td>
+                        <td className="text-right font-mono" style={{ color: 'var(--dl-status-ok)' }}>
                           {g.value >= 0 ? '+' : ''}
                           {g.value.toFixed(5)}
                         </td>
@@ -606,13 +589,13 @@ export const ReplicationRunDetail: React.FC<Props> = ({
 
           {extra.sensitivity_all_complete && (
             <div
-              className="rounded-xl border px-3 py-2.5 text-[12px] space-y-1"
-              style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+              className="rounded-lg px-3 py-2.5 text-[12px] space-y-1"
+              style={{ backgroundColor: 'var(--dl-wash-bg)' }}
             >
               <div className="font-medium" style={{ color: 'var(--dl-text)' }}>
                 {extra.sensitivity_all_complete.label}
               </div>
-              <div className="tabular-nums" style={{ color: 'var(--dl-text-secondary)' }}>
+              <div className="dl-tabular" style={{ color: 'var(--dl-text-secondary)' }}>
                 全列完整样本量 <strong className="font-mono">n = {extra.sensitivity_all_complete.n}</strong> · 估计值{' '}
                 <strong className="font-mono">
                   {extra.sensitivity_all_complete.value != null
@@ -633,42 +616,34 @@ export const ReplicationRunDetail: React.FC<Props> = ({
       )}
 
       {/* Section 4: Environment, Allowlist Manifest & Limitations */}
-      <section className="dl-card rounded-2xl p-4 space-y-3 min-w-0">
+      <section className="dl-card rounded-lg p-4 space-y-3 min-w-0">
         <h3 className="text-[14px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-          <Cpu className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+          <Cpu className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
           <span>4. 环境版本、核查包清单与限制</span>
         </h3>
-        <div className="flex flex-wrap gap-2 text-[11.5px] font-mono" style={{ color: 'var(--dl-text-secondary)' }}>
-          <span className="px-2 py-0.5 rounded-lg border" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}>
-            Python {env.python_version}
-          </span>
-          <span className="px-2 py-0.5 rounded-lg border" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}>
-            NumPy {env.numpy_version}
-          </span>
-          <span className="px-2 py-0.5 rounded-lg border" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}>
-            pypdf {env.pypdf_version}
-          </span>
-          <span className="px-2 py-0.5 rounded-lg border" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}>
-            {env.platform_system}
-          </span>
+        <div className="flex flex-wrap gap-1.5 text-[11.5px] font-mono">
+          <span className="dl-pill-quiet px-2 py-0.5 rounded-[5px]">Python {env.python_version}</span>
+          <span className="dl-pill-quiet px-2 py-0.5 rounded-[5px]">NumPy {env.numpy_version}</span>
+          <span className="dl-pill-quiet px-2 py-0.5 rounded-[5px]">pypdf {env.pypdf_version}</span>
+          <span className="dl-pill-quiet px-2 py-0.5 rounded-[5px]">{env.platform_system}</span>
         </div>
 
         {rec.artifacts_manifest.length > 0 && (
-          <details className="rounded-xl border px-3 py-2 text-[12px]" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}>
+          <details className="rounded-lg px-3 py-2 text-[12px]" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
             <summary className="cursor-pointer font-medium flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
               <FileArchive className="h-3.5 w-3.5 shrink-0" />
               <span>服务端允许清单文件（{rec.artifacts_manifest.length} 项 · 导出前强制逐项复验 SHA-256）</span>
             </summary>
-            <div className="mt-2 space-y-1 font-mono text-[11px]" style={{ color: 'var(--dl-text-secondary)' }}>
+            <div className="mt-2 space-y-1 font-mono text-[11.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
               {rec.artifacts_manifest.map((f) => (
-                <div key={f.name} className="flex flex-wrap items-center justify-between gap-2 border-t pt-1" style={{ borderColor: 'var(--dl-border)' }}>
+                <div key={f.name} className="flex flex-wrap items-center justify-between gap-2 border-t pt-1" style={{ borderColor: 'var(--dl-border-soft)' }}>
                   <span>{f.name}</span>
                   <span>
                     {f.bytes} B · {shortHash(f.sha256, 16)}…
                   </span>
                 </div>
               ))}
-              <div className="pt-1 font-sans text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+              <div className="pt-1 font-sans text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                 安全排除：原始 PDF/CSV、全文转储、会话记录、密钥与主机绝对路径均不包含在核查包内。
               </div>
             </div>

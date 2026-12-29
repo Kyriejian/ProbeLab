@@ -73,7 +73,7 @@ export const LinkedResearchPanel: React.FC<Props> = ({
   return (
     <section
       data-testid="linked-research-panel"
-      className="dl-card rounded-2xl p-4 space-y-3 min-w-0"
+      className="dl-card rounded-lg p-4 space-y-3 min-w-0"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-[14px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
@@ -91,7 +91,7 @@ export const LinkedResearchPanel: React.FC<Props> = ({
           <span>正在加载关联研究记录…</span>
         </div>
       ) : error ? (
-        <div role="alert" className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 text-[12.5px] text-rose-500 dark:text-rose-300">
+        <div role="alert" className="dl-status-err rounded-lg border p-3 text-[12.5px]">
           {error}
         </div>
       ) : runs.length === 0 ? (
@@ -116,25 +116,25 @@ export const LinkedResearchPanel: React.FC<Props> = ({
               run.outcome === 'passed' && manualReviewCount === 0 && !run.incomplete
                 ? {
                     label: '自动证据门禁已通过（仍建议人工抽检边界）',
-                    border: 'rgba(16, 185, 129, 0.35)',
-                    bg: 'rgba(16, 185, 129, 0.08)',
-                    text: '#059669',
+                    border: 'var(--dl-status-ok-border)',
+                    bg: 'var(--dl-status-ok-bg)',
+                    text: 'var(--dl-status-ok)',
                   }
                 : run.status === 'error'
                   ? {
                       label: '运行受阻或异常中断（未通过）',
-                      border: 'rgba(244, 63, 94, 0.38)',
-                      bg: 'rgba(244, 63, 94, 0.08)',
-                      text: '#e11d48',
+                      border: 'var(--dl-status-err-border)',
+                      bg: 'var(--dl-status-err-bg)',
+                      text: 'var(--dl-status-err)',
                     }
                   : {
                       label:
                         manualReviewCount > 0
                           ? `未自动放行：${manualReviewCount} 条结论需人工复核`
                           : '未自动放行：请人工核查证据与边界',
-                      border: 'rgba(245, 158, 11, 0.4)',
-                      bg: 'rgba(245, 158, 11, 0.08)',
-                      text: '#d97706',
+                      border: 'var(--dl-status-warn-border)',
+                      bg: 'var(--dl-status-warn-bg)',
+                      text: 'var(--dl-status-warn)',
                     };
 
             return (
@@ -142,8 +142,8 @@ export const LinkedResearchPanel: React.FC<Props> = ({
                 key={`${run.conversation_id}-${run.run_id}`}
                 data-testid="linked-research-item"
                 data-conversation-id={run.conversation_id}
-                className="rounded-xl border p-3.5 space-y-3 min-w-0"
-                style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                className="rounded-lg border p-3.5 space-y-3 min-w-0"
+                style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-wash-bg)' }}
               >
                 {/* Header */}
                 <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
@@ -151,19 +151,19 @@ export const LinkedResearchPanel: React.FC<Props> = ({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="inline-flex items-center gap-1 text-[12.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                         {run.outcome === 'passed' ? (
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-ok)' }} />
                         ) : run.status === 'error' ? (
-                          <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+                          <ShieldAlert className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-err)' }} />
                         ) : (
-                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-warn)' }} />
                         )}
                         <span className="break-words">{run.title}</span>
                       </span>
                       {run.is_legacy_incomplete && (
                         <span
                           data-testid="legacy-incomplete-badge"
-                          className="text-[11px] font-mono rounded border px-1.5 py-0.5"
-                          style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
+                          className="dl-pill-quiet text-[11.5px] font-mono rounded-[5px] border px-1.5 py-0.5 leading-tight"
+                          style={{ borderColor: 'var(--dl-border)' }}
                         >
                           旧记录字段不完整（只读兼容）
                         </span>
@@ -171,7 +171,7 @@ export const LinkedResearchPanel: React.FC<Props> = ({
                       {run.incomplete && (
                         <span
                           data-testid="incomplete-run-badge"
-                          className="text-[11px] font-medium rounded border border-rose-500/40 bg-rose-500/10 px-1.5 py-0.5 text-rose-600 dark:text-rose-300"
+                          className="dl-status-err text-[11.5px] font-medium rounded-[5px] border px-1.5 py-0.5 leading-tight"
                         >
                           含未完成分析任务
                         </span>
@@ -260,7 +260,7 @@ export const LinkedResearchPanel: React.FC<Props> = ({
                             </div>
                           )}
                           {td.detail && (
-                            <div className="text-[11px] pl-3" style={{ color: 'var(--dl-text-muted)' }}>
+                            <div className="text-[11.5px] pl-3" style={{ color: 'var(--dl-text-muted)' }}>
                               说明：{td.detail}
                             </div>
                           )}
@@ -298,7 +298,7 @@ export const LinkedResearchPanel: React.FC<Props> = ({
                           style={{
                             borderColor:
                               ev.verification_status === 'changed' || ev.verification_status === 'missing'
-                                ? 'rgba(244, 63, 94, 0.5)'
+                                ? 'var(--dl-status-err-border)'
                                 : 'var(--dl-border-strong)',
                             backgroundColor: 'var(--dl-card)',
                             color: 'var(--dl-text)',
@@ -307,8 +307,8 @@ export const LinkedResearchPanel: React.FC<Props> = ({
                         >
                           <span className="font-semibold">[{ev.id}]</span>
                           <span className="truncate max-w-[160px]">{ev.file ? ev.file.replace(/^evidence\//, '') : ev.tool}</span>
-                          {ev.verification_status === 'changed' && <span className="text-rose-500">·已变更</span>}
-                          {ev.verification_status === 'missing' && <span className="text-rose-500">·缺失</span>}
+                          {ev.verification_status === 'changed' && <span style={{ color: 'var(--dl-status-err)' }}>·已变更</span>}
+                          {ev.verification_status === 'missing' && <span style={{ color: 'var(--dl-status-err)' }}>·缺失</span>}
                         </button>
                       ))}
                     </div>
@@ -319,8 +319,7 @@ export const LinkedResearchPanel: React.FC<Props> = ({
                 {cov.warnings.length > 0 && (
                   <div
                     data-testid="evidence-coverage-warning"
-                    className="rounded-lg border px-3 py-2 text-[12px] space-y-0.5"
-                    style={{ borderColor: 'rgba(245, 158, 11, 0.35)', backgroundColor: 'rgba(245, 158, 11, 0.08)', color: 'var(--dl-text)' }}
+                    className="dl-status-warn rounded-lg border px-3 py-2 text-[12px] space-y-0.5"
                   >
                     {cov.warnings.map((w, i) => (
                       <div key={i} className="break-words">

@@ -47,11 +47,31 @@ const GAP_CODE_ZH: Record<string, string> = {
   explicit_blocked: '模型明确判为受阻，系统保留否决',
 };
 
-const REMEDIATION_KIND_ZH: Record<string, { label: string; color: string }> = {
-  raw_input_recomputation: { label: '原始数据独立重算', color: '#0284c7' },
-  same_round_fact_relocation: { label: '同轮事实重新定位（非原始重算）', color: '#7c3aed' },
-  same_project_file_relocation: { label: '同项目只读文件补齐', color: '#059669' },
-  stop_for_researcher: { label: '停止并移交研究者', color: '#d97706' },
+const REMEDIATION_KIND_ZH: Record<string, { label: string; color: string; bg: string; border: string }> = {
+  raw_input_recomputation: {
+    label: '原始数据独立重算',
+    color: 'var(--dl-status-info)',
+    bg: 'var(--dl-status-info-bg)',
+    border: 'var(--dl-status-info-border)',
+  },
+  same_round_fact_relocation: {
+    label: '同轮事实重新定位（非原始重算）',
+    color: 'var(--dl-text-secondary)',
+    bg: 'var(--dl-subtle)',
+    border: 'var(--dl-border-strong)',
+  },
+  same_project_file_relocation: {
+    label: '同项目只读文件补齐',
+    color: 'var(--dl-status-ok)',
+    bg: 'var(--dl-status-ok-bg)',
+    border: 'var(--dl-status-ok-border)',
+  },
+  stop_for_researcher: {
+    label: '停止并移交研究者',
+    color: 'var(--dl-status-warn)',
+    bg: 'var(--dl-status-warn-bg)',
+    border: 'var(--dl-status-warn-border)',
+  },
 };
 
 const STOP_REASON_ZH: Record<string, string> = {
@@ -149,22 +169,22 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
                 补证与局部返工过程
               </span>
               {rem?.triggered ? (
-                <span className="text-[11px] rounded px-1.5 py-0.5 border border-sky-500/35 bg-sky-500/10 text-sky-600 dark:text-sky-300 shrink-0">
+                <span className="dl-status-info text-[11.5px] rounded-[5px] px-1.5 py-0.5 border shrink-0 leading-tight">
                   {addedEvIds.length > 0 ? `新增 ${addedEvIds.join(', ')}` : '已检查补证'}
                 </span>
               ) : (
-                <span className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+                <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                   未触发自动补证
                 </span>
               )}
               {budgetExhausted && (
-                <span className="text-[11px] rounded px-1.5 py-0.5 border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300 shrink-0">
+                <span className="dl-status-warn text-[11.5px] rounded-[5px] px-1.5 py-0.5 border shrink-0 leading-tight">
                   预算已耗尽
                 </span>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
               {reusedWorkers.length > 0 && <span>复用：{reusedWorkers.join(', ')}</span>}
               {rerunWorkers.length > 0 && <span>局部重跑：{rerunWorkers.join(', ')}</span>}
               {remainingCalls !== null && (
@@ -245,15 +265,15 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
                               return (
                                 <span
                                   data-testid={`remediation-kind-${act.action_id || idx}`}
-                                  className="inline-flex items-center rounded border px-1.5 py-0.5 text-[10.5px] font-medium shrink-0"
-                                  style={{ borderColor: rk.color, color: rk.color }}
+                                  className="inline-flex items-center rounded-[5px] border px-1.5 py-0.5 text-[11.5px] font-medium shrink-0 leading-tight"
+                                  style={{ borderColor: rk.border, backgroundColor: rk.bg, color: rk.color }}
                                 >
                                   {rk.label}
                                 </span>
                               );
                             })()}
                           </div>
-                          <span className="text-[11px] font-mono" style={{ color: 'var(--dl-text-muted)' }}>
+                          <span className="text-[11.5px] font-mono" style={{ color: 'var(--dl-text-muted)' }}>
                             {act.stage === 'pre_review' ? '审前检查' : act.stage === 'post_review' ? '审后评估' : act.stage || '补证'} · 第 {act.round || 1} 轮
                           </span>
                         </div>
@@ -265,7 +285,7 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
                         )}
 
                         {(beforeIds.length > 0 || afterIds.length > 0) && (
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
                             <span style={{ color: 'var(--dl-text-muted)' }}>证据变化：</span>
                             <span className="font-mono" style={{ color: 'var(--dl-text-secondary)' }}>
                               {beforeIds.join(', ') || '无'}
@@ -281,7 +301,7 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
                                 data-testid={`remediation-added-evidence-${eid}`}
                                 onClick={(e) => onInspectEvidence(run.conversation_id, eid, run.run_id, e.currentTarget)}
                                 className="dl-interactive rounded border px-1.5 py-0.5 font-mono font-semibold hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
-                                style={{ borderColor: 'rgba(14, 165, 233, 0.45)', color: 'var(--dl-accent)' }}
+                                style={{ borderColor: 'var(--dl-status-info-border)', color: 'var(--dl-status-info)' }}
                               >
                                 新增 [{eid}]
                               </button>
@@ -292,7 +312,7 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
                         {((act.reused_workers && act.reused_workers.length > 0) ||
                           (act.rerun_workers && act.rerun_workers.length > 0) ||
                           (act.failed_rework_workers && act.failed_rework_workers.length > 0)) && (
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
                             {act.reused_workers && act.reused_workers.length > 0 && (
                               <span>直接复用分析角色：{act.reused_workers.join('、')}</span>
                             )}
@@ -300,7 +320,7 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
                               <span>仅局部重跑受影响角色：{act.rerun_workers.join('、')}</span>
                             )}
                             {act.failed_rework_workers && act.failed_rework_workers.length > 0 && (
-                              <span className="text-rose-500">返工未完成角色：{act.failed_rework_workers.join('、')}</span>
+                              <span style={{ color: 'var(--dl-status-err)' }}>返工未完成角色：{act.failed_rework_workers.join('、')}</span>
                             )}
                           </div>
                         )}
@@ -311,8 +331,8 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
                             {(act.added_facts || []).map((af) => (
                               <div
                                 key={`add-${af.fact_id}`}
-                                className="rounded border px-2 py-1 text-[11px] break-words"
-                                style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+                                className="rounded px-2 py-1 text-[11.5px] break-words"
+                                style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-secondary)' }}
                               >
                                 <span className="font-mono font-semibold mr-1" style={{ color: 'var(--dl-text)' }}>
                                   新增事实 {af.fact_id}
@@ -324,10 +344,10 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
                             {(act.relocated_facts || []).map((rf) => (
                               <div
                                 key={`reloc-${rf.fact_id}`}
-                                className="rounded border px-2 py-1 text-[11px] break-words"
-                                style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+                                className="rounded px-2 py-1 text-[11.5px] break-words"
+                                style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-secondary)' }}
                               >
-                                <span className="font-mono font-semibold mr-1" style={{ color: '#7c3aed' }}>
+                                <span className="font-mono font-semibold mr-1" style={{ color: 'var(--dl-text)' }}>
                                   同轮重定位 {rf.fact_id}
                                 </span>
                                 {rf.evidence_id && (
@@ -368,19 +388,19 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
                       const hasPriorFailures = Boolean(t.prior_failures && t.prior_failures.length > 0);
                       const isDone = t.status === 'done';
                       let statusBadge = '已完成（复用）';
-                      let badgeColor = '#059669';
+                      let badgeColor = 'var(--dl-status-ok)';
                       if (!isDone) {
                         statusBadge = `当前未通过（${t.status || 'failed'}）`;
-                        badgeColor = '#e11d48';
+                        badgeColor = 'var(--dl-status-err)';
                       } else if (hasPriorFailures && t.reworked) {
                         statusBadge = '历史首次失败 → 返工后已恢复';
-                        badgeColor = '#0284c7';
+                        badgeColor = 'var(--dl-status-info)';
                       } else if (t.reworked) {
                         statusBadge = '补证后局部返工完成';
-                        badgeColor = '#0284c7';
+                        badgeColor = 'var(--dl-status-info)';
                       } else if (hasPriorFailures) {
                         statusBadge = '曾发生失败 → 重试后完成';
-                        badgeColor = '#d97706';
+                        badgeColor = 'var(--dl-status-warn)';
                       }
 
                       return (
@@ -395,7 +415,7 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
                               <span className="font-mono mr-1.5">任务 {t.task_id}</span>
                               {t.name}
                             </span>
-                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold shrink-0" style={{ color: badgeColor }}>
+                            <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold shrink-0" style={{ color: badgeColor }}>
                               {isDone ? (
                                 <CheckCircle2 className="h-3 w-3 shrink-0" />
                               ) : (
@@ -405,14 +425,13 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
                             </span>
                           </div>
                           {(t.rework_reason || (!isDone && t.reason)) && (
-                            <div className="text-[11px] break-words" style={{ color: 'var(--dl-text-secondary)' }}>
+                            <div className="text-[11.5px] break-words" style={{ color: 'var(--dl-text-secondary)' }}>
                               {!isDone && t.reason ? `当前失败原因：${t.reason}` : `返工说明：${t.rework_reason}`}
                             </div>
                           )}
                           {hasPriorFailures && (
                             <div
-                              className="rounded border px-2 py-1 text-[11px] break-words"
-                              style={{ borderColor: 'rgba(245, 158, 11, 0.35)', backgroundColor: 'rgba(245, 158, 11, 0.08)', color: 'var(--dl-text-secondary)' }}
+                              className="dl-status-warn rounded border px-2 py-1 text-[11.5px] break-words"
                             >
                               历史首次失败记录（已通过后续返工恢复，不代表当前失败）：
                               {t.prior_failures!.map((pf) => pf.reason || pf.status || '执行失败').join('；')}
@@ -451,7 +470,7 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
                 上下文保护与 Token 观测（区分估算值与实测值）
               </span>
             </div>
-            <span className="text-[11px] font-mono" style={{ color: 'var(--dl-text-muted)' }}>
+            <span className="text-[11.5px] font-mono" style={{ color: 'var(--dl-text-muted)' }}>
               预算检查 {ctxEntries.length} 次 · 模型调用 {telemetry.length} 次
             </span>
           </button>
@@ -465,7 +484,7 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
               {/* Estimated Context Guard Entries */}
               <div className="space-y-1.5">
                 <div className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-warn)' }} />
                   <span>程序发送前上下文估算（估算 tokens，非服务端账单实测）</span>
                 </div>
                 {ctxEntries.length > 0 ? (
@@ -486,8 +505,8 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
                           </span>
                         </div>
                         <span
-                          className="text-[11px] font-medium shrink-0"
-                          style={{ color: cg.degraded ? '#d97706' : '#059669' }}
+                          className="text-[11.5px] font-medium shrink-0"
+                          style={{ color: cg.degraded ? 'var(--dl-status-warn)' : 'var(--dl-status-ok)' }}
                         >
                           {cg.degraded
                             ? `已降级裁剪（${(cg.degradation_steps || []).join('、') || '压缩上下文'}）`
@@ -506,7 +525,7 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
               {/* Actual Server-Reported Tokens */}
               <div className="space-y-1.5">
                 <div className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-                  <Activity className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                  <Activity className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-ok)' }} />
                   <span>模型服务端返回实测 Token（实测 prompt / completion tokens）</span>
                 </div>
                 {telemetry.length > 0 ? (

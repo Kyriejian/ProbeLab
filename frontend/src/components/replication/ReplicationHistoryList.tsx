@@ -1,6 +1,7 @@
 import React from 'react';
 import { Clock, Database, GitCompare, History, ShieldCheck } from 'lucide-react';
 import type { ReplicationRunItem } from '../../types';
+import { EmptyState } from '../ui';
 import { VERDICT_META, formatTimestamp, shortHash, shortPaperName } from './replicationUiHelpers';
 
 interface Props {
@@ -22,15 +23,15 @@ export const ReplicationHistoryList: React.FC<Props> = ({
     return (
       <div
         data-testid="replication-empty-history"
-        className="dl-card rounded-2xl p-5 text-center space-y-2"
+        className="h-full rounded-[10px] flex items-center justify-center p-4"
+        style={{ backgroundColor: 'var(--dl-wash-bg)' }}
       >
-        <History className="h-6 w-6 mx-auto opacity-50" style={{ color: 'var(--dl-text-muted)' }} />
-        <div className="text-[13.5px] font-medium" style={{ color: 'var(--dl-text)' }}>
-          当前项目暂无复算运行记录
-        </div>
-        <p className="text-[12px] leading-relaxed" style={{ color: 'var(--dl-text-muted)' }}>
-          点击上方「离线运行已验证案例」可在隔离目录内真实复算 Horst (2022) 企鹅数据，或通过「自定义复算」上传自有数值表（PCA / Pearson）。本工具不宣称任意论文皆可自动复现。
-        </p>
+        <EmptyState
+          compact
+          icon={<History className="h-5 w-5" />}
+          title="当前项目暂无复算运行记录"
+          description="点击上方「离线运行已验证案例」可在隔离目录内真实复算 Horst (2022) 企鹅数据，或通过「自定义复算」上传自有数值表（PCA / Pearson）。"
+        />
       </div>
     );
   }
@@ -41,7 +42,7 @@ export const ReplicationHistoryList: React.FC<Props> = ({
         <span className="text-[12px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
           同项目复算历史（{runs.length} 次）
         </span>
-        <span className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+        <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
           点击切换详情 / 勾选对比
         </span>
       </div>
@@ -59,7 +60,7 @@ export const ReplicationHistoryList: React.FC<Props> = ({
             key={run.id}
             data-testid="replication-run-card"
             data-run-id={run.id}
-            className="dl-card rounded-2xl p-3 space-y-2 transition cursor-pointer min-w-0"
+            className="dl-card dl-interactive rounded-lg p-3 space-y-2 cursor-pointer min-w-0"
             style={{
               borderColor: selected ? 'var(--dl-accent)' : meta.borderColor,
               backgroundColor: selected ? 'var(--dl-accent-soft)' : undefined,
@@ -71,7 +72,7 @@ export const ReplicationHistoryList: React.FC<Props> = ({
                 <div className="text-[13px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
                   {shortPaperName(run.paper_ref)}
                 </div>
-                <div className="text-[11px] font-mono truncate mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
+                <div className="text-[11.5px] font-mono truncate mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
                   {run.id}
                 </div>
               </div>
@@ -83,7 +84,7 @@ export const ReplicationHistoryList: React.FC<Props> = ({
                   e.stopPropagation();
                   onToggleCompareId(run.id);
                 }}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] shrink-0 transition hover:bg-[var(--dl-hover)]"
+                className="dl-interactive inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11.5px] shrink-0 hover:bg-[var(--dl-hover)]"
                 style={{
                   borderColor: inCompare ? 'var(--dl-accent)' : 'var(--dl-border)',
                   backgroundColor: inCompare ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
@@ -95,47 +96,41 @@ export const ReplicationHistoryList: React.FC<Props> = ({
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span className={`inline-flex items-center px-2 py-0.5 rounded-full border font-medium ${meta.badgeClass}`}>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+              <span className={`inline-flex items-center px-1.5 py-0.5 rounded-[5px] border font-medium leading-tight ${meta.badgeClass}`}>
                 {meta.shortLabel}
               </span>
-              <span
-                className="inline-flex items-center px-2 py-0.5 rounded-full border font-mono uppercase"
-                style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)', backgroundColor: 'var(--dl-subtle)' }}
-              >
+              <span className="dl-pill-quiet inline-flex items-center px-1.5 py-0.5 rounded-[5px] font-mono uppercase leading-tight">
                 {run.effective_method || run.method}
               </span>
               {run.offline_cache && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border bg-teal-500/14 text-teal-300 border-teal-500/35">
+                <span className="dl-status-ok inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] border leading-tight">
                   <ShieldCheck className="h-3 w-3 shrink-0" /> 离线缓存
                 </span>
               )}
               {run.legacy && (
-                <span
-                  className="inline-flex items-center px-2 py-0.5 rounded-full border"
-                  style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-muted)' }}
-                >
+                <span className="dl-pill-quiet inline-flex items-center px-1.5 py-0.5 rounded-[5px] leading-tight">
                   旧版记录
                 </span>
               )}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
-              <span className="inline-flex items-center gap-1 min-w-0 truncate">
+              <span className="inline-flex items-center gap-1 min-w-0 truncate dl-tabular">
                 <Database className="h-3 w-3 shrink-0 opacity-70" />
                 <span>
                   n={used || '—'}
                   {targetVal ? ` · 目标 ${targetVal}${unit}` : ''}
                 </span>
               </span>
-              <span className="inline-flex items-center gap-1 font-mono text-[11px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+              <span className="inline-flex items-center gap-1 font-mono dl-tabular text-[11.5px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
                 <Clock className="h-3 w-3 shrink-0" />
                 <span>{formatTimestamp(run.created_at)}</span>
               </span>
             </div>
 
             {run.data_sha256 && (
-              <div className="text-[10.5px] font-mono truncate" style={{ color: 'var(--dl-text-muted)' }}>
+              <div className="text-[11.5px] font-mono truncate" style={{ color: 'var(--dl-text-muted)' }}>
                 数据 SHA-256：{shortHash(run.data_sha256, 16)}…
               </div>
             )}

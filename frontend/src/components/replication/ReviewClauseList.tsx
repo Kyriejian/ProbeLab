@@ -70,21 +70,21 @@ const BINDING_MODE_ZH: Record<string, string> = {
 const NUMERIC_STATUS_META: Record<string, { label: string; border: string; bg: string; text: string }> = {
   consistent: {
     label: '数值相符',
-    border: 'rgba(16, 185, 129, 0.4)',
-    bg: 'rgba(16, 185, 129, 0.1)',
-    text: '#059669',
+    border: 'var(--dl-status-ok-border)',
+    bg: 'var(--dl-status-ok-bg)',
+    text: 'var(--dl-status-ok)',
   },
   conflict: {
     label: '数值冲突',
-    border: 'rgba(244, 63, 94, 0.45)',
-    bg: 'rgba(244, 63, 94, 0.1)',
-    text: '#e11d48',
+    border: 'var(--dl-status-err-border)',
+    bg: 'var(--dl-status-err-bg)',
+    text: 'var(--dl-status-err)',
   },
   insufficient: {
     label: '资料不足',
-    border: 'rgba(245, 158, 11, 0.42)',
-    bg: 'rgba(245, 158, 11, 0.1)',
-    text: '#d97706',
+    border: 'var(--dl-status-warn-border)',
+    bg: 'var(--dl-status-warn-bg)',
+    text: 'var(--dl-status-warn)',
   },
 };
 
@@ -92,32 +92,32 @@ function verdictTone(verdict: string) {
   const v = (verdict || '').toUpperCase();
   if (v === 'PASS') {
     return {
-      border: 'rgba(16, 185, 129, 0.35)',
-      bg: 'rgba(16, 185, 129, 0.1)',
-      text: '#059669',
+      border: 'var(--dl-status-ok-border)',
+      bg: 'var(--dl-status-ok-bg)',
+      text: 'var(--dl-status-ok)',
       Icon: CheckCircle2,
     };
   }
   if (v === 'BLOCKED') {
     return {
-      border: 'rgba(244, 63, 94, 0.4)',
-      bg: 'rgba(244, 63, 94, 0.1)',
-      text: '#e11d48',
+      border: 'var(--dl-status-err-border)',
+      bg: 'var(--dl-status-err-bg)',
+      text: 'var(--dl-status-err)',
       Icon: ShieldAlert,
     };
   }
   if (v === 'REVISE' || v === 'UNAUDITED') {
     return {
-      border: 'rgba(245, 158, 11, 0.42)',
-      bg: 'rgba(245, 158, 11, 0.1)',
-      text: '#d97706',
+      border: 'var(--dl-status-warn-border)',
+      bg: 'var(--dl-status-warn-bg)',
+      text: 'var(--dl-status-warn)',
       Icon: AlertTriangle,
     };
   }
   return {
-    border: 'rgba(245, 158, 11, 0.42)',
-    bg: 'rgba(245, 158, 11, 0.1)',
-    text: '#d97706',
+    border: 'var(--dl-status-warn-border)',
+    bg: 'var(--dl-status-warn-bg)',
+    text: 'var(--dl-status-warn)',
     Icon: HelpCircle,
   };
 }
@@ -159,7 +159,7 @@ const NumericFieldCard: React.FC<{
           {field.target || '未命名指标'}
         </span>
         <span
-          className="inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-semibold shrink-0"
+          className="inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11.5px] font-semibold shrink-0"
           style={{ borderColor: st.border, backgroundColor: st.bg, color: st.text }}
         >
           {field.status_label || st.label}
@@ -197,7 +197,7 @@ const NumericFieldCard: React.FC<{
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+      <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
         {field.source_evidence_id && (
           <button
             type="button"
@@ -244,7 +244,7 @@ const IndependentNumericSection: React.FC<{
           <Calculator className="h-3.5 w-3.5 shrink-0" style={{ color: meta.text }} />
           <span>独立数值核对：{check.overall_label || meta.label}</span>
         </div>
-        <span className="text-[11px] font-mono" style={{ color: 'var(--dl-text-secondary)' }}>
+        <span className="text-[11.5px] font-mono" style={{ color: 'var(--dl-text-secondary)' }}>
           核对 {check.fields_checked ?? fields.length} 项（相符 {check.fields_consistent ?? 0} · 冲突 {check.fields_conflict ?? 0} · 资料不足 {check.fields_insufficient ?? 0}）
         </span>
       </div>
@@ -269,13 +269,13 @@ const IndependentNumericSection: React.FC<{
 
       {comparisons.length > 0 && (
         <div className="space-y-1">
-          <div className="text-[11px] font-medium" style={{ color: 'var(--dl-text)' }}>
+          <div className="text-[11.5px] font-medium" style={{ color: 'var(--dl-text)' }}>
             有方向对比
           </div>
           {comparisons.map((cmp, idx) => (
             <div
               key={idx}
-              className="rounded border px-2 py-1 text-[11px] break-words"
+              className="rounded border px-2 py-1 text-[11.5px] break-words"
               style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)', color: 'var(--dl-text-secondary)' }}
             >
               {cmp.direction ? `${cmp.direction}：` : ''}
@@ -288,7 +288,7 @@ const IndependentNumericSection: React.FC<{
       )}
 
       {limitations.length > 0 && (
-        <ul className="list-disc pl-4 space-y-0.5 text-[11px]" style={{ color: 'var(--dl-text-secondary)' }}>
+        <ul className="list-disc pl-4 space-y-0.5 text-[11.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
           {limitations.map((lim, i) => (
             <li key={i} className="break-words">
               {lim}
@@ -299,7 +299,7 @@ const IndependentNumericSection: React.FC<{
 
       <div
         data-testid="numeric-scope-disclaimer"
-        className="rounded border px-2 py-1 text-[11px] leading-relaxed break-words"
+        className="rounded border px-2 py-1 text-[11.5px] leading-relaxed break-words"
         style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)', color: 'var(--dl-text-muted)' }}
       >
         边界声明：
@@ -348,7 +348,7 @@ export const ReviewClauseList: React.FC<Props> = ({
         <div className="font-medium" style={{ color: 'var(--dl-text)' }}>
           第 {round} 轮逐条结论核查（总裁定：{verdictLabel}）
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+        <div className="flex flex-wrap items-center gap-2 text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
           {modelVerdict && modelVerdict !== verdict && (
             <span>
               模型原判 {modelVerdict} → 规则门控后 {verdict}
@@ -364,8 +364,8 @@ export const ReviewClauseList: React.FC<Props> = ({
           data-testid="historical-reaudit-banner"
           className="rounded-lg border px-3 py-2 text-[11.5px] leading-relaxed break-words"
           style={{
-            borderColor: 'rgba(245, 158, 11, 0.45)',
-            backgroundColor: 'rgba(245, 158, 11, 0.08)',
+            borderColor: 'var(--dl-status-warn-border)',
+            backgroundColor: 'var(--dl-status-warn-bg)',
             color: 'var(--dl-text)',
           }}
         >
@@ -414,7 +414,7 @@ export const ReviewClauseList: React.FC<Props> = ({
               data-clause-verdict={effectiveDisplayVerdict}
               data-historical-verdict={chk.historical_verdict || chk.verdict}
               data-reaudit-status={chk.reaudit_status || 'current_g4'}
-              className="rounded-xl border overflow-hidden min-w-0"
+              className="rounded-lg border overflow-hidden min-w-0"
               style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
             >
               {/* Compact Default Row */}
@@ -436,7 +436,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                       <span>{chk.item}</span>
                     </div>
                     {!isOpen && effectiveDisplayVerdict !== 'PASS' && (
-                      <div className="text-[11px] break-words" style={{ color: 'var(--dl-text-muted)' }}>
+                      <div className="text-[11.5px] break-words" style={{ color: 'var(--dl-text-muted)' }}>
                         {isReauditedChanged
                           ? `历史原判为「${chk.historical_verdict_label || chk.verdict_label}」，新版复核发现 ${missingParts.length || combinedIssues.length || 1} 处证据缺口 · 点击展开详情`
                           : isLegacyUnaudited
@@ -451,7 +451,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                   {isReauditedChanged && (
                     <span
                       data-testid={`clause-historical-badge-${chk.index}`}
-                      className="inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10.5px] line-through"
+                      className="inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11.5px] line-through"
                       style={{
                         borderColor: 'var(--dl-border)',
                         backgroundColor: 'var(--dl-subtle)',
@@ -464,7 +464,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                   )}
                   <span
                     data-testid={`clause-verdict-badge-${chk.index}`}
-                    className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold"
+                    className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] font-semibold"
                     style={{ borderColor: tone.border, backgroundColor: tone.bg, color: tone.text }}
                   >
                     <ToneIcon className="h-3 w-3 shrink-0" />
@@ -473,7 +473,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                   {inc && incMeta && (
                     <span
                       data-testid={`clause-numeric-badge-${chk.index}`}
-                      className="inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-medium"
+                      className="inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11.5px] font-medium"
                       style={{ borderColor: incMeta.border, backgroundColor: incMeta.bg, color: incMeta.text }}
                       title="仅反映字段级数值一致性，不代表完整研究已通过"
                     >
@@ -487,14 +487,14 @@ export const ReviewClauseList: React.FC<Props> = ({
                         type="button"
                         data-testid={`review-cite-${chk.index}-${eid}`}
                         onClick={(e) => onInspectEvidence(conversationId, eid, runId, e.currentTarget)}
-                        className="dl-interactive rounded-md border px-1.5 py-0.5 text-[11px] font-mono font-semibold hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
+                        className="dl-interactive rounded-md border px-1.5 py-0.5 text-[11.5px] font-mono font-semibold hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
                         style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-accent)' }}
                       >
                         [{eid}]
                       </button>
                     ))
                   ) : (
-                    <span className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+                    <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                       无证据引用
                     </span>
                   )}
@@ -529,7 +529,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                       </div>
                     )}
                     {chk.missing_dimensions && chk.missing_dimensions.length > 0 && (
-                      <div className="text-[11.5px] break-words" style={{ color: '#d97706' }}>
+                      <div className="text-[11.5px] break-words" style={{ color: 'var(--dl-status-warn)' }}>
                         缺失核查维度：{chk.missing_dimensions.join('、')}
                       </div>
                     )}
@@ -541,11 +541,11 @@ export const ReviewClauseList: React.FC<Props> = ({
                       data-testid={`clause-verified-parts-${chk.index}`}
                       className="rounded-lg border p-2.5 space-y-1.5 min-w-0"
                       style={{
-                        borderColor: 'rgba(16, 185, 129, 0.35)',
-                        backgroundColor: 'rgba(16, 185, 129, 0.06)',
+                        borderColor: 'var(--dl-status-ok-border)',
+                        backgroundColor: 'var(--dl-status-ok-bg)',
                       }}
                     >
-                      <div className="text-[11.5px] font-semibold flex items-center gap-1.5" style={{ color: '#059669' }}>
+                      <div className="text-[11.5px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-status-ok)' }}>
                         <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                         <span>已核实的部分（{verifiedParts.length} 项）</span>
                       </div>
@@ -563,7 +563,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                               <div className="break-words leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
                                 {vp.detail}
                               </div>
-                              <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                              <div className="flex flex-wrap items-center gap-1 text-[11.5px]">
                                 {(vp.evidence_ids || []).map((eid) => (
                                   <button
                                     key={`vp-${chk.index}-${vi}-${eid}`}
@@ -600,13 +600,13 @@ export const ReviewClauseList: React.FC<Props> = ({
                       data-testid={`clause-missing-parts-${chk.index}`}
                       className="rounded-lg border p-2.5 space-y-1.5 min-w-0"
                       style={{
-                        borderColor: missingParts.length > 0 ? 'rgba(245, 158, 11, 0.42)' : 'var(--dl-border)',
-                        backgroundColor: missingParts.length > 0 ? 'rgba(245, 158, 11, 0.06)' : 'var(--dl-card)',
+                        borderColor: missingParts.length > 0 ? 'var(--dl-status-warn-border)' : 'var(--dl-border)',
+                        backgroundColor: missingParts.length > 0 ? 'var(--dl-status-warn-bg)' : 'var(--dl-card)',
                       }}
                     >
                       <div
                         className="text-[11.5px] font-semibold flex items-center gap-1.5"
-                        style={{ color: missingParts.length > 0 ? '#d97706' : 'var(--dl-text)' }}
+                        style={{ color: missingParts.length > 0 ? 'var(--dl-status-warn)' : 'var(--dl-text)' }}
                       >
                         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                         <span>仍缺的材料（{missingParts.length} 项）</span>
@@ -626,7 +626,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                                 {mp.detail}
                               </div>
                               {mp.required_material && (
-                                <div className="break-words text-[11px]" style={{ color: '#d97706' }}>
+                                <div className="break-words text-[11.5px]" style={{ color: 'var(--dl-status-warn)' }}>
                                   待补材料与核对方向：{mp.required_material}
                                 </div>
                               )}
@@ -652,7 +652,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                       <span className="text-[11.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                         模型原始意见与证据绑定
                       </span>
-                      <span className="text-[11px] font-mono" style={{ color: 'var(--dl-text-secondary)' }}>
+                      <span className="text-[11.5px] font-mono" style={{ color: 'var(--dl-text-secondary)' }}>
                         模型原判：{MODEL_JUDGMENT_ZH[chk.model_judgment || chk.model_verdict || ''] || chk.model_verdict || '未记录'}
                         {chk.model_verdict ? ` (${chk.model_verdict})` : ''}
                       </span>
@@ -678,7 +678,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                               key={`map-${chk.index}-${eid}`}
                               type="button"
                               onClick={(e) => onInspectEvidence(conversationId, eid, runId, e.currentTarget)}
-                              className="dl-interactive rounded border px-1.5 py-0.5 text-[11px] font-mono font-semibold hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
+                              className="dl-interactive rounded border px-1.5 py-0.5 text-[11.5px] font-mono font-semibold hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
                               style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-accent)' }}
                             >
                               [{eid}]
@@ -695,7 +695,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                         {chk.fact_details.map((fd) => (
                           <div
                             key={fd.fact_id}
-                            className="rounded border px-2 py-1 text-[11px] break-words"
+                            className="rounded border px-2 py-1 text-[11.5px] break-words"
                             style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
                           >
                             <span className="font-mono font-semibold mr-1" style={{ color: 'var(--dl-text)' }}>
@@ -710,7 +710,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                     )}
 
                     {chk.locators && chk.locators.length > 0 && (
-                      <div className="text-[11px] font-mono break-all" style={{ color: 'var(--dl-text-muted)' }}>
+                      <div className="text-[11.5px] font-mono break-all" style={{ color: 'var(--dl-text-muted)' }}>
                         证据定位：{chk.locators.join(' · ')}
                       </div>
                     )}
@@ -747,7 +747,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                             : `规则门控最终裁定：${chk.verdict_label}`}
                       </span>
                       {chk.rule_verdict && !isReauditedChanged && !isLegacyUnaudited && (
-                        <span className="text-[11px]" style={{ color: tone.text }}>
+                        <span className="text-[11.5px]" style={{ color: tone.text }}>
                           {RULE_VERDICT_ZH[chk.rule_verdict] || chk.rule_verdict}
                         </span>
                       )}

@@ -64,17 +64,17 @@ export const BoardCardView: React.FC<Props> = ({
       data-card-id={card.id}
       data-exec-state={execState}
       data-source-kind={card.source_kind || 'manual'}
-      className="dl-card rounded-2xl p-3 space-y-2.5 transition hover:border-[var(--dl-border-strong)] min-w-0"
+      className="dl-card rounded-lg p-3 space-y-2 transition-colors hover:border-[var(--dl-border-strong)] min-w-0"
       style={{
         borderColor:
           card.source_state === 'stale_version' || card.source_state === 'missing_plan'
-            ? 'rgba(217,119,6,0.4)'
+            ? 'var(--dl-status-warn-border)'
             : execState === 'retryable' || execState === 'stopped'
-              ? 'rgba(225,29,72,0.35)'
+              ? 'var(--dl-status-err-border)'
               : execState === 'waiting_review'
-                ? 'rgba(217,119,6,0.35)'
+                ? 'var(--dl-status-warn-border)'
                 : execState === 'passed'
-                  ? 'rgba(16,185,129,0.32)'
+                  ? 'var(--dl-status-ok-border)'
                   : undefined,
       }}
     >
@@ -88,50 +88,49 @@ export const BoardCardView: React.FC<Props> = ({
           aria-label={`移除卡片 ${card.title}`}
           onClick={onDeleteCard}
           disabled={isBusy || Boolean(card.running)}
-          className="p-1 rounded-md opacity-45 hover:opacity-100 hover:text-rose-400 transition shrink-0 disabled:opacity-25"
+          className="dl-interactive p-1 rounded-md opacity-45 hover:opacity-100 hover:bg-[var(--dl-status-err-bg)] hover:text-[var(--dl-status-err)] shrink-0 disabled:opacity-25"
           title={card.running ? '运行中的卡片暂不可移除' : '移除看板卡片'}
         >
           <Trash2 className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      {/* Crisp Status + Source + Engine Badges (no duplicates) */}
-      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium border ${execMeta.badgeClass}`}>
-          {card.running && <Loader2 className="h-3 w-3 animate-spin shrink-0" />}
+      {/* Quiet status dot + source + engine meta row */}
+      <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+        <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] font-medium border leading-tight ${execMeta.badgeClass}`}>
+          {card.running ? (
+            <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+          ) : (
+            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: execMeta.dotColor }} />
+          )}
           <span>{execMeta.label}</span>
-          {card.running && <span className="font-mono">{card.elapsed_s || 0}s</span>}
+          {card.running && <span className="font-mono dl-tabular">{card.elapsed_s || 0}s</span>}
         </span>
 
-        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${srcBadge.badgeClass}`}>
+        <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] border leading-tight ${srcBadge.badgeClass}`}>
           {isPlanCard && <FileCheck2 className="h-3 w-3 shrink-0" />}
           <span>{srcBadge.label}</span>
         </span>
 
         <span
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border"
-          style={{
-            backgroundColor: 'var(--dl-subtle)',
-            borderColor: 'var(--dl-border)',
-            color: 'var(--dl-text-secondary)',
-          }}
+          className="dl-pill-quiet inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] leading-tight"
         >
           {card.runtime_kind === 'cli' ? (
-            <Terminal className="h-3 w-3 text-indigo-300 shrink-0" />
+            <Terminal className="h-3 w-3 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
           ) : (
-            <Cpu className="h-3 w-3 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+            <Cpu className="h-3 w-3 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
           )}
           <span className="truncate max-w-[130px]">{card.agent_label || card.engine_id}</span>
         </span>
 
         {card.isolated && (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border bg-violet-500/14 text-violet-300 border-violet-500/35">
+          <span className="dl-pill-quiet inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] border leading-tight" style={{ borderColor: 'var(--dl-border)' }}>
             <EyeOff className="h-3 w-3 shrink-0" /> 盲审隔离
           </span>
         )}
 
         {card.needs_input && (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border bg-amber-500/16 text-amber-300 border-amber-500/35 font-medium">
+          <span className="dl-status-warn inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] border font-medium leading-tight">
             待审批
           </span>
         )}
@@ -140,8 +139,8 @@ export const BoardCardView: React.FC<Props> = ({
       {/* Prerequisite Dependencies with human-readable Titles */}
       {deps.length > 0 && (
         <div
-          className="rounded-xl border px-2.5 py-2 space-y-1 text-[11.5px]"
-          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+          className="rounded-md px-2.5 py-2 space-y-1 text-[11.5px]"
+          style={{ backgroundColor: 'var(--dl-wash-bg)' }}
         >
           <div className="font-medium" style={{ color: 'var(--dl-text-muted)' }}>
             前置依赖
@@ -150,9 +149,9 @@ export const BoardCardView: React.FC<Props> = ({
             {deps.map((dep) => (
               <div key={dep.id} className="flex items-start gap-1.5 min-w-0">
                 {dep.passed ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-300 shrink-0 mt-0.5" />
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 mt-0.5" style={{ color: 'var(--dl-status-ok)' }} />
                 ) : (
-                  <Circle className="h-3.5 w-3.5 text-amber-300 shrink-0 mt-0.5" />
+                  <Circle className="h-3.5 w-3.5 shrink-0 mt-0.5" style={{ color: 'var(--dl-status-warn)' }} />
                 )}
                 <span
                   className="break-words leading-snug"
@@ -168,7 +167,7 @@ export const BoardCardView: React.FC<Props> = ({
 
       {/* Failure Reason */}
       {card.last_run_error && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-[12px] text-rose-300 flex items-start gap-1.5 break-words">
+        <div className="dl-status-err rounded-md border px-2.5 py-1.5 text-[12px] flex items-start gap-1.5 break-words">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
           <span className="min-w-0">{card.last_run_error}</span>
         </div>
@@ -177,10 +176,9 @@ export const BoardCardView: React.FC<Props> = ({
       {/* Review Notes (Rework / Passed feedback) */}
       {card.review_notes && (
         <div
-          className="rounded-xl border px-2.5 py-1.5 text-[12px] break-words"
+          className="rounded-md px-2.5 py-1.5 text-[12px] break-words"
           style={{
-            borderColor: execState === 'retryable' ? 'rgba(225,29,72,0.3)' : 'var(--dl-border)',
-            backgroundColor: execState === 'retryable' ? 'rgba(225,29,72,0.06)' : 'var(--dl-subtle)',
+            backgroundColor: execState === 'retryable' ? 'var(--dl-status-err-bg)' : 'var(--dl-wash-bg)',
             color: 'var(--dl-text-secondary)',
           }}
         >
@@ -189,7 +187,7 @@ export const BoardCardView: React.FC<Props> = ({
           </span>
           {card.review_notes}
           {isPlanCard && card.max_review_cycles ? (
-            <span className="ml-1.5 font-mono text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+            <span className="ml-1.5 font-mono dl-tabular text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
               ({card.review_cycles || 0}/{card.max_review_cycles})
             </span>
           ) : null}
@@ -235,7 +233,7 @@ export const BoardCardView: React.FC<Props> = ({
                 ? '填写打回返工意见（记录在方案审阅门控中，需修改后重跑）…'
                 : '输入返工意见，将发回该卡片绑定线程重跑…'
             }
-            className="w-full rounded-xl border px-2.5 py-1.5 text-[12.5px] outline-none resize-none"
+            className="w-full rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none resize-none"
             style={{
               backgroundColor: 'var(--dl-subtle)',
               borderColor: 'var(--dl-border-strong)',
@@ -246,8 +244,7 @@ export const BoardCardView: React.FC<Props> = ({
             <button
               type="button"
               onClick={onToggleRework}
-              className="px-2.5 py-1 rounded-lg text-[12px] hover:bg-[var(--dl-hover)]"
-              style={{ color: 'var(--dl-text-muted)' }}
+              className="dl-btn dl-btn-sm dl-btn-ghost"
             >
               取消
             </button>
@@ -258,7 +255,7 @@ export const BoardCardView: React.FC<Props> = ({
                 if (isPlanCard) onReviewCard(false, reworkText.trim());
                 else onSendManualFeedback();
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12px] font-medium text-white bg-rose-600 hover:bg-rose-500 disabled:opacity-45"
+              className="dl-btn dl-btn-sm dl-btn-danger"
             >
               <Send className="h-3 w-3" />
               <span>{isPlanCard ? '确认打回返工' : '发送返工重跑'}</span>
@@ -268,14 +265,14 @@ export const BoardCardView: React.FC<Props> = ({
       )}
 
       {/* Action Footer */}
-      <div className="pt-2 border-t flex flex-wrap items-center gap-1.5" style={{ borderColor: 'var(--dl-border)' }}>
+      <div className="pt-2 border-t flex flex-wrap items-center gap-1.5" style={{ borderColor: 'var(--dl-border-soft)' }}>
         {col === 'todo' && (
           <button
             type="button"
             disabled={isBusy || !card.can_run}
             title={!card.can_run ? card.run_disabled_reason || '当前不可启动' : undefined}
             onClick={onRunCard}
-            className="dl-interactive dl-btn-primary inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12px] font-medium disabled:opacity-40 disabled:cursor-not-allowed"
+            className="dl-btn dl-btn-sm dl-btn-primary"
           >
             {isBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
             <span>{showRetryLabel ? '重试执行' : '启动执行'}</span>
@@ -286,8 +283,7 @@ export const BoardCardView: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => onOpenConversation(card.conversation_id)}
-            className="dl-interactive inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[12px] hover:bg-[var(--dl-hover)]"
-            style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+            className="dl-btn dl-btn-sm dl-btn-outline"
           >
             <ExternalLink className="h-3 w-3 shrink-0" />
             <span>回看执行证据</span>
@@ -298,8 +294,7 @@ export const BoardCardView: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => onOpenPlan(card.plan_id!)}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[12px] hover:bg-[var(--dl-hover)]"
-            style={{ color: 'var(--dl-text-secondary)' }}
+            className="dl-btn dl-btn-sm dl-btn-ghost"
           >
             <FileCheck2 className="h-3 w-3 shrink-0" />
             <span>查看方案</span>
@@ -313,7 +308,8 @@ export const BoardCardView: React.FC<Props> = ({
               disabled={isBusy || (isPlanCard && !card.can_review)}
               title={isPlanCard && !card.can_review ? card.review_disabled_reason || '当前不可审阅' : undefined}
               onClick={onToggleRework}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-300 text-[12px] hover:bg-rose-500/18 disabled:opacity-40"
+              className="dl-btn dl-btn-sm dl-btn-danger-ghost border"
+              style={{ borderColor: 'var(--dl-status-err-border)' }}
             >
               <RotateCcw className="h-3 w-3" />
               <span>打回返工</span>
@@ -326,7 +322,7 @@ export const BoardCardView: React.FC<Props> = ({
                 if (isPlanCard) onReviewCard(true, '看板审阅确认通过');
                 else onMoveManualCard('done');
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[12px] font-medium disabled:opacity-40"
+              className="dl-btn dl-btn-sm dl-btn-primary"
             >
               <CheckCircle2 className="h-3 w-3" />
               <span>{isPlanCard ? '审阅通过' : '接受完成'}</span>
@@ -339,8 +335,7 @@ export const BoardCardView: React.FC<Props> = ({
             type="button"
             disabled={isBusy}
             onClick={() => onMoveManualCard('todo')}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[12px] hover:bg-[var(--dl-hover)]"
-            style={{ color: 'var(--dl-text-muted)' }}
+            className="dl-btn dl-btn-sm dl-btn-ghost"
           >
             <Clock className="h-3 w-3" />
             <span>放回待办</span>

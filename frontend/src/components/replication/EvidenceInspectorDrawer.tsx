@@ -29,32 +29,32 @@ const VERIFY_BADGE: Record<
 > = {
   verified: {
     label: '已重算校验一致',
-    border: 'rgba(16, 185, 129, 0.4)',
-    bg: 'rgba(16, 185, 129, 0.1)',
+    border: 'var(--dl-status-ok-border)',
+    bg: 'var(--dl-status-ok-bg)',
     icon: 'ok',
   },
   changed: {
     label: '文件已变更（校验失败）',
-    border: 'rgba(244, 63, 94, 0.4)',
-    bg: 'rgba(244, 63, 94, 0.1)',
+    border: 'var(--dl-status-err-border)',
+    bg: 'var(--dl-status-err-bg)',
     icon: 'err',
   },
   missing: {
     label: '文件已缺失',
-    border: 'rgba(244, 63, 94, 0.4)',
-    bg: 'rgba(244, 63, 94, 0.1)',
+    border: 'var(--dl-status-err-border)',
+    bg: 'var(--dl-status-err-bg)',
     icon: 'err',
   },
   unverified_legacy: {
     label: '旧记录字段不足（未核实）',
-    border: 'rgba(245, 158, 11, 0.4)',
-    bg: 'rgba(245, 158, 11, 0.1)',
+    border: 'var(--dl-status-warn-border)',
+    bg: 'var(--dl-status-warn-bg)',
     icon: 'warn',
   },
   restricted: {
     label: '受限路径（已拒绝）',
-    border: 'rgba(244, 63, 94, 0.4)',
-    bg: 'rgba(244, 63, 94, 0.1)',
+    border: 'var(--dl-status-err-border)',
+    bg: 'var(--dl-status-err-bg)',
     icon: 'err',
   },
 };
@@ -144,8 +144,7 @@ export const EvidenceInspectorDrawer: React.FC<Props> = ({
         aria-labelledby="evidence-inspector-title"
         data-testid="evidence-inspector-dialog"
         onClick={(e) => e.stopPropagation()}
-        className="dl-card w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl overflow-hidden shadow-2xl"
-        style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border-strong)' }}
+        className="dl-popover w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden"
       >
         {/* Top bar */}
         <div
@@ -198,7 +197,7 @@ export const EvidenceInspectorDrawer: React.FC<Props> = ({
             <div
               role="alert"
               data-testid="evidence-inspector-error"
-              className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-3.5 space-y-1 text-rose-500 dark:text-rose-300"
+              className="dl-status-err rounded-lg border p-3.5 space-y-1"
             >
               <div className="font-semibold flex items-center gap-1.5">
                 <ShieldAlert className="h-4 w-4 shrink-0" />
@@ -212,16 +211,16 @@ export const EvidenceInspectorDrawer: React.FC<Props> = ({
               <div
                 data-testid="evidence-verification-status"
                 data-status={detail.verification_status}
-                className="rounded-xl border p-3 flex flex-wrap items-center justify-between gap-2"
+                className="rounded-lg border p-3 flex flex-wrap items-center justify-between gap-2"
                 style={{ borderColor: badge?.border, backgroundColor: badge?.bg }}
               >
                 <div className="flex items-center gap-2 font-semibold" style={{ color: 'var(--dl-text)' }}>
                   {badge?.icon === 'ok' ? (
-                    <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-500" />
+                    <ShieldCheck className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-status-ok)' }} />
                   ) : badge?.icon === 'warn' ? (
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+                    <AlertTriangle className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-status-warn)' }} />
                   ) : (
-                    <ShieldAlert className="h-4 w-4 shrink-0 text-rose-500" />
+                    <ShieldAlert className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-status-err)' }} />
                   )}
                   <span>{detail.verification_label}</span>
                 </div>
@@ -232,25 +231,25 @@ export const EvidenceInspectorDrawer: React.FC<Props> = ({
 
               {/* Source & Checksum Metadata */}
               <div
-                className="rounded-xl border p-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[12px]"
-                style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                className="rounded-lg p-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[12px]"
+                style={{ backgroundColor: 'var(--dl-wash-bg)' }}
               >
                 <div className="min-w-0">
-                  <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>来源文件（白名单相对路径）</div>
+                  <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>来源文件（白名单相对路径）</div>
                   <div className="font-mono break-all" style={{ color: 'var(--dl-text)' }}>
                     {detail.source_file || '（非文件型工具记录）'}
                   </div>
                 </div>
                 <div className="min-w-0">
-                  <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>实时 SHA-256 / 字节</div>
-                  <div className="font-mono break-all" style={{ color: 'var(--dl-text)' }}>
+                  <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>实时 SHA-256 / 字节</div>
+                  <div className="font-mono dl-tabular break-all" style={{ color: 'var(--dl-text)' }}>
                     {detail.actual_sha256 ? `${detail.actual_sha256.slice(0, 16)}…` : '—'}
                     {detail.actual_bytes != null ? ` (${detail.actual_bytes.toLocaleString()} B)` : ''}
                   </div>
                 </div>
                 {(detail.anchors.pages.length > 0 || detail.anchors.columns.length > 0) && (
                   <div className="sm:col-span-2 min-w-0">
-                    <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>页码 / 列定位</div>
+                    <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>页码 / 列定位</div>
                     <div className="font-mono break-words" style={{ color: 'var(--dl-text)' }}>
                       {detail.anchors.pages.length > 0 && `页码：${detail.anchors.pages.join('、')}`}
                       {detail.anchors.pages.length > 0 && detail.anchors.columns.length > 0 && ' · '}
@@ -260,7 +259,7 @@ export const EvidenceInspectorDrawer: React.FC<Props> = ({
                 )}
                 {Object.keys(detail.input_summary).length > 0 && (
                   <div className="sm:col-span-2 min-w-0">
-                    <div className="text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>已记录工具输入摘要</div>
+                    <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>已记录工具输入摘要</div>
                     <div className="font-mono break-all text-[11.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
                       {JSON.stringify(detail.input_summary)}
                     </div>
@@ -274,8 +273,8 @@ export const EvidenceInspectorDrawer: React.FC<Props> = ({
                   受限只读短摘录（已脱敏）
                 </div>
                 <pre
-                  className="rounded-xl border p-3 text-[11.5px] leading-relaxed whitespace-pre-wrap break-words font-mono max-h-52 overflow-y-auto"
-                  style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text)' }}
+                  className="rounded-lg p-3 text-[11.5px] leading-relaxed whitespace-pre-wrap break-words font-mono max-h-52 overflow-y-auto"
+                  style={{ backgroundColor: 'var(--dl-code-bg)', color: 'var(--dl-text)' }}
                 >
                   {detail.excerpt || '（无可用摘录）'}
                 </pre>
@@ -287,17 +286,16 @@ export const EvidenceInspectorDrawer: React.FC<Props> = ({
                   <div className="text-[12px] font-medium" style={{ color: 'var(--dl-text)' }}>
                     引用 [{detail.evidence_id}] 的独立复核条款（引用存在不等于语义成立）
                   </div>
-                  <div className="space-y-1.5">
+                  <div className="dl-hairline-list rounded-lg overflow-hidden" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
                     {detail.citing_checks.map((chk) => (
                       <div
                         key={chk.index}
-                        className="rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[12px]"
-                        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                        className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[12px]"
                       >
                         <span className="break-words min-w-0 flex-1" style={{ color: 'var(--dl-text)' }}>
                           CHECK {chk.index}：{chk.item}
                           {chk.fact_ids && chk.fact_ids.length > 0 && (
-                            <span className="ml-1.5 font-mono text-[11px]" style={{ color: 'var(--dl-text-muted)' }}>
+                            <span className="ml-1.5 font-mono text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                               (事实 {chk.fact_ids.join(', ')})
                             </span>
                           )}
@@ -314,8 +312,7 @@ export const EvidenceInspectorDrawer: React.FC<Props> = ({
               {/* Evidence Gaps */}
               {detail.evidence_gaps.length > 0 && (
                 <div
-                  className="rounded-xl border p-3 space-y-1"
-                  style={{ borderColor: 'rgba(245, 158, 11, 0.35)', backgroundColor: 'rgba(245, 158, 11, 0.08)' }}
+                  className="dl-status-warn rounded-lg border p-3 space-y-1"
                 >
                   <div className="font-medium text-[12px]" style={{ color: 'var(--dl-text)' }}>
                     证据缺口与核验提醒
