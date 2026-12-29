@@ -12,7 +12,7 @@ import {
   Loader2,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
+  FlaskConical,
 } from 'lucide-react';
 import { api } from '../../api';
 import type { ReplicationRunItem, ResearchRunSummary, RunDiagnosisStep } from '../../types';
@@ -229,7 +229,7 @@ export const ReplicationRunDetail: React.FC<Props> = ({
               className="dl-interactive inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-[12.5px] hover:bg-[var(--dl-hover)] disabled:opacity-45 disabled:cursor-not-allowed"
               style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
             >
-              {launchingResearch ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+              {launchingResearch ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FlaskConical className="h-3.5 w-3.5" />}
               <span>发起多角色证据研究</span>
             </button>
             {run.conversation_id && (

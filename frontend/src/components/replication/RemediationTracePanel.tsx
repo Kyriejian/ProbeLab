@@ -138,7 +138,7 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
             data-testid="remediation-trace-toggle"
             aria-expanded={traceOpen}
             onClick={() => setTraceOpen((v) => !v)}
-            className="w-full px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus:ring-sky-500/60"
+            className="w-full px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
           >
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <span className="shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
@@ -280,7 +280,7 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
                                 type="button"
                                 data-testid={`remediation-added-evidence-${eid}`}
                                 onClick={(e) => onInspectEvidence(run.conversation_id, eid, run.run_id, e.currentTarget)}
-                                className="dl-interactive rounded border px-1.5 py-0.5 font-mono font-semibold hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus:ring-sky-500/60"
+                                className="dl-interactive rounded border px-1.5 py-0.5 font-mono font-semibold hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
                                 style={{ borderColor: 'rgba(14, 165, 233, 0.45)', color: 'var(--dl-accent)' }}
                               >
                                 新增 [{eid}]
@@ -440,7 +440,7 @@ export const RemediationTracePanel: React.FC<Props> = ({ run, onInspectEvidence 
             data-testid="context-guard-toggle"
             aria-expanded={contextOpen}
             onClick={() => setContextOpen((v) => !v)}
-            className="w-full px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus:ring-sky-500/60"
+            className="w-full px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
           >
             <div className="flex items-center gap-2 min-w-0">
               <span className="shrink-0" style={{ color: 'var(--dl-text-muted)' }}>

@@ -9,7 +9,7 @@ import {
   History,
   Loader2,
   Play,
-  Sparkles,
+  Activity,
 } from 'lucide-react';
 import type { MissionSprint, SprintAttempt } from '../../types';
 import {
@@ -74,7 +74,7 @@ export const SprintAttemptHistory: React.FC<Props> = ({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <Sparkles className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+            <Activity className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
             <h2 className="text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
               执行与尝试记录
             </h2>

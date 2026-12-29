@@ -12,7 +12,7 @@ import {
   Play,
   RotateCcw,
   Send,
-  Sparkles,
+  Cpu,
   Terminal,
   Trash2,
 } from 'lucide-react';
@@ -119,7 +119,7 @@ export const BoardCardView: React.FC<Props> = ({
           {card.runtime_kind === 'cli' ? (
             <Terminal className="h-3 w-3 text-indigo-300 shrink-0" />
           ) : (
-            <Sparkles className="h-3 w-3 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+            <Cpu className="h-3 w-3 shrink-0" style={{ color: 'var(--dl-accent)' }} />
           )}
           <span className="truncate max-w-[130px]">{card.agent_label || card.engine_id}</span>
         </span>

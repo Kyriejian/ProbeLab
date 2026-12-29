@@ -25,13 +25,13 @@ import {
   Send,
   Shield,
   ShieldAlert,
-  Sparkles,
   Trash2,
   Upload,
   X,
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
+import { useDialog } from '../components/ui';
 import type {
   BibVerificationEntry,
   PaperBibSearchHit,
@@ -111,6 +111,7 @@ export const PaperStudio: React.FC<Props> = ({
   onLaunchPaperTask,
   onOpenHandoffConversation,
 }) => {
+  const { confirm } = useDialog();
   // ---- Catalog & Projects ----
   const [disciplines, setDisciplines] = useState<string[]>(['All disciplines']);
   const [selectedDiscipline, setSelectedDiscipline] = useState('All disciplines');
@@ -384,7 +385,13 @@ export const PaperStudio: React.FC<Props> = ({
   };
 
   const handleDeletePaper = async (paperId: string) => {
-    if (!window.confirm('确认删除该论文项目及本地图件索引？')) return;
+    const ok = await confirm({
+      title: '删除该论文项目？',
+      description: '将删除该项目及本地图件索引，无法直接撤销。',
+      confirmLabel: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deletePaper(paperId);
       const rest = papers.filter((p) => p.id !== paperId);
@@ -808,8 +815,8 @@ export const PaperStudio: React.FC<Props> = ({
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="text-[16px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
-                论文工坊 2.0
+              <h1 className="dl-page-title truncate">
+                论文工坊
               </h1>
               <span
                 className="text-[11px] font-medium px-2 py-0.5 rounded-full border shrink-0"
@@ -1101,7 +1108,7 @@ export const PaperStudio: React.FC<Props> = ({
                     className="inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-medium transition hover:opacity-90 disabled:opacity-45"
                     style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
                   >
-                    {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                    {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
                     创建论文项目并上传图件
                   </button>
                 </div>
@@ -1354,7 +1361,7 @@ export const PaperStudio: React.FC<Props> = ({
                     className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-[13.5px] font-medium hover:bg-[var(--dl-hover)]"
                     style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
                   >
-                    <Sparkles className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+                    <FileText className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
                     前往图文联合起草 →
                   </button>
                 )}
@@ -1546,7 +1553,7 @@ export const PaperStudio: React.FC<Props> = ({
                               {analyzingFigId === selectedFigure.id ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                               ) : (
-                                <Sparkles className="h-3.5 w-3.5" />
+                                <FileText className="h-3.5 w-3.5" />
                               )}
                               视觉读图提取结论
                             </button>
@@ -1875,7 +1882,7 @@ export const PaperStudio: React.FC<Props> = ({
                     {drafting === 'results_discussion' ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
-                      <Sparkles className="h-3.5 w-3.5" />
+                      <FileText className="h-3.5 w-3.5" />
                     )}
                     基于 Fig 1..{activeFigures.length || 'N'} 起草 Results & Discussion
                   </button>
@@ -2547,7 +2554,7 @@ export const PaperStudio: React.FC<Props> = ({
       {/* Add Custom Venue Modal */}
       {showAddVenue && (
         <div
-          className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 dl-overlay-in"
           onClick={() => setShowAddVenue(false)}
         >
           <form

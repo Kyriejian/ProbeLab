@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Blocks,
   CheckCircle2,
   FolderPlus,
   Github,
   Loader2,
   Search,
-  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
@@ -115,7 +115,7 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1.5">
-          <h1 className="text-[28px] font-semibold tracking-tight" style={{ color: 'var(--dl-text)' }}>
+          <h1 className="dl-page-title">
             技能中心
           </h1>
           <p className="text-[15px]" style={{ color: 'var(--dl-text-secondary)' }}>
@@ -397,7 +397,7 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
                 className="inline-flex items-center gap-1 font-medium hover:underline"
                 style={{ color: 'var(--dl-accent)' }}
               >
-                <Sparkles className="h-3.5 w-3.5" /> 使用技能
+                <Blocks className="h-3.5 w-3.5" /> 使用技能
               </button>
             </div>
           </div>
@@ -407,7 +407,7 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
       {/* Skill Detail Modal */}
       {detail && (
         <div
-          className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 dl-overlay-in"
           onClick={() => setDetail(null)}
         >
           <div

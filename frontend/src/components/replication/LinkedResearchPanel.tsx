@@ -201,7 +201,7 @@ export const LinkedResearchPanel: React.FC<Props> = ({
                       data-testid="export-verification-summary-btn"
                       disabled={exportingCid === run.conversation_id}
                       onClick={() => void handleExportSummary(run)}
-                      className="dl-interactive inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus:ring-sky-500/60"
+                      className="dl-interactive inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
                       style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)', color: 'var(--dl-text)' }}
                     >
                       {exportingCid === run.conversation_id ? (
@@ -214,7 +214,7 @@ export const LinkedResearchPanel: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => onOpenConversation(run.conversation_id)}
-                      className="dl-interactive inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus:ring-sky-500/60"
+                      className="dl-interactive inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
                       style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)', color: 'var(--dl-text)' }}
                     >
                       <ExternalLink className="h-3 w-3" />
@@ -294,7 +294,7 @@ export const LinkedResearchPanel: React.FC<Props> = ({
                           type="button"
                           data-testid={`evidence-chip-${ev.id}`}
                           onClick={(e) => onInspectEvidence(run.conversation_id, ev.id, run.run_id, e.currentTarget)}
-                          className="dl-interactive inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px] font-mono hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus:ring-sky-500/60"
+                          className="dl-interactive inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px] font-mono hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
                           style={{
                             borderColor:
                               ev.verification_status === 'changed' || ev.verification_status === 'missing'

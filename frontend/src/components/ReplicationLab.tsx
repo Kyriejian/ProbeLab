@@ -55,9 +55,13 @@ export function ReplicationLab({files,initialURL,hasModel,busy,candidate,close,u
   const [link,setLink]=useState(false);
   const [error,setError]=useState('');
 
+  const [cacheError,setCacheError]=useState(false);
+
   useEffect(()=>{
     let active=true;
-    api.getReplicationCacheStatus().then(res=>{if(active)setCacheStatus(res)}).catch(()=>{});
+    api.getReplicationCacheStatus()
+      .then(res=>{if(active){setCacheStatus(res);setCacheError(false)}})
+      .catch(()=>{if(active)setCacheError(true)});
     return ()=>{active=false};
   },[]);
   const auto=method==='auto';
@@ -106,8 +110,8 @@ export function ReplicationLab({files,initialURL,hasModel,busy,candidate,close,u
       target:custom?target.trim():'',sensitivity,cloud:model&&cloud&&hasModel&&!(method==='example'&&offlineCache),offline_cache:method==='example'&&offlineCache},pause,link&&!!candidate)}
     catch(e){setError(e instanceof Error?e.message:String(e))}
   }
-  return <div className="fixed inset-0 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4 z-50" onClick={()=>{if(!busy)close()}}>
-    <section role="dialog" aria-modal="true" aria-label="全文与实验复现" onClick={e=>e.stopPropagation()} className="dl-popover dl-pop-in rounded-3xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
+  return <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50 dl-overlay-in" onClick={()=>{if(!busy)close()}}>
+    <section role="dialog" aria-modal="true" aria-label="全文与实验复现" onClick={e=>e.stopPropagation()} className="dl-popover dl-sheet-in rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
       <header className="flex items-center justify-between px-6 py-4 border-b" style={{ borderColor: 'var(--dl-border)' }}>
         <div><h2 className="font-semibold text-[18px]">全文与实验复现</h2>
           <p className="text-[13px] mt-0.5" style={{ color: 'var(--dl-text-secondary)' }}>逐页证据 · 本机 OCR · CPU / CUDA · 可复跑脚本</p></div>
@@ -127,20 +131,27 @@ export function ReplicationLab({files,initialURL,hasModel,busy,candidate,close,u
         {train&&<div className="grid grid-cols-3 gap-2" aria-label="数据类型">
           {([['mlp','表格'],['imagecnn','图像分类'],['textcnn','文本分类']] as const).map(([k,title])=>
             <button type="button" key={k} aria-pressed={k==='mlp'?!media:architecture===k}
-              className="rounded-lg border border-slate-700 p-2 aria-pressed:border-teal-400 aria-pressed:bg-teal-900/40 aria-pressed:text-teal-200"
+              className="rounded-lg border p-2 transition-colors"
+              style={{
+                borderColor: (k==='mlp'?!media:architecture===k) ? 'var(--dl-accent)' : 'var(--dl-border-strong)',
+                backgroundColor: (k==='mlp'?!media:architecture===k) ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
+                color: 'var(--dl-text)',
+                fontWeight: (k==='mlp'?!media:architecture===k) ? 500 : 400,
+              }}
               onClick={()=>{setArchitecture(k);setEpochs(k==='mlp'?40:k==='imagecnn'?10:12);setError('')}}>{title}</button>)}
         </div>}
-        {sample&&media?<div className="p-4 rounded-xl border border-sky-500/20 bg-sky-950/30 space-y-2 leading-5">
-          <p className="text-sky-300 font-semibold">{vision?'UCI · 手写数字识别':'UCI · 英文评论情感分类'}</p>
+        {sample&&media?<div className="p-4 rounded-xl border space-y-2 leading-5 dl-status-info">
+          <p className="font-semibold">{vision?'UCI · 手写数字识别':'UCI · 英文评论情感分类'}</p>
           <p>{vision?'原始 8×8 灰度图 · 3,823 张训练，1,797 张独立测试。两个随机种子共用原始划分。':'Amazon、IMDb 与 Yelp 共 3,000 条标注句子。先按分词去重，每轮仅用训练语料构建词表。'}</p>
-          <p className="text-slate-400">采用公开数据做架构验证。未对齐方法论文的全部数据和实验条件。</p>
+          <p style={{ color: 'var(--dl-text-muted)' }}>采用公开数据做架构验证。未对齐方法论文的全部数据和实验条件。</p>
         </div>:sample?<div className="p-4 rounded-xl border space-y-2.5 leading-5" style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-subtle)' }}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="font-semibold" style={{ color: 'var(--dl-text)' }}>The R Journal · 2022 · 企鹅测量数据 (Horst et al.)</p>
-            {!train&&cacheStatus&&<span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11.5px] ${cacheStatus.available?'bg-teal-500/14 text-teal-300 border-teal-500/35':'bg-rose-500/14 text-rose-300 border-rose-500/35'}`}>
+            {!train&&cacheStatus&&<span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11.5px] ${cacheStatus.available?'dl-status-ok':'dl-status-err'}`}>
               {cacheStatus.available?<ShieldCheck size={13}/>:<ShieldAlert size={13}/>}
               {cacheStatus.available?'已验 SHA-256 离线缓存就绪':cacheStatus.state==='missing'?'缓存缺失':'缓存已损坏'}
             </span>}
+            {!train&&!cacheStatus&&cacheError&&<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11.5px] dl-status-warn">缓存状态读取失败</span>}
           </div>
           {train?<p style={{ color: 'var(--dl-text-secondary)' }}>使用四列测量数据预测企鹅物种。该分类实验用于验证训练流程，属于扩展基线。</p>:<>
           <p className="text-sm" style={{ color: 'var(--dl-text-secondary)' }}>核对缺失值（19/2,752）、分组相关方向与前两主成分累计解释率（论文宣称 88.15%），并分别用 SVD 与特征值分解两路复算。</p>
@@ -178,17 +189,17 @@ export function ReplicationLab({files,initialURL,hasModel,busy,candidate,close,u
               <option value="all">强制识别全部页 · 最多 80 页</option>
               <option value="off">仅使用 PDF 文字层</option>
             </select></label>
-          {auto&&<p className="text-sky-300 leading-5">自动识别 Pearson、PCA、线性方程或预测指标。回归表可用 x1、y1 等列。核对准确率、宏平均 F1、RMSE、MSE、MAE、R² 时，提供 y_true、y_pred 两列，或按真实值、预测值的顺序填写数值列。多项指标请指定页码和短语。扫描结果需人工核实。</p>}
-          {auto&&<div className="rounded-lg border border-teal-800 p-3 space-y-2">
+          {auto&&<p className="leading-5" style={{ color: 'var(--dl-status-info)' }}>自动识别 Pearson、PCA、线性方程或预测指标。回归表可用 x1、y1 等列。核对准确率、宏平均 F1、RMSE、MSE、MAE、R² 时，提供 y_true、y_pred 两列，或按真实值、预测值的顺序填写数值列。多项指标请指定页码和短语。扫描结果需人工核实。</p>}
+          {auto&&<div className="rounded-lg border p-3 space-y-2" style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-subtle)' }}>
             <label className="flex items-center gap-2"><input type="checkbox" checked={probe} onChange={e=>setProbe(e.target.checked)}/>根据论文与数据自动选择图像或文本分类实验</label>
-            {probe&&<><p className="text-slate-300 leading-5">仅对明确的卷积网络任务做迁移验证。上传按类别分目录的 ZIP 或含 text、label 两列的 CSV。每个模型训练 10 轮，两个随机种子。缺少匹配证据时只整理方案。</p>
+            {probe&&<><p className="leading-5" style={{ color: 'var(--dl-text-secondary)' }}>仅对明确的卷积网络任务做迁移验证。上传按类别分目录的 ZIP 或含 text、label 两列的 CSV。每个模型训练 10 轮，两个随机种子。缺少匹配证据时只整理方案。</p>
               <label className="block">实验设备<select className={field} value={device} onChange={e=>setDevice(e.target.value as LabPlan['device'])}>
                 <option value="cpu">CPU</option><option value="cuda">GPU · CUDA</option>
               </select></label></>}
           </div>}
-          {(auto||method==='read')&&ocr!=='off'&&<details className="rounded-xl border border-slate-700 p-3">
-            <summary className="cursor-pointer text-sky-300">公式与表格 · 自动识别或指定区域</summary>
-            <p className="my-2 text-slate-400">默认定位扫描页的公式和数值表。若有遗漏，填下方页码，再按页面宽高百分比指定区域，原点在左上角。</p>
+          {(auto||method==='read')&&ocr!=='off'&&<details className="rounded-xl border p-3" style={{ borderColor: 'var(--dl-border-strong)' }}>
+            <summary className="cursor-pointer font-medium" style={{ color: 'var(--dl-status-info)' }}>公式与表格 · 自动识别或指定区域</summary>
+            <p className="my-2" style={{ color: 'var(--dl-text-muted)' }}>默认定位扫描页的公式和数值表。若有遗漏，填下方页码，再按页面宽高百分比指定区域，原点在左上角。</p>
             <div className="grid grid-cols-3 gap-3"><label>区域类型<select className={field} value={regionKind} onChange={e=>setRegionKind(e.target.value as LabPlan['region_kind'])}>
               <option value="formula">公式 → LaTeX</option><option value="table">数值表 → CSV</option></select></label>
               <label className="col-span-2">左、上、右、下（%）<input className={field} value={region} onChange={e=>setRegion(e.target.value)} placeholder="例如 10, 25, 85, 45"/></label></div>
@@ -224,7 +235,7 @@ export function ReplicationLab({files,initialURL,hasModel,busy,candidate,close,u
             <label>每模型训练轮数<input type="number" value={epochs} min={1} max={100} className={field} onChange={e=>setEpochs(+e.target.value)}/></label>
           </div>
           <div className="grid sm:grid-cols-4 gap-3">
-            {media?<p className="sm:col-span-3 text-sky-200 self-center">{vision?'残差卷积网络 · 两个卷积残差块':'TextCNN · 词嵌入与 2、3、4 词元窗口'}</p>:<label className="sm:col-span-2">网络架构<select className={field} value={architecture} onChange={e=>setArchitecture(e.target.value as LabPlan['architecture'])}>
+            {media?<p className="sm:col-span-3 self-center" style={{ color: 'var(--dl-status-info)' }}>{vision?'残差卷积网络 · 两个卷积残差块':'TextCNN · 词嵌入与 2、3、4 词元窗口'}</p>:<label className="sm:col-span-2">网络架构<select className={field} value={architecture} onChange={e=>setArchitecture(e.target.value as LabPlan['architecture'])}>
               <option value="mlp">单隐层 MLP</option><option value="transformer">表格 Transformer · 4 头注意力</option>
               <option value="resnet">表格残差网络 · ResNet</option>
             </select></label>}
@@ -233,7 +244,7 @@ export function ReplicationLab({files,initialURL,hasModel,busy,candidate,close,u
               <label>批大小<select className={field} value={batch} onChange={e=>setBatch(+e.target.value)}>{[32,64,128,256].map(n=><option key={n}>{n}</option>)}</select></label>
             </>}
           </div>
-          <p className="text-slate-400 leading-5">{media?'与线性基线同划分 · 1 至 30 轮 · 导出逐样本预测和混淆矩阵。':'与线性模型使用相同的两组留出样本 · 最多 5 万行。'}{media||sample||task==='classification'?'报告准确率和宏平均 F1。':'报告 RMSE 和 MAE。'}{architecture!=='mlp'?'保存权重并用 CPU 复核预测。':'导出权重和标准化参数。'}</p>
+          <p className="leading-5" style={{ color: 'var(--dl-text-muted)' }}>{media?'与线性基线同划分 · 1 至 30 轮 · 导出逐样本预测和混淆矩阵。':'与线性模型使用相同的两组留出样本 · 最多 5 万行。'}{media||sample||task==='classification'?'报告准确率和宏平均 F1。':'报告 RMSE 和 MAE。'}{architecture!=='mlp'?'保存权重并用 CPU 复核预测。':'导出权重和标准化参数。'}</p>
         </div>}
         <div className="space-y-2.5 border-t pt-3" style={{ borderColor: 'var(--dl-border)' }}>
           {model&&<label className="flex items-center gap-2"><input type="checkbox" checked={sensitivity} onChange={e=>setSensitivity(e.target.checked)}/>比较不同缺失值处理策略</label>}
@@ -241,7 +252,7 @@ export function ReplicationLab({files,initialURL,hasModel,busy,candidate,close,u
           {model&&<label className="flex items-center gap-2"><input type="checkbox" disabled={!hasModel} checked={hasModel&&cloud} onChange={e=>setCloud(e.target.checked)}/>额外请求云端审阅一次，仅发送汇总数字和方法名，限流时保留本机结论</label>}
           {candidate&&<label className="flex gap-2"><input type="checkbox" checked={link} onChange={e=>setLink(e.target.checked)}/>将本次任务关联到候选并生成后续问题　{candidate}</label>}
         </div>
-        {error&&<div role="alert" className="text-rose-300">{error}</div>}
+        {error&&<div role="alert" style={{ color: 'var(--dl-status-err)' }}>{error}</div>}
         <div className="flex items-center justify-end gap-3 pt-2"><button type="button" onClick={close} className="rounded-xl border px-4 py-2 text-[14px]" style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}>取消</button>
           <button type="button" className="rounded-xl py-2 px-5 text-[14px] font-medium disabled:opacity-40" style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }} onClick={submit}>{busy?'处理中…':train?'开始训练':model||auto?'开始复现':'建立全文索引'}</button></div>
       </fieldset>

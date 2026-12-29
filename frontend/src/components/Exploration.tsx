@@ -7,10 +7,10 @@ import BackgroundWatch from './BackgroundWatch';
 type Profile = ExplorationProfile;
 export type Branch = ExplorationBranch;
 type Space = ExplorationSpace;
-type View = 'Pilot' | 'Roam' | '背景' | '记录';
-const base = 'rounded-xl border border-[var(--dl-border-strong)] bg-[var(--dl-subtle)] px-3.5 py-2 text-[var(--dl-text)] hover:bg-[var(--dl-hover)] disabled:opacity-40';
-const primary = 'rounded-xl bg-[var(--dl-accent)] text-[var(--dl-accent-fg)] font-medium px-3.5 py-2 hover:opacity-90 disabled:opacity-40';
-const field = 'block w-full rounded-xl bg-[var(--dl-subtle)] border border-[var(--dl-border-strong)] text-[var(--dl-text)] p-2.5 outline-none focus:border-[var(--dl-accent)]';
+type View = 'queue' | 'tree' | '背景' | '记录';
+const base = 'rounded-lg border border-[var(--dl-border-strong)] bg-[var(--dl-subtle)] px-3 py-1.5 text-[var(--dl-text)] hover:bg-[var(--dl-hover)] disabled:opacity-40 transition-colors';
+const primary = 'rounded-lg bg-[var(--dl-accent)] text-[var(--dl-accent-fg)] font-medium px-3 py-1.5 hover:opacity-90 disabled:opacity-40 transition-opacity';
+const field = 'block w-full rounded-lg bg-[var(--dl-subtle)] border border-[var(--dl-border-strong)] text-[var(--dl-text)] p-2.5 outline-none focus:border-[var(--dl-accent)]';
 const statusLabel: Record<string,string> = { completed:'已交付', partial:'部分交付', running:'研究中', paused:'暂停', error:'异常', stopped:'已停止', interrupted:'已中断' };
 const label = (node:Branch) => node.run ? statusLabel[node.run.status] || '已发起' : node.dismissed ? '已搁置' : '待审批';
 
@@ -28,16 +28,23 @@ function Tree({ nodes, select, selected }: {nodes: Branch[]; select:(id:string)=
     return point;
   }
   visit();
-  return <div className="overflow-auto max-h-[46vh] rounded-xl border border-slate-800 bg-slate-950">
+  return <div className="overflow-auto max-h-[46vh] rounded-xl border" style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-subtle)' }}>
     <div className="relative" style={{width: Math.max(...points.map(p=>p.x))+214, height: row*76+10}}>
       <svg className="absolute inset-0 w-full h-full pointer-events-none" aria-hidden="true">
         {edges.map(([a,b])=><path key={b.id} d={`M ${a.x+196} ${a.y} C ${a.x+222} ${a.y}, ${b.x-25} ${b.y}, ${b.x} ${b.y}`}
-          stroke="#34718b" strokeWidth="1.5" fill="none"/>)}
+          stroke="var(--dl-border-strong)" strokeWidth="1.5" fill="none"/>)}
       </svg>
-      {points.map(({id,node,x,y})=><button key={id} onClick={()=>select(id)} style={{left:x,top:y-28,width:196}}
-        className={'absolute h-14 border text-left rounded-lg px-3 ' + (id===selected ? 'bg-sky-950 border-sky-400':'bg-slate-900 border-slate-700 hover:border-sky-500')}>
+      {points.map(({id,node,x,y})=><button key={id} onClick={()=>select(id)} style={{
+        left: x,
+        top: y - 28,
+        width: 196,
+        backgroundColor: id === selected ? 'var(--dl-accent-soft)' : 'var(--dl-card)',
+        borderColor: id === selected ? 'var(--dl-accent)' : 'var(--dl-border-strong)',
+        color: 'var(--dl-text)',
+      }}
+        className="absolute h-14 border text-left rounded-lg px-3 transition-colors">
         <span className="block truncate font-semibold">{node?.title || '研究背景'}</span>
-        <span className="block text-[11px] text-sky-300 mt-1">{node ? label(node) : '根节点 · 编辑背景'}</span>
+        <span className="block text-[11px] mt-1" style={{ color: 'var(--dl-text-secondary)' }}>{node ? label(node) : '根节点 · 编辑背景'}</span>
       </button>)}
     </div>
   </div>;
@@ -51,7 +58,7 @@ export function Exploration({ project, cid, files, attach, choose, openConversat
 }) {
   const [space,setSpace] = useState<Space>();
   const [profile,setProfile] = useState<Profile>({topics:[],links:[],notes:''});
-  const [view,setView] = useState<View>('Pilot');
+  const [view,setView] = useState<View>('queue');
   const [open,setOpen] = useState(false);
   const [selected,setSelected] = useState('');
   const [busy,setBusy] = useState(false);
@@ -86,7 +93,7 @@ export function Exploration({ project, cid, files, attach, choose, openConversat
         [...result.nodes].reverse().find(n=>n.origin==='review'&&!n.run&&!n.dismissed) ||
         result.nodes.find(n=>!n.run && !n.dismissed) || result.nodes.at(-1);
       setSelected(next?.id || '');
-      setView(next ? 'Pilot' : '背景');
+      setView(next ? 'queue' : '背景');
     } catch(e) { setError(String(e)); } finally {setBusy(false);}
   }
   useEffect(()=>{ void change(); },[project]);
@@ -111,7 +118,7 @@ export function Exploration({ project, cid, files, attach, choose, openConversat
       <button className={primary} disabled={busy||disabled||!hasModel} title={hasModel?'使用当前模型生成':'请先配置模型'}
         onClick={()=>change('model',parent)}>{parent?'模型扩展分支':'模型生成候选'}</button>
     </div>
-    <p className="text-slate-400 leading-5">本地使用研究模板。模型生成将发送研究背景、所选附件摘录及父任务概要，单独调用一次。候选需审批后再发送执行。</p>
+    <p className="leading-5 text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>本地使用研究模板。模型生成将发送研究背景、所选附件摘录及父任务概要，单独调用一次。候选需审批后再发送执行。</p>
   </div>;
   return <div className="text-sm">
     <button disabled={disabled} className="dl-card flex w-full items-center gap-3 rounded-2xl px-4 py-3.5 text-left hover:border-[var(--dl-border-strong)] transition"
@@ -122,18 +129,18 @@ export function Exploration({ project, cid, files, attach, choose, openConversat
       <span className="ml-auto text-[13.5px] font-medium" style={{ color: 'var(--dl-accent)' }}>{nodes.length?'查看探索树':'开始探索'}</span><ArrowRight size={15} style={{ color: 'var(--dl-accent)' }}/>
     </button>
     {scheduling && <div className="mt-2.5"><BackgroundWatch project={project} hasModel={hasModel} go={openConversation} refreshTree={()=>change()}/></div>}
-    {open && <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4" onClick={()=>setOpen(false)}>
-      <section role="dialog" aria-modal="true" aria-label="研究探索空间" onClick={e=>e.stopPropagation()} className="dl-popover dl-pop-in w-full max-w-4xl max-h-[88vh] overflow-y-auto rounded-3xl p-6 space-y-4 text-sm">
+    {open && <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 dl-overlay-in" onClick={()=>setOpen(false)}>
+      <section role="dialog" aria-modal="true" aria-label="研究探索空间" onClick={e=>e.stopPropagation()} className="dl-popover dl-sheet-in w-full max-w-4xl max-h-[88vh] overflow-y-auto rounded-2xl p-6 space-y-4 text-sm">
         <div className="flex flex-wrap items-center gap-3">
-          <GitFork className="text-teal-300" size={20}/><strong className="text-base">研究探索空间</strong>
-          <span className="text-slate-400">{nodes.length+1} 个节点 · {nodes.length} 条连接 · {refs.size} 个来源 · {launched.reduce((a,n)=>a+(n.run?.evidence_count||0),0)} 条工具证据</span>
-          <button aria-label="刷新探索树" className="ml-auto" disabled={busy} onClick={()=>change()}><RefreshCw size={15}/></button>
-          <button aria-label="关闭探索空间" onClick={()=>setOpen(false)}><X size={18}/></button>
+          <GitFork style={{ color: 'var(--dl-accent)' }} size={19}/><strong className="text-base" style={{ color: 'var(--dl-text)' }}>研究探索空间</strong>
+          <span style={{ color: 'var(--dl-text-muted)' }}>{nodes.length+1} 个节点 · {nodes.length} 条连接 · {refs.size} 个来源 · {launched.reduce((a,n)=>a+(n.run?.evidence_count||0),0)} 条工具证据</span>
+          <button aria-label="刷新探索树" className="ml-auto p-1 rounded-md hover:bg-[var(--dl-hover)]" disabled={busy} onClick={()=>change()}><RefreshCw size={15}/></button>
+          <button aria-label="关闭探索空间" className="p-1 rounded-md hover:bg-[var(--dl-hover)]" onClick={()=>setOpen(false)}><X size={18}/></button>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          {(['Pilot','Roam','记录','背景'] as View[]).map(v=><button key={v} className={view===v?primary:base} onClick={()=>setView(v)}>
-            {v==='背景'?'研究背景':v==='记录'?'任务记录':v==='Pilot'?'Pilot · 待审批':'Roam · 探索树'}</button>)}
-          <span className="ml-auto text-slate-400">{pending.length} 待审批 · {nodes.filter(n=>n.run).length} 已发起</span>
+          {(['queue','tree','记录','背景'] as View[]).map(v=><button key={v} className={view===v?primary:base} onClick={()=>setView(v)}>
+            {v==='背景'?'研究背景':v==='记录'?'任务记录':v==='queue'?'待审批队列':'探索树'}</button>)}
+          <span className="ml-auto" style={{ color: 'var(--dl-text-muted)' }}>{pending.length} 待审批 · {nodes.filter(n=>n.run).length} 已发起</span>
         </div>
         {view==='记录'?<div className="space-y-3">
           <div className="flex flex-wrap gap-2 items-center">
@@ -141,16 +148,16 @@ export function Exploration({ project, cid, files, attach, choose, openConversat
               <option value="all">全部任务</option>
               {Object.entries(statusLabel).map(([k,v])=><option key={k} value={k}>{v} · {launched.filter(n=>n.run?.status===k).length}</option>)}
             </select>
-            <span className="text-slate-400">每 12 秒更新 · 关闭面板后停止刷新记录</span>
+            <span style={{ color: 'var(--dl-text-muted)' }}>每 12 秒更新 · 关闭面板后停止刷新记录</span>
           </div>
-          {!launched.some(n=>filter==='all'||n.run?.status===filter)&&<p className="p-6 text-center text-slate-400">暂无符合条件的任务</p>}
+          {!launched.some(n=>filter==='all'||n.run?.status===filter)&&<p className="p-6 text-center" style={{ color: 'var(--dl-text-muted)' }}>暂无符合条件的任务</p>}
           {launched.filter(n=>filter==='all'||n.run?.status===filter).map(n=>
-            <article key={n.id} className="p-3 rounded-xl border border-slate-800 bg-slate-900/70 space-y-2">
-              <div className="flex items-center gap-3"><span className="text-teal-300">{label(n)}</span>
-                <strong className="flex-1 truncate">{n.title}</strong>
-                <button className="text-sky-300" onClick={()=>{setSelected(n.id);setView('Roam')}}>树中定位</button>
+            <article key={n.id} className="p-3 rounded-xl border space-y-2" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}>
+              <div className="flex items-center gap-3"><span className="font-medium" style={{ color: 'var(--dl-status-ok)' }}>{label(n)}</span>
+                <strong className="flex-1 truncate" style={{ color: 'var(--dl-text)' }}>{n.title}</strong>
+                <button className="hover:underline" style={{ color: 'var(--dl-status-info)' }} onClick={()=>{setSelected(n.id);setView('tree')}}>树中定位</button>
                 <button className={base} onClick={()=>{setOpen(false);openConversation(n.run!.cid)}}>打开记录</button></div>
-              <div className="break-all text-slate-400">第 {n.run?.rounds||1} 轮 · {n.run?.evidence_count||0} 条工具证据　{n.reference}</div>
+              <div className="break-all" style={{ color: 'var(--dl-text-muted)' }}>第 {n.run?.rounds||1} 轮 · {n.run?.evidence_count||0} 条工具证据　{n.reference}</div>
             </article>)}
         </div>:view==='背景' ? <fieldset className="space-y-4" disabled={busy}>
           <label className="block space-y-2"><span>研究主题 · 最多 30 个，用逗号分隔</span>
@@ -162,40 +169,40 @@ export function Exploration({ project, cid, files, attach, choose, openConversat
           <div className="flex gap-2 items-center flex-wrap">
             <label className={base+' flex gap-1 items-center cursor-pointer'}><Upload size={14}/>添加会话附件
               <input type="file" hidden multiple onChange={attach} disabled={disabled} accept=".pdf,.docx,.md,.txt,.csv,.tsv"/></label>
-            <span className="text-slate-400">本次最多 6 份，每份 16 MiB。{files.join('、')}</span>
+            <span style={{ color: 'var(--dl-text-muted)' }}>本次最多 6 份，每份 16 MiB。{files.join('、')}</span>
           </div>
-          <label className="flex items-center gap-2"><input type="checkbox" className="accent-teal-400"
+          <label className="flex items-center gap-2"><input type="checkbox" style={{ accentColor: 'var(--dl-accent)' }}
             checked={profile.auto_followup!==false} onChange={e=>setProfile({...profile,auto_followup:e.target.checked})}/>
             交付后根据复核意见生成一个待审批分支，不自动执行或额外调用模型</label>
           <div className="flex gap-3 items-start"><button className={base+' shrink-0'} onClick={()=>change('save')}>保存背景</button>{generate()}</div>
         </fieldset> : <>
-          {view==='Roam' && <Tree nodes={nodes} selected={node?.id||''} select={id=>id?setSelected(id):setView('背景')}/>}
-          {node && <article className="rounded-xl bg-slate-900/70 border border-slate-700 p-4 space-y-3" key={node.id}>
-            <div className="flex items-center gap-2 text-teal-300">
+          {view==='tree' && <Tree nodes={nodes} selected={node?.id||''} select={id=>id?setSelected(id):setView('背景')}/>}
+          {node && <article className="rounded-xl border p-4 space-y-3" style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-subtle)' }} key={node.id}>
+            <div className="flex items-center gap-2 font-medium" style={{ color: 'var(--dl-status-info)' }}>
               {label(node)} · {node.origin.startsWith('watch_')?'后台探索':node.origin==='model'?'模型建议':node.origin==='review'?'上轮复核建议':'本地模板'}
-              {index>=0 && <div className="ml-auto flex items-center gap-2 text-slate-300">
+              {index>=0 && <div className="ml-auto flex items-center gap-2" style={{ color: 'var(--dl-text-secondary)' }}>
                 <button aria-label="上一个候选" disabled={index<=0} className="disabled:opacity-30" onClick={()=>setSelected(pending[index-1].id)}><ChevronLeft size={16}/></button>
                 {index+1} / {pending.length}
                 <button aria-label="下一个候选" disabled={index===pending.length-1} className="disabled:opacity-30" onClick={()=>setSelected(pending[index+1].id)}><ChevronRight size={16}/></button>
               </div>}
             </div>
-            <h3 className="text-base font-semibold">{node.title}</h3>
-            <p className="text-sm leading-6 whitespace-pre-wrap">{node.task}</p>
-            <p className="text-slate-400">验收标准　{node.criteria}</p>
-            {node.files.length>0 && <p className="text-amber-200">关联材料　{node.files.join('、')}。执行前请确认当前会话中已附上相应文件。</p>}
-            {node.run && <p className="text-slate-400 max-h-28 overflow-auto whitespace-pre-wrap">{node.run.summary}</p>}
+            <h3 className="text-base font-semibold" style={{ color: 'var(--dl-text)' }}>{node.title}</h3>
+            <p className="text-sm leading-6 whitespace-pre-wrap" style={{ color: 'var(--dl-text-secondary)' }}>{node.task}</p>
+            <p style={{ color: 'var(--dl-text-muted)' }}>验收标准　{node.criteria}</p>
+            {node.files.length>0 && <p style={{ color: 'var(--dl-status-warn)' }}>关联材料　{node.files.join('、')}。执行前请确认当前会话中已附上相应文件。</p>}
+            {node.run && <p className="max-h-28 overflow-auto whitespace-pre-wrap" style={{ color: 'var(--dl-text-muted)' }}>{node.run.summary}</p>}
             <div className="flex gap-2">
               {node.run ? <button className={primary} onClick={()=>{setOpen(false);openConversation(node.run!.cid)}}>打开研究记录</button> :
                 <><button className={base} disabled={busy} onClick={()=>change(node.dismissed?'restore':'dismiss',node.id)}>{node.dismissed?'恢复候选':'暂时搁置'}</button>
                   {!node.dismissed && <button className={primary} disabled={busy||disabled} onClick={()=>{choose(node,space!.revision);setOpen(false)}}>采用并编辑</button>}</>}
             </div>
           </article>}
-          {!node && <p>还没有候选任务，请先设置研究背景。</p>}
+          {!node && <p style={{ color: 'var(--dl-text-muted)' }}>还没有候选任务，请先设置研究背景。</p>}
           {node && generate(node.id)}
-          <button className="text-sky-300 flex items-center gap-1" onClick={()=>setView('背景')}><Plus size={14}/>从研究背景生成新分支</button>
+          <button className="flex items-center gap-1 hover:underline" style={{ color: 'var(--dl-status-info)' }} onClick={()=>setView('背景')}><Plus size={14}/>从研究背景生成新分支</button>
         </>}
-        {busy && <p role="status" className="text-sky-300">正在更新探索空间…</p>}
-        {error && <p role="alert" className="text-rose-300">{error}</p>}
+        {busy && <p role="status" style={{ color: 'var(--dl-status-info)' }}>正在更新探索空间…</p>}
+        {error && <p role="alert" style={{ color: 'var(--dl-status-err)' }}>{error}</p>}
       </section>
     </div>}
   </div>;

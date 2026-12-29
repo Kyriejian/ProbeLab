@@ -134,7 +134,7 @@ export const DiagnosisCard: React.FC<Props> = ({ diagnosis, compact = false, onA
               type="button"
               data-testid={`diag-action-${step.action_type}`}
               onClick={() => onAction(step)}
-              className="dl-interactive inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] font-medium hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus:ring-sky-500/60"
+              className="dl-interactive inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] font-medium hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
               style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)', color: 'var(--dl-text)' }}
             >
               {stepIcon(step.action_type)}

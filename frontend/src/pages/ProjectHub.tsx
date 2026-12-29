@@ -31,7 +31,6 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
   Target,
   Trash2,
   UserCheck,
@@ -39,6 +38,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
+import { useDialog } from '../components/ui';
 import type {
   AppView,
   KnowledgeCard,
@@ -223,6 +223,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   onStartLiteratureSearch,
   onShowToast,
 }) => {
+  const { confirm } = useDialog();
   const [pipeline, setPipeline] = useState<ProjectPipelineState | null>(null);
   const [loading, setLoading] = useState(true);
   const [pipelineError, setPipelineError] = useState('');
@@ -521,13 +522,13 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
       await loadKnowledgeCards();
       if (res.stats.distilled_mode === 'llm_hybrid') {
         onShowToast(
-          `AI 深度提炼完成${res.stats.model ? `（${res.stats.model}）` : ''}：新增 ${res.stats.new_syntheses || 0} 条高阶综合结论，归档 ${(res.stats.superseded_ids || []).length} 条冗余卡片`,
+          `智能提炼完成${res.stats.model ? `（${res.stats.model}）` : ''}：新增 ${res.stats.new_syntheses || 0} 条高阶综合结论，归档 ${(res.stats.superseded_ids || []).length} 条冗余卡片`,
         );
       } else {
         onShowToast(res.stats.note || `已完成确定性代谢同步（新增 ${res.stats.created} 张）`);
       }
     } catch (err: any) {
-      onShowToast(err.message || 'AI 深度提炼失败');
+      onShowToast(err.message || '智能提炼失败');
     } finally {
       setDistilling(false);
     }
@@ -732,7 +733,13 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
 
   const handleDeleteCard = async (card: KnowledgeCard) => {
     if (busyCardId === card.id) return;
-    if (!window.confirm(`确定永久删除知识卡「${card.title}」？`)) return;
+    const ok = await confirm({
+      title: `删除知识卡「${card.title}」？`,
+      description: '删除后不可恢复。',
+      confirmLabel: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
     setBusyCardId(card.id);
     try {
       const res = await api.deleteProjectKnowledge(effectivePid, card.id);
@@ -872,7 +879,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                   ? { borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }
                   : undefined
               }
-              title="开启后，活跃知识卡与避坑约束将自动注入头脑风暴、对话、CLI 智能体与论文工坊 2.0"
+              title="开启后，活跃知识卡与避坑约束将自动注入头脑风暴、对话、CLI 工具与论文工坊"
             >
               <span
                 className="h-2 w-2 rounded-full"
@@ -915,8 +922,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
               style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
               title="结合隐私护盾调用大模型对跨会话卡片做高阶综合与冗余归档"
             >
-              {distilling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-              <span>AI 深度提炼</span>
+              {distilling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FlaskConical className="h-3.5 w-3.5" />}
+              <span>智能提炼</span>
             </button>
 
             <a
@@ -945,7 +952,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     [
                       { id: 'chat', label: '对话 / CLI' },
                       { id: 'brainstorm', label: '头脑风暴' },
-                      { id: 'paper', label: '论文工坊 2.0' },
+                      { id: 'paper', label: '论文工坊' },
                     ] as const
                   ).map((t) => (
                     <button
@@ -1165,8 +1172,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
           <section className="space-y-3.5">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-[16px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                  项目全流程管道（Scientify × Novix Lifecycle）
+                <h2 className="dl-section-title">
+                  项目全流程管道
                 </h2>
                 <p className="text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
                   点击任意阶段查看关联产物、人工覆写进度备注，点击具体产物卡片可直达对应会话、图件或手稿
@@ -1257,7 +1264,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                             ? '打开自主探索'
                             : selectedStage.id === 'figures'
                               ? '打开科研图件库'
-                              : '进入论文工坊 2.0'}
+                              : '进入论文工坊'}
                     </span>
                     <ArrowRight className="h-4 w-4" />
                   </button>
@@ -1771,7 +1778,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
               </div>
               <p className="text-[13.5px] max-w-lg mx-auto" style={{ color: 'var(--dl-text-muted)' }}>
                 {knowledgeFilter === 'candidate'
-                  ? '运行脚本计算、图件解析、头脑风暴或 AI 深度提炼后，新抽取的候选结论会出现在这里等待人工确认或驳回。'
+                  ? '运行脚本计算、图件解析、头脑风暴或智能提炼后，新抽取的候选结论会出现在这里等待人工确认或驳回。'
                   : knowledgeFilter === 'rejected'
                     ? '被人工驳回的候选结论会留存审计记录，不会再被自动重新采集复活或注入下一轮提示词。'
                     : '可通过「代谢同步全部资产」汇集会话、文献与图件记录，或在完成证据核验后手动沉淀知识卡片。'}

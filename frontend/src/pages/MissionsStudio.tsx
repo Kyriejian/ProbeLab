@@ -17,6 +17,7 @@ import {
 } from '../components/missions/missionUiHelpers';
 import { SprintAttemptHistory } from '../components/missions/SprintAttemptHistory';
 import { SprintEvaluationPanel } from '../components/missions/SprintEvaluationPanel';
+import { useDialog } from '../components/ui';
 import type {
   CliAgentPublic,
   MissionSprint,
@@ -40,6 +41,7 @@ export const MissionsStudio: React.FC<Props> = ({
   onOpenConversation,
   onShowToast,
 }) => {
+  const { confirm, prompt } = useDialog();
   const [missions, setMissions] = useState<ResearchMission[]>([]);
   const [activeId, setActiveId] = useState('');
   const [activeSprintId, setActiveSprintId] = useState('');
@@ -424,7 +426,11 @@ export const MissionsStudio: React.FC<Props> = ({
 
   const handleAddSprint = async () => {
     if (!activeMission) return;
-    const title = window.prompt('输入新阶段名称：', `Sprint ${activeMission.sprints.length + 1} · 补充验证`);
+    const title = await prompt({
+      title: '添加新阶段',
+      defaultValue: `Sprint ${activeMission.sprints.length + 1} · 补充验证`,
+      confirmLabel: '添加',
+    });
     if (!title?.trim()) return;
     try {
       const res = await api.createMissionSprint(activeMission.id, { title: title.trim() });
@@ -437,7 +443,13 @@ export const MissionsStudio: React.FC<Props> = ({
   };
 
   const handleDeleteMission = async (mid: string) => {
-    if (!window.confirm('删除该科研冲刺记录？（已生成的会话与工作区文件仍会保留）')) return;
+    const ok = await confirm({
+      title: '删除该科研冲刺记录？',
+      description: '已生成的会话与工作区文件仍会保留。',
+      confirmLabel: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deleteMission(mid);
       setMissions((prev) => prev.filter((m) => m.id !== mid));
@@ -768,7 +780,7 @@ export const MissionsStudio: React.FC<Props> = ({
             >
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h1 className="text-[16px] sm:text-[17px] font-semibold break-words" style={{ color: 'var(--dl-text)' }}>
+                  <h1 className="dl-page-title break-words">
                     {activeMission.title}
                   </h1>
                   <span

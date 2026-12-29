@@ -203,7 +203,7 @@ const NumericFieldCard: React.FC<{
             type="button"
             data-testid={`numeric-evidence-btn-${field.source_evidence_id}`}
             onClick={(e) => onInspectEvidence(conversationId, field.source_evidence_id!, runId, e.currentTarget)}
-            className="dl-interactive rounded border px-1.5 py-0.5 font-mono font-semibold hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus:ring-sky-500/60"
+            className="dl-interactive rounded border px-1.5 py-0.5 font-mono font-semibold hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
             style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-accent)' }}
           >
             [{field.source_evidence_id}]
@@ -425,7 +425,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                   aria-expanded={isOpen}
                   aria-controls={`clause-detail-${conversationId}-${chk.index}`}
                   onClick={() => toggleClause(chk.index)}
-                  className="flex-1 min-w-0 flex items-start gap-2 text-left rounded-md focus:outline-none focus:ring-2 focus:ring-sky-500/60"
+                  className="flex-1 min-w-0 flex items-start gap-2 text-left rounded-md focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
                 >
                   <span className="mt-0.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
                     {isOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
@@ -487,7 +487,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                         type="button"
                         data-testid={`review-cite-${chk.index}-${eid}`}
                         onClick={(e) => onInspectEvidence(conversationId, eid, runId, e.currentTarget)}
-                        className="dl-interactive rounded-md border px-1.5 py-0.5 text-[11px] font-mono font-semibold hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus:ring-sky-500/60"
+                        className="dl-interactive rounded-md border px-1.5 py-0.5 text-[11px] font-mono font-semibold hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
                         style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-accent)' }}
                       >
                         [{eid}]
@@ -570,7 +570,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                                     type="button"
                                     data-testid={`verified-part-cite-${chk.index}-${eid}`}
                                     onClick={(e) => onInspectEvidence(conversationId, eid, runId, e.currentTarget)}
-                                    className="dl-interactive rounded border px-1.5 py-0.5 font-mono font-semibold hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus:ring-sky-500/60"
+                                    className="dl-interactive rounded border px-1.5 py-0.5 font-mono font-semibold hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
                                     style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-accent)' }}
                                   >
                                     [{eid}]
@@ -678,7 +678,7 @@ export const ReviewClauseList: React.FC<Props> = ({
                               key={`map-${chk.index}-${eid}`}
                               type="button"
                               onClick={(e) => onInspectEvidence(conversationId, eid, runId, e.currentTarget)}
-                              className="dl-interactive rounded border px-1.5 py-0.5 text-[11px] font-mono font-semibold hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus:ring-sky-500/60"
+                              className="dl-interactive rounded border px-1.5 py-0.5 text-[11px] font-mono font-semibold hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
                               style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-accent)' }}
                             >
                               [{eid}]

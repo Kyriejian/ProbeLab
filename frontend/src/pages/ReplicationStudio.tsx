@@ -309,7 +309,7 @@ export const ReplicationStudio: React.FC<Props> = ({
           </div>
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <h1 className="text-[15.5px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
+              <h1 className="dl-page-title truncate">
                 文献复算与离线核查
               </h1>
               {cacheStatus && (

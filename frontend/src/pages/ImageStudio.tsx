@@ -3,13 +3,13 @@ import React, { useEffect, useState } from 'react';
 import {
   Code2,
   Download,
+  Image as ImageIcon,
   Loader2,
   Save,
   Send,
-  Sparkles,
+  SlidersHorizontal,
   Trash2,
   Upload,
-  Wand2,
   X,
 } from 'lucide-react';
 import { api } from '../api';
@@ -118,7 +118,7 @@ export const ImageStudio: React.FC<Props> = ({
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1.5">
-          <h1 className="text-[28px] font-semibold tracking-tight" style={{ color: 'var(--dl-text)' }}>
+          <h1 className="dl-page-title">
             科研绘图与矢量化
           </h1>
           <p className="text-[15px]" style={{ color: 'var(--dl-text-secondary)' }}>
@@ -139,8 +139,8 @@ export const ImageStudio: React.FC<Props> = ({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <form onSubmit={handleGenerate} className="lg:col-span-2 dl-card rounded-3xl p-5 space-y-4">
           <div className="text-[15px] font-semibold flex items-center gap-2" style={{ color: 'var(--dl-text)' }}>
-            <Sparkles className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
-            AI 科研机制图与参考图重绘
+            <ImageIcon className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+            科研机制图与参考图重绘
           </div>
           <textarea
             rows={3}
@@ -209,7 +209,7 @@ export const ImageStudio: React.FC<Props> = ({
         <div className="dl-card rounded-3xl p-5 flex flex-col justify-between space-y-4">
           <div className="space-y-2">
             <div className="text-[15px] font-semibold flex items-center gap-2" style={{ color: 'var(--dl-text)' }}>
-              <Wand2 className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+              <SlidersHorizontal className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
               离线转 SVG 矢量图
             </div>
             <p className="text-[13.5px] leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
@@ -385,7 +385,7 @@ export const ImageStudio: React.FC<Props> = ({
 
       {/* Interactive SVG Editor Modal */}
       {svgEditor && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 dl-overlay-in">
           <div className="dl-popover w-full max-w-5xl h-[82vh] rounded-3xl flex flex-col overflow-hidden">
             <div
               className="flex items-center justify-between px-6 py-4 border-b"

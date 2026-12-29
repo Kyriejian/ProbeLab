@@ -135,7 +135,7 @@ export const EvidenceInspectorDrawer: React.FC<Props> = ({
   return (
     <div
       data-testid="evidence-inspector-backdrop"
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-2 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-2 sm:p-4 dl-overlay-in"
       onClick={handleClose}
     >
       <div
@@ -164,7 +164,7 @@ export const EvidenceInspectorDrawer: React.FC<Props> = ({
                 type="button"
                 data-testid="copy-evidence-citation-btn"
                 onClick={() => void handleCopyCitation()}
-                className="dl-interactive inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus:ring-sky-500/60"
+                className="dl-interactive inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
                 style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
               >
                 {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
@@ -177,7 +177,7 @@ export const EvidenceInspectorDrawer: React.FC<Props> = ({
               data-testid="close-evidence-inspector-btn"
               aria-label="返回原位置并关闭证据回看"
               onClick={handleClose}
-              className="dl-interactive inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus:ring-sky-500/60"
+              className="dl-interactive inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] hover:bg-[var(--dl-hover)] focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
               style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
             >
               <ArrowLeft className="h-3.5 w-3.5" />

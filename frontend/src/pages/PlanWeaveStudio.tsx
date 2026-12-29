@@ -17,12 +17,11 @@ import {
   Plus,
   RotateCcw,
   Save,
-  Sparkles,
   Trash2,
-  Wand2,
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { useDialog } from '../components/ui';
 import type { CliAgentPublic, PlanAnnotation, PlanBlock, PublicConfig, ResearchPlan } from '../types';
 
 interface Props {
@@ -146,6 +145,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
   onNavigateBoards,
   onShowToast,
 }) => {
+  const { confirm, prompt } = useDialog();
   const [plans, setPlans] = useState<ResearchPlan[]>([]);
   const [activeId, setActiveId] = useState('');
   const [loading, setLoading] = useState(true);
@@ -451,7 +451,14 @@ export const PlanWeaveStudio: React.FC<Props> = ({
     }
     let notes = '';
     if (!passed) {
-      const input = window.prompt(`打回「${blk.title}」返工的原因：`, '请补充统计显著性验证与原始数据核对');
+      const input = await prompt({
+        title: `打回「${blk.title}」返工`,
+        description: '请说明返工原因，便于执行器针对性补充验证。',
+        defaultValue: '请补充统计显著性验证与原始数据核对',
+        confirmLabel: '确认打回',
+        multiline: true,
+        danger: true,
+      });
       if (input === null) return;
       notes = input;
     }
@@ -487,7 +494,13 @@ export const PlanWeaveStudio: React.FC<Props> = ({
   };
 
   const handleDeletePlan = async (pid: string) => {
-    if (!window.confirm('删除该实验方案？')) return;
+    const ok = await confirm({
+      title: '删除该实验方案？',
+      description: '删除后方案内容与批注将无法恢复。',
+      confirmLabel: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deletePlan(pid);
       setPlans((prev) => prev.filter((p) => p.id !== pid));
@@ -680,7 +693,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h1 className="text-[16px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
+                  <h1 className="dl-page-title truncate">
                     {activePlan.title}
                   </h1>
                   <span
@@ -736,7 +749,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                     onClick={() => void handleRevisePlan()}
                     className="dl-interactive dl-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
                   >
-                    {revising ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wand2 className="h-3.5 w-3.5" />}
+                    {revising ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
                     <span>按批注一键修订 ({activePlan.stats.open_annotations})</span>
                   </button>
                 )}
@@ -1110,7 +1123,7 @@ export const PlanWeaveStudio: React.FC<Props> = ({
                                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px]"
                                   style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
                                 >
-                                  <Sparkles className="h-3 w-3" /> 执行块
+                                  <Play className="h-3 w-3" /> 执行块
                                 </span>
                               )}
                               <span

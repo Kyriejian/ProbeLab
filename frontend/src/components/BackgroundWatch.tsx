@@ -79,25 +79,25 @@ export default function BackgroundWatch({project,hasModel,go,refreshTree,externa
         <span className="ml-auto text-xs font-medium" style={{ color: 'var(--dl-accent)' }}>配置计划</span>
       </button>
     )}
-    {open&&<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-4" onClick={closeModal}>
-      <section role="dialog" aria-modal="true" aria-label="定时任务与后台持续探索" onClick={e=>e.stopPropagation()} className="dl-popover dl-pop-in rounded-2xl w-full max-w-2xl max-h-[88vh] overflow-y-auto p-6 space-y-4 text-sm">
+    {open&&<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 dl-overlay-in" onClick={closeModal}>
+      <section role="dialog" aria-modal="true" aria-label="定时任务与后台持续探索" onClick={e=>e.stopPropagation()} className="dl-popover dl-sheet-in rounded-2xl w-full max-w-2xl max-h-[88vh] overflow-y-auto p-6 space-y-4 text-sm">
         <header className="flex items-center gap-2.5"><Clock3 style={{ color: 'var(--dl-accent)' }} size={19}/>
-          <h2 className="text-lg font-semibold">定时任务 · 后台持续探索</h2><button className="ml-auto p-1 rounded-lg hover:bg-[var(--dl-hover)]" aria-label="关闭计划设置" onClick={closeModal}><X size={18}/></button></header>
+          <h2 className="text-[17px] font-semibold" style={{ color: 'var(--dl-text)' }}>定时任务 · 后台持续探索</h2><button className="ml-auto p-1 rounded-lg hover:bg-[var(--dl-hover)]" aria-label="关闭计划设置" onClick={closeModal}><X size={18}/></button></header>
         <p style={{ color: 'var(--dl-text-secondary)' }} className="leading-6">按当前项目定时运行。关闭页面后本机服务仍会按时刷新文献或候选课题；关机期间自动暂停。</p>
-        {status?.wake&&<p role="status" className="text-amber-200 text-xs leading-5">
+        {status?.wake&&<p role="status" className="text-xs leading-5 rounded-lg border px-3 py-2 dl-status-warn">
           {timestamp(status.wake.utc)} · {status.wake.kind==='sleep'?'系统已唤醒，休眠约 '+Math.round(status.wake.suspended)+' 秒':'调度检查间隔 '+Math.round(status.wake.interval)+' 秒，原因未确认'}。
           {status.wake.checked?'已检查到期计划。':'正在核对此次间隔内的到期计划。'}同一项目不重复补跑错过的周期。
         </p>}
-        {dayTest&&dayTest.status!=='stopped'&&<section aria-label="独立测试状态" className="rounded-xl border border-slate-700 bg-slate-900 p-3 space-y-2">
+        {dayTest&&dayTest.status!=='stopped'&&<section aria-label="独立测试状态" className="rounded-xl border p-3 space-y-2" style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-subtle)' }}>
           <div className="flex flex-wrap gap-2"><b>24 小时独立测试</b>
-            <span className={['stale','failed'].includes(dayTest.status)?'text-amber-300':'text-teal-300'}>
+            <span style={{ color: ['stale','failed'].includes(dayTest.status) ? 'var(--dl-status-warn)' : 'var(--dl-status-ok)' }}>
               {({running:'运行中',stale:'心跳已中断',failed:'未通过',passed:'已通过'})[dayTest.status]}</span>
             <span className="ml-auto tabular-nums">{Math.floor(dayTest.elapsed/3600)} 小时 {Math.floor(dayTest.elapsed/60)%60} 分 · {dayTest.cycles}/25 次刷新</span></div>
-          <progress aria-label="测试进度" className="block h-1.5 w-full accent-teal-300" max={86400} value={Math.min(dayTest.elapsed,86400)}/>
+          <progress aria-label="测试进度" className="block h-1.5 w-full" style={{ accentColor: 'var(--dl-accent)' }} max={86400} value={Math.min(dayTest.elapsed,86400)}/>
           <p>在线 {dayTest.online} · 本地恢复 {dayTest.offline} · 异常 {dayTest.errors} · 有效重采样 {dayTest.audit}</p>
-          <p className="text-slate-400">上次心跳 {timestamp(dayTest.updated)} · 最长间隔 {Math.round(dayTest.max_gap)} 秒</p>
-          {dayTest.status==='running'&&<p className="text-slate-400">最早验收时间 {timestamp(dayTest.earliest_end)}。关闭网页不影响测试，睡眠会中断心跳。</p>}
-          <p className="text-slate-400">此项只展示隔离测试结果，下方设置仅控制当前项目。</p>
+          <p style={{ color: 'var(--dl-text-muted)' }}>上次心跳 {timestamp(dayTest.updated)} · 最长间隔 {Math.round(dayTest.max_gap)} 秒</p>
+          {dayTest.status==='running'&&<p style={{ color: 'var(--dl-text-muted)' }}>最早验收时间 {timestamp(dayTest.earliest_end)}。关闭网页不影响测试，睡眠会中断心跳。</p>}
+          <p style={{ color: 'var(--dl-text-muted)' }}>此项只展示隔离测试结果，下方设置仅控制当前项目。</p>
         </section>}
         {draft && status && <>
           <fieldset disabled={busy} className="space-y-4">
@@ -114,27 +114,27 @@ export default function BackgroundWatch({project,hasModel,go,refreshTree,externa
               <span>只向下方勾选的数据库发送公开查询。每次最多新增 3 个候选。</span>
               <input className={control+' w-full'} value={draft.query} maxLength={300} placeholder="例如，time series forecasting uncertainty"
                 onChange={e=>update({query:e.target.value})}/></label>:
-              <p className="text-slate-400">{draft.mode==='model'?'每次将已保存的研究背景发送给全局模型，不附加会话文件。':'从保存的研究主题生成候选，已有同名任务会跳过，不调用模型。'}请先在研究探索空间保存背景。</p>}
+              <p style={{ color: 'var(--dl-text-muted)' }}>{draft.mode==='model'?'每次将已保存的研究背景发送给全局模型，不附加会话文件。':'从保存的研究主题生成候选，已有同名任务会跳过，不调用模型。'}请先在研究探索空间保存背景。</p>}
             {draft.mode!=='local'&&<div className="space-y-3">
               <div className="flex gap-3 flex-wrap">文献源 {['OpenAlex','arXiv','PubMed','Crossref'].map(s=>
                 <label key={s} className="flex gap-1 items-center"><input type="checkbox" checked={draft.sources.includes(s)}
                   onChange={e=>update({sources:e.target.checked?[...draft.sources,s]:draft.sources.filter(x=>x!==s)})}/>{s}</label>)}</div>
-              {draft.mode==='literature'&&status.local_doi&&<label className="flex gap-2 items-start text-teal-200 leading-5">
+              {draft.mode==='literature'&&status.local_doi&&<label className="flex gap-2 items-start leading-5" style={{ color: 'var(--dl-status-ok)' }}>
                 <input type="checkbox" className="mt-1" checked={draft.compact_doi}
                   onChange={e=>update({compact_doi:e.target.checked,auto_fulltext:false,audit_next:false,parallel:false,recover:false,autostart:false,
                     sources:e.target.checked?[...new Set([...draft.sources,'Crossref'])]:draft.sources})}/>
                 本机 Qwen 核验 DOI 题录 · 按题名和作者匹配，再核对八个字段。需要联网查询 Crossref，无云端模型请求。无 DOI 时只保留候选。
               </label>}
-              {draft.mode==='literature'&&draft.auto_fulltext!==undefined&&<label className="flex gap-2 text-sky-200 leading-5">
+              {draft.mode==='literature'&&draft.auto_fulltext!==undefined&&<label className="flex gap-2 leading-5" style={{ color: 'var(--dl-status-info)' }}>
                 <input type="checkbox" checked={draft.auto_fulltext} onChange={e=>update({auto_fulltext:e.target.checked,audit_next:false,
                   compact_doi:false,autostart:false,parallel:false,recover:false})}/>
                 每次分析一篇新全文 · 下载开放 PDF，本机 OCR，提取实验方案。匹配内置案例时下载固定数据并复算，无云端调用。
               </label>}
-              {draft.auto_fulltext&&draft.audit_next!==undefined&&<label className="flex gap-2 pl-5 text-sky-200 leading-5">
+              {draft.auto_fulltext&&draft.audit_next!==undefined&&<label className="flex gap-2 pl-5 leading-5" style={{ color: 'var(--dl-status-info)' }}>
                 <input type="checkbox" checked={draft.audit_next} onChange={e=>update({audit_next:e.target.checked})}/>
                 下次刷新复核上轮结果 · 对通过的 PCA 或 Pearson 实验在本机按行重采样 200 次，检查指标稳定性。仅适用于独立样本。
               </label>}
-              <label className="flex gap-2 text-amber-200"><input type="checkbox" checked={draft.autostart} disabled={!hasModel&&!draft.compact_doi&&!draft.auto_fulltext}
+              <label className="flex gap-2" style={{ color: 'var(--dl-status-warn)' }}><input type="checkbox" checked={draft.autostart} disabled={!hasModel&&!draft.compact_doi&&!draft.auto_fulltext}
                 onChange={e=>update({autostart:e.target.checked,recover:false})}/>授权每次自动执行首个新候选，允许检索所选数据库</label>
               {draft.autostart&&!draft.compact_doi&&!draft.auto_fulltext&&<div className="flex items-center gap-4 flex-wrap">
                 <label>单任务调用上限 <input type="number" className={control+' w-16'} min={5} max={40} value={draft.calls}
@@ -148,28 +148,28 @@ export default function BackgroundWatch({project,hasModel,go,refreshTree,externa
                   onChange={e=>update({recover:e.target.checked})}/>限流冷却后自动恢复一次，沿用原调用上限</label>}
               </div>}
             </div>}
-            <div className="border border-teal-500/20 rounded-xl bg-teal-950/30 p-3 leading-5 text-slate-300">
+            <div className="border rounded-xl p-3 leading-5 dl-status-info">
               {draft.autostart?'仅用公开文献工具，禁止终端、读取已有工作区文件和自动装载技能。':'新增候选等待审批，不自动开始研究。'}
               {draft.autostart&&!draft.compact_doi&&!draft.auto_fulltext&&status.resume_at!==undefined&&<p>频繁收到 429 时可先选 65 秒。服务商要求更久时会继续等待。</p>}
               {' '}每天新计划最多 {cost*draft.daily} 次云端模型请求。手动刷新也计入上限，每天按 UTC 重置。连续 3 次刷新失败将暂停。
-              {draft.compact_doi&&(!draft.autostart||!draft.sources.includes('Crossref'))&&<p className="text-amber-300">本机核验需勾选 Crossref 和授权自动执行。</p>}
-              {!!cost&&!hasModel&&<p className="text-amber-300">请先配置全局模型。</p>}
+              {draft.compact_doi&&(!draft.autostart||!draft.sources.includes('Crossref'))&&<p style={{ color: 'var(--dl-status-warn)' }}>本机核验需勾选 Crossref 和授权自动执行。</p>}
+              {!!cost&&!hasModel&&<p style={{ color: 'var(--dl-status-warn)' }}>请先配置全局模型。</p>}
             </div>
           </fieldset>
           <div className="flex items-center flex-wrap gap-2">
-            <button disabled={busy||!!cost&&!hasModel||!!status.busy||!!draft.auto_fulltext&&!draft.autostart||draft.compact_doi&&(!draft.autostart||!draft.sources.includes('Crossref'))} className="rounded-xl px-4 py-2 font-medium disabled:opacity-40" style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }} onClick={()=>submit('enable')}>
+            <button disabled={busy||!!cost&&!hasModel||!!status.busy||!!draft.auto_fulltext&&!draft.autostart||draft.compact_doi&&(!draft.autostart||!draft.sources.includes('Crossref'))} className="rounded-lg px-4 py-2 font-medium disabled:opacity-40" style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }} onClick={()=>submit('enable')}>
               {enabled?'保存计划':'启用计划'}</button>
             {enabled&&<>
               <button className={button+' flex gap-1 items-center'} disabled={busy||dirty||status.busy||!!status.active_cid||!!status.resume_at||status.runs>=status.config.daily} onClick={()=>submit('refresh')}><RefreshCw size={13}/>立即刷新</button>
-              <button className={button+' text-rose-300 ml-auto'} disabled={busy} onClick={()=>submit('disable')}>关闭并停止后台任务</button></>}
+              <button className={button+' ml-auto'} style={{ color: 'var(--dl-status-err)' }} disabled={busy} onClick={()=>submit('disable')}>关闭并停止后台任务</button></>}
           </div>
-          <p className="text-slate-400">今日刷新 {status.runs} / {status.config.daily}　下次 {timestamp(status.next_at)}　连续失败 {status.failures} 次</p>
-          {!!status.resume_at&&<p className="text-amber-300">限流后预计于 {timestamp(status.resume_at)} 恢复。重新保存或关闭计划会取消自动恢复。</p>}
-          {status.history.length>0&&<div className="space-y-2 border-t border-slate-800 pt-3">
+          <p style={{ color: 'var(--dl-text-muted)' }}>今日刷新 {status.runs} / {status.config.daily}　下次 {timestamp(status.next_at)}　连续失败 {status.failures} 次</p>
+          {!!status.resume_at&&<p style={{ color: 'var(--dl-status-warn)' }}>限流后预计于 {timestamp(status.resume_at)} 恢复。重新保存或关闭计划会取消自动恢复。</p>}
+          {status.history.length>0&&<div className="space-y-2 border-t pt-3" style={{ borderColor: 'var(--dl-border)' }}>
             <strong>最近刷新</strong>
-            {status.history.map(item=><div key={item.time} className="flex gap-3 flex-wrap text-slate-400">
+            {status.history.map(item=><div key={item.time} className="flex gap-3 flex-wrap" style={{ color: 'var(--dl-text-muted)' }}>
               <span>{timestamp(item.time)}</span><span>{names[item.mode]}</span>
-              <span className={item.error?'text-amber-300':'text-teal-300'}>{item.error||'新增 '+item.added+' 项'}</span>
+              <span style={{ color: item.error ? 'var(--dl-status-warn)' : 'var(--dl-status-ok)' }}>{item.error||'新增 '+item.added+' 项'}</span>
               {item.status&&<span>{labels[item.status]||item.status}</span>}
               {item.notice&&<span>{item.notice}</span>}
               {!!item.resumed_at&&<span>恢复时间 {timestamp(item.resumed_at)}</span>}
@@ -178,8 +178,8 @@ export default function BackgroundWatch({project,hasModel,go,refreshTree,externa
           </div>}
         </>}
         {busy&&<p role="status">处理中…</p>}
-        {notice&&<p role="status" className="text-teal-300">{notice}</p>}
-        {error&&<p role="alert" className="text-rose-300">{error}</p>}
+        {notice&&<p role="status" style={{ color: 'var(--dl-status-ok)' }}>{notice}</p>}
+        {error&&<p role="alert" style={{ color: 'var(--dl-status-err)' }}>{error}</p>}
       </section>
     </div>}
   </div>;

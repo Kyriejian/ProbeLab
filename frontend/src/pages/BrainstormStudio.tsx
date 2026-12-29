@@ -22,7 +22,6 @@ import {
   RefreshCw,
   Scale,
   Send,
-  Sparkles,
   Terminal,
   Trash2,
   Users,
@@ -31,6 +30,7 @@ import {
 import { api } from '../api';
 import { CouncilView } from '../components/CouncilView';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
+import { useDialog } from '../components/ui';
 import type {
   BrainstormDirection,
   BrainstormLens,
@@ -169,6 +169,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
   onSendToPaper,
   onSendToImages,
 }) => {
+  const { confirm } = useDialog();
   const effectiveProject = projectId === 'all' ? 'default' : projectId;
 
   const [sessions, setSessions] = useState<BrainstormSession[]>([]);
@@ -512,7 +513,13 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
 
   const handleDeleteSession = async (id: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
-    if (!window.confirm('删除这条头脑风暴记录？')) return;
+    const ok = await confirm({
+      title: '删除这条头脑风暴记录？',
+      description: '删除后无法恢复该讨论记录。',
+      confirmLabel: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deleteBrainstorm(id);
       setSessions((prev) => {
@@ -593,7 +600,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
             <span>科研选题与假说孵化器</span>
           </div>
 
-          <h1 className="text-[28px] sm:text-[36px] tracking-[-0.025em] leading-tight text-center mb-3 font-normal">
+          <h1 className="text-[24px] sm:text-[28px] tracking-[-0.02em] leading-tight text-center mb-3 font-semibold">
             <span style={{ color: 'var(--dl-text-muted)' }}>头脑风暴</span>{' '}
             <span style={{ color: 'var(--dl-text)' }}>从模糊灵感到可证伪假说</span>
           </h1>
@@ -602,7 +609,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
           </p>
 
           {/* Main Floating Seed Composer */}
-          <form onSubmit={handleCreateSession} className="w-full dl-composer rounded-[24px] px-5 pt-4 pb-3.5 space-y-3.5">
+          <form onSubmit={handleCreateSession} className="w-full dl-composer rounded-2xl px-5 pt-4 pb-3.5 space-y-3.5">
             <textarea
               rows={3}
               value={topicInput}
@@ -692,7 +699,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                   </>
                 ) : (
                   <>
-                    <Sparkles className="h-4 w-4" />
+                    <Lightbulb className="h-4 w-4" />
                     开始头脑风暴
                   </>
                 )}
@@ -997,7 +1004,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                       className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[13px] font-medium"
                       style={{ backgroundColor: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
                     >
-                      {busyAction === 'evolve' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                      {busyAction === 'evolve' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GitMerge className="h-3.5 w-3.5" />}
                       生成融合方向
                     </button>
                   </div>
@@ -1164,7 +1171,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                         {busyAction === 'roundtable' ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
-                          <Sparkles className="h-3.5 w-3.5" />
+                          <GitMerge className="h-3.5 w-3.5" />
                         )}
                         启动多模型圆桌
                       </button>

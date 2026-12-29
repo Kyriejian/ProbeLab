@@ -117,7 +117,7 @@ export const ReplicationCompareView: React.FC<Props> = ({
                 data-testid="swap-compare-btn"
                 disabled={loading || !runIdA || !runIdB || runIdA === runIdB}
                 onClick={onSwapDirection}
-                className="dl-interactive inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] hover:bg-[var(--dl-hover)] disabled:opacity-45 focus:outline-none focus:ring-2 focus:ring-sky-500/60"
+                className="dl-interactive inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] hover:bg-[var(--dl-hover)] disabled:opacity-45 focus:outline-none focus:ring-2 focus-visible:ring-[var(--dl-focus-ring)]"
                 style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
               >
                 <ArrowLeftRight className="h-3.5 w-3.5" />
