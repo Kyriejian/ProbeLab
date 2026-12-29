@@ -509,7 +509,7 @@ async def execute_conversation_turn(
 ) -> dict[str, Any]:
     conv = storage.get_conversation(conversation_id)
     if not conv:
-        raise ValueError("Conversation not found.")
+        raise ValueError("未找到对应会话，请刷新列表后重试。")
     if event_bus.get_run(conversation_id):
         raise ValueError("当前会话已有任务正在运行，请等待完成或先点击停止。")
 

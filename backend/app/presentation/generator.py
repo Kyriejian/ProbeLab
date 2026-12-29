@@ -89,12 +89,12 @@ def _add_card(slide: Any, left: float, top: float, width: float, height: float, 
 
 def build_presentation(spec: dict[str, Any], output_path: Path, workspace_root: Path) -> dict[str, Any]:
     if not isinstance(spec, dict):
-        raise ValueError("Presentation spec must be a JSON object.")
+        raise ValueError("演示文稿配置必须是 JSON 对象。")
     slides_data = spec.get("slides")
     if not isinstance(slides_data, list) or not slides_data:
-        raise ValueError("Presentation spec must contain a non-empty `slides` array.")
+        raise ValueError("演示文稿配置必须包含非空的 `slides` 数组。")
     if len(slides_data) > 60:
-        raise ValueError("Maximum slide count is 60.")
+        raise ValueError("幻灯片数量不能超过 60 页。")
 
     theme_name = str(spec.get("theme") or "academic").lower()
     palette = THEMES.get(theme_name, THEMES["academic"])

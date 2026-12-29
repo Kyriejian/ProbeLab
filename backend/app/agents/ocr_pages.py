@@ -48,7 +48,7 @@ if __name__=="__main__":
         try:
             w,h=page.get_size()
             if min(w,h)<1 or max(w,h)>100000:
-                raise ValueError("unsupported size")
+                raise ValueError("页面尺寸超出 OCR 支持范围。")
             bitmap=page.render(scale=min(3,1920/max(w,h)))
             try:
                 width,height=bitmap.width,bitmap.height
@@ -84,7 +84,7 @@ if __name__=="__main__":
                 except Exception:
                     row["layout_error"]=True
             if len(blocks)>2500 or sum(len(r["text"]) for r in blocks)>70000:
-                raise ValueError("too much text")
+                raise ValueError("页面文本量超出 OCR 处理上限。")
         except Exception:
             row={"page":n,"blocks":[],"error":True}
         finally:

@@ -118,7 +118,7 @@ def decrypt_secret(token: str) -> str:
     nonce, mac, ct = blob[:16], blob[16:48], blob[48:]
     expected = hmac.new(key, nonce + ct, hashlib.sha256).digest()
     if not hmac.compare_digest(mac, expected):
-        raise ValueError("Vault integrity check failed.")
+        raise ValueError("密钥库完整性校验失败，请重新检查已保存的凭据。")
     ks = _keystream(key, nonce, len(ct))
     pt = bytes(a ^ b for a, b in zip(ct, ks))
     return pt.decode("utf-8", errors="replace")

@@ -93,7 +93,7 @@ def resolve_safe_path(root: str | Path, relative_or_abs: str = "") -> Path:
     base.mkdir(parents=True, exist_ok=True)
     raw = str(relative_or_abs or "").replace("\\", "/").strip()
     if "\x00" in raw:
-        raise ValueError("Invalid null byte in file path.")
+        raise ValueError("文件路径包含非法字符，请修正后重试。")
     if not raw or raw == ".":
         return base
     cand = Path(raw)
@@ -101,7 +101,7 @@ def resolve_safe_path(root: str | Path, relative_or_abs: str = "") -> Path:
     try:
         resolved.relative_to(base)
     except ValueError as exc:
-        raise ValueError("Access denied: path escapes the active workspace directory.") from exc
+        raise ValueError("访问被拒绝：路径超出当前工作区范围。") from exc
     # Check existing symlink targets stay inside base
     parent = resolved
     while not parent.exists() and parent != base:
@@ -111,7 +111,7 @@ def resolve_safe_path(root: str | Path, relative_or_abs: str = "") -> Path:
         try:
             real_parent.relative_to(base)
         except ValueError as exc:
-            raise ValueError("Access denied: symlink resolves outside the active workspace.") from exc
+            raise ValueError("访问被拒绝：符号链接指向当前工作区之外。") from exc
     return resolved
 
 
@@ -136,7 +136,7 @@ def verify_file_ticket(ticket: str) -> Path:
         entry = _TICKETS.get(ticket)
         if not entry or entry["expires"] <= time.time():
             _TICKETS.pop(ticket, None)
-            raise ValueError("File access ticket is invalid or expired.")
+            raise ValueError("文件访问凭证无效或已过期，请刷新页面后重试。")
         return entry["root"]
 
 
@@ -144,7 +144,7 @@ def list_workspace_tree(root: str | Path, subpath: str = "") -> list[dict[str, A
     base = Path(root).expanduser().resolve()
     target = resolve_safe_path(base, subpath)
     if not target.is_dir():
-        raise ValueError("Target is not a directory.")
+        raise ValueError("目标路径不是目录，请重新选择。")
     items: list[dict[str, Any]] = []
     count = 0
 
@@ -203,7 +203,7 @@ def read_workspace_file(root: str | Path, rel_path: str) -> dict[str, Any]:
     base = Path(root).expanduser().resolve()
     target = resolve_safe_path(base, rel_path)
     if not target.is_file():
-        raise FileNotFoundError(f"File not found: {rel_path}")
+        raise FileNotFoundError(f"未找到文件：{rel_path}，请刷新文件列表后重试。")
     st = target.stat()
     kind = detect_preview_kind(target)
     mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
@@ -234,7 +234,7 @@ def delete_workspace_path(root: str | Path, rel_path: str) -> None:
     base = Path(root).expanduser().resolve()
     target = resolve_safe_path(base, rel_path)
     if target == base:
-        raise ValueError("Cannot delete the workspace root directory.")
+        raise ValueError("不能删除工作区根目录，请选择具体文件或子目录。")
     if target.is_dir():
         shutil.rmtree(target)
     elif target.exists():

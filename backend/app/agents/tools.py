@@ -521,7 +521,7 @@ class ToolExecutor:
     def _tool_read_file(self, args: dict[str, Any]) -> str:
         target = self._resolve_readable(str(args.get("path") or ""))
         if not target.is_file():
-            raise FileNotFoundError(f"File not found: {args.get('path')}")
+            raise FileNotFoundError(f"未找到文件：{args.get('path')}，请核对路径后重试。")
         if target.suffix.lower() == ".docx":
             from docx import Document
             doc = Document(target)
@@ -568,11 +568,11 @@ class ToolExecutor:
     def _tool_edit_file(self, args: dict[str, Any]) -> str:
         target = resolve_safe_path(self.workspace_root, str(args["path"]))
         if not target.is_file():
-            raise FileNotFoundError(f"File not found: {args['path']}")
+            raise FileNotFoundError(f"未找到文件：{args['path']}，请核对路径后重试。")
         old = target.read_text(encoding="utf-8")
         needle = str(args["target"])
         if needle not in old:
-            raise ValueError("Target snippet not found in file.")
+            raise ValueError("文件中未找到要替换的目标片段，请核对其内容后重试。")
         replace_all = bool(args.get("replace_all", False))
         updated = old.replace(needle, str(args["replacement"])) if replace_all else old.replace(needle, str(args["replacement"]), 1)
         target.write_text(updated, encoding="utf-8")
@@ -665,7 +665,7 @@ class ToolExecutor:
                             return "\n".join(hits)
             except OSError:
                 continue
-        return "\n".join(hits) if hits else "No matches found."
+        return "\n".join(hits) if hits else "未找到匹配内容。"
 
     def _snapshot_mtimes(self) -> dict[Path, float]:
         snap: dict[Path, float] = {}
@@ -697,7 +697,7 @@ class ToolExecutor:
         else:
             code = str(args.get("code") or "")
             if not code.strip():
-                raise ValueError("Provide either `code` or `script_path`.")
+                raise ValueError("请提供 `code` 或 `script_path` 参数。")
             cmd = [ext_py, "-c", code]
 
         return await self._run_process(cmd, timeout, before, on_output=on_output)
@@ -930,7 +930,7 @@ class ToolExecutor:
         async with httpx.AsyncClient(timeout=25.0, follow_redirects=False) as client:
             for _ in range(5):
                 if not await asyncio.to_thread(_is_public_url, url):
-                    raise ValueError("Only public HTTP/HTTPS URLs are permitted.")
+                    raise ValueError("仅支持访问公开的 HTTP/HTTPS 地址。")
                 async with client.stream("GET", url, headers={"User-Agent": "DeepLab-Research-Agent/1.1"}) as resp:
                     if resp.has_redirect_location:
                         url = str(resp.url.join(resp.headers["location"]))
@@ -944,7 +944,7 @@ class ToolExecutor:
                     html = content.decode(resp.encoding or "utf-8", errors="replace")[:250000]
                     break
             else:
-                raise ValueError("Too many redirects.")
+                raise ValueError("网页重定向次数过多，请改用最终地址重试。")
         html = re.sub(r"<(script|style|noscript)[\s\S]*?</\1>", " ", html, flags=re.I)
         text = re.sub(r"<[^>]+>", " ", html)
         text = re.sub(r"\s+", " ", text).strip()
