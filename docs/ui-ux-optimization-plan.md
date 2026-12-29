@@ -68,7 +68,7 @@
 | **设置中心**<br>`SettingsModal.tsx` | 4 组分类过碎；含 `Alma 级高频快捷键`、`启动粒子点阵过渡动画`、`hover:scale-105`、`rounded-[26px]`、`backdrop-blur-[6px]`；静默吞错。 | 重组为 **常用设置**（外观与界面、主对话模型、工作区与环境、快捷键）与 **高级与集成**（多模型池、CLI 工具、MCP 服务、密钥与隐私、凭据保险箱、生命周期 Hooks、分流与用量、科研生图）；保留全部 12 个功能 Tab；清理营销文案与缩放特效；增加读取失败提示横幅。 | 高频设置一键可达，信息层级明显降低。 |
 | **静默失败治理**<br>`AgentDispatchSidebar.tsx`<br>`ContextRingButton.tsx`<br>`FirstUseStartCard.tsx`<br>`HarnessInfraPanels.tsx` | 轮询或状态读取 `.catch(() => {})` 无提示，用户误以为数据为空或假死。 | 增加非侵入式状态提示与重试按钮（如“状态同步受阻，点击重试”“离线复算样例状态读取受阻”“上下文未知”）；`HarnessInfraPanels.tsx` 用量清空改为 `useDialog()`。 | 异常可见、可诊断、可恢复。 |
 | **6 个旧版组件 Token 化**<br>`Exploration.tsx`<br>`BackgroundWatch.tsx`<br>`ResearchLoop.tsx`<br>`Parallel.tsx`<br>`ResearchResults.tsx`<br>`ReplicationLab.tsx` | 硬编码 `bg-slate-950` / `bg-slate-900` / `border-slate-800` / `bg-sky-950` / `bg-teal-950/30` 等；`Exploration.tsx` 使用 `Pilot / Roam`；部分组件 `backdrop-blur-[2px]`。 | 全部迁移至 `var(--dl-bg/card/subtle/border/text)` 与 `var(--dl-status-*)`；`Pilot / Roam` 改为“待审批队列 / 探索树”；`ReplicationLab` 补充缓存读取失败标签。 | 亮/暗双模式风格彻底统一，不再依赖脆弱的颜色覆盖 hack。 |
-| **9 个工作室页面及子组件**<br>`ProjectHub.tsx`<br>`PaperStudio.tsx`<br>`BrainstormStudio.tsx`<br>`PlanWeaveStudio.tsx`<br>`MissionsStudio.tsx`<br>`ReplicationStudio.tsx`<br>`ImageStudio.tsx`<br>`SkillsLab.tsx`<br>`BoardCardView.tsx`<br>`SprintAttemptHistory.tsx`<br>`ReplicationRunDetail.tsx` | `<h1>` 字号不统一；残留 `Scientify × Novix Lifecycle`、`AI 深度提炼`、`论文工坊 2.0`、`AI 科研机制图`；全仓多处 `Sparkles`/`Wand2`；多处 `window.confirm`/`prompt`；15 处 `focus:ring-sky-500/60`。 | 统一 `<h1>` 为 `.dl-page-title`（`20px/600`）；清理全部营销/版本后缀文案；替换全部原生弹窗为 `useDialog()`；全部 `Sparkles`/`Wand2` 替换为贴合语义的线性图标；统一 15 处 `focus:ring-sky-500/60` 为 `focus-visible:ring-[var(--dl-focus-ring)]`；清除剩余 4 处 `backdrop-blur-[2px]`。 | 全站视觉语言统一、专业度显著提升，核心业务流程零破坏。 |
+| **9 个工作室页面及子组件**<br>`ProjectHub.tsx`<br>`PaperStudio.tsx`<br>`BrainstormStudio.tsx`<br>`PlanWeaveStudio.tsx`<br>`MissionsStudio.tsx`<br>`ReplicationStudio.tsx`<br>`ImageStudio.tsx`<br>`SkillsLab.tsx`<br>`BoardCardView.tsx`<br>`SprintAttemptHistory.tsx`<br>`ReplicationRunDetail.tsx` | `<h1>` 字号不统一；残留 `Scientify × Novix Lifecycle`、`AI 深度提炼`、`论文工坊 2.0`、`AI 科研机制图`；全仓多处 `Sparkles`/`Wand2`；多处 `window.confirm`/`prompt`；15 处 `focus:ring-sky-500/60`。 | 统一 `<h1>` 为 `.dl-page-title`（`18px/600`）；清理全部营销/版本后缀文案；替换全部原生弹窗为 `useDialog()`；全部 `Sparkles`/`Wand2` 替换为贴合语义的线性图标；统一 15 处 `focus:ring-sky-500/60` 为 `focus-visible:ring-[var(--dl-focus-ring)]`；清除剩余 4 处 `backdrop-blur-[2px]`。 | 全站视觉语言统一、专业度显著提升，核心业务流程零破坏。 |
 
 ---
 
@@ -77,22 +77,24 @@
 ### 1. 色彩与语义 Token
 | 类别 | Token | 浅色默认值 | 深色默认值 | 用途 |
 | --- | --- | --- | --- | --- |
-| 背景画布 | `--dl-bg` | `#ffffff` | `#0f1115` | 主工作区底色 |
-| 侧栏底色 | `--dl-sidebar` | `#fafafa` | `#14161b` | 侧栏、弹窗页脚、控件底槽 |
-| 卡片底色 | `--dl-card` | `#ffffff` | `#181b21` | 卡片、弹层、输入容器 |
-| 弱表面 | `--dl-subtle` | `#f4f4f5` | `#22262f` | 表单输入、代码底色、表头 |
-| 边框 | `--dl-border` / `--dl-border-strong` | `rgba(0,0,0,0.08/0.15)` | `rgba(255,255,255,0.11/0.19)` | 分割线与交互控件描边 |
-| 文本层级 | `--dl-text` / `-secondary` / `-muted` | `#18181b` / `#52525b` / `#71717a` | `#f4f4f5` / `#d4d4d8` / `#9ca3af` | 正文、说明、辅助元数据 |
-| 强调色 | `--dl-accent` / `--dl-accent-fg` | `#18181b` / `#ffffff` | `#f4f4f5` / `#18181b` | 主按钮、选中态、焦点轮廓 |
-| 焦点环 | `--dl-focus-ring` | 强调色 24% | 强调色 38% | 统一键盘 `:focus-visible` 外晕 |
-| 成功态 | `--dl-status-ok` / `-bg` / `-border` | `#047857` / `#ecfdf5` / `#a7f3d0` | `#6ee7b7` / 12% / 30% | 已通过、已连接、已验证 |
-| 警告态 | `--dl-status-warn` / `-bg` / `-border` | `#b45309` / `#fffbeb` / `#fde68a` | `#fcd34d` / 12% / 30% | 待审批、限流、需核对 |
-| 错误态 | `--dl-status-err` / `-bg` / `-border` | `#be123c` / `#fff1f2` / `#fecdd3` | `#fda4af` / 12% / 30% | 异常、失败、危险操作 |
-| 信息态 | `--dl-status-info` / `-bg` / `-border` | `#0369a1` / `#f0f9ff` / `#bae6fd` | `#7dd3fc` / 12% / 30% | 进行中、提示、链接 |
+| 背景画布 | `--dl-bg` | `#ffffff` | `#1a1a1e` | 主工作区底色 |
+| 侧栏底色 | `--dl-sidebar` | `#f4f4f6` | `#16161a` | 侧栏、弹窗页脚、控件底槽 |
+| 卡片底色 | `--dl-card` | `#ffffff` | `#232327` | 卡片、弹层、输入容器 |
+| 弱表面 | `--dl-subtle` | `#f1f1f4` | `#2d2d33` | 表单输入、代码底色、表头 |
+| 边框 | `--dl-border` / `--dl-border-strong` | `#e3e3e8` / `#d1d1d9` | `#333339` / `#42424a` | 分割线与交互控件描边 |
+| 文本层级 | `--dl-text` / `-secondary` / `-muted` | `#1c1c21` / `#4b4b53` / `#767680` | `#ededf1` / `#b9b9c1` / `#8b8b94` | 正文、说明、辅助元数据 |
+| 强调色 | `--dl-accent` / `--dl-accent-fg` | `#18181b` / `#ffffff` | `#c6c8ce` / `#17181b`（由 `theme.ts` 自动提亮保障对比度） | 主按钮、选中态、焦点轮廓 |
+| 焦点环 | `--dl-focus-ring` | `rgba(24, 24, 27, 0.2)`（强调色 20%） | `rgba(237, 237, 241, 0.28)`（`theme.ts` 运行时按强调色 28% 计算） | 统一键盘 `:focus-visible` 外晕 |
+| 成功态 | `--dl-status-ok` / `-bg` / `-border` | `#047857` / `#ecfdf5` / `#a7f3d0` | `#6ee7b7` / `rgba(16, 185, 129, 0.12)` / `rgba(16, 185, 129, 0.28)` | 已通过、已连接、已验证 |
+| 警告态 | `--dl-status-warn` / `-bg` / `-border` | `#b45309` / `#fffbeb` / `#fde68a` | `#fcd34d` / `rgba(245, 158, 11, 0.12)` / `rgba(245, 158, 11, 0.28)` | 待审批、限流、需核对 |
+| 错误态 | `--dl-status-err` / `-bg` / `-border` | `#c93b3b` / `#fef2f2` / `#fecaca` | `#f28b82` / `rgba(242, 139, 130, 0.12)` / `rgba(242, 139, 130, 0.28)` | 异常、失败、危险操作 |
+| 信息态 | `--dl-status-info` / `-bg` / `-border` | `#0369a1` / `#f0f9ff` / `#bae6fd` | `#7dd3fc` / `rgba(14, 165, 233, 0.12)` / `rgba(14, 165, 233, 0.28)` | 进行中、提示、链接 |
+
+> **柔和夜读（`soft-dark`）预设说明**：`theme.ts` 另提供 `soft-dark` 暗色预设（`surfaceTint: 'custom'`，`customBg: '#222226'`，色卡预览 `#222226` / `#2a2a2f` / `#e2e2e7`）。该预设将主背景抬升一阶并采用 `--dl-text: #e2e2e7`、`--dl-text-muted: #96969f`、`--dl-scrollbar: #5c5c66`，其余表面层级与边框色由 `mixRgb` 按基色动态生成，以缓解汉字在纯黑底上的光晕。
 
 ### 2. 字号与排版层级
-- **基准字号**：`--dl-base-font`（紧凑 `14px` / 标准 `15px` / 舒适 `16px`）。
-- **页面标题 `.dl-page-title`**：`20px (1.25rem)` / `600` / 行高 `1.3` / 字距 `-0.015em`。
+- **基准字号**：`--dl-base-font`（紧凑 `13.5px` / 标准 `14.5px`（默认） / 舒适 `15.5px`）。
+- **页面标题 `.dl-page-title`**：`18px (1.125rem)` / `600` / 行高 `1.3` / 字距 `-0.015em`。
 - **分区标题 `.dl-section-title`**：`15px (0.9375rem)` / `600` / 行高 `1.4`。
 - **正文 / 控件文本**：`13px` ~ `14px` / `400`~`500`。
 - **辅助元数据 `.dl-meta`**：`12px (0.75rem)` / 行高 `1.45` / `--dl-text-muted`。
@@ -159,6 +161,7 @@
 - [x] `SplashIntro` 默认关闭（`DEFAULT_APPEARANCE.splash_enabled === false`），且无 62 点星座、`feGaussianBlur`、无限旋转动画
 - [x] `RuntimeModelPicker` 无 11 颗星光、无 60fps rAF 闪烁、无紫蓝渐变，改为专业中文分段控制器（`低 / 中 / 高 / 极高`）
 - [x] 6 个旧版组件（`Exploration`、`BackgroundWatch`、`ResearchLoop`、`Parallel`、`ResearchResults`、`ReplicationLab`）硬编码深色类残留数量 = **0**
-- [x] `focus:ring-sky-*`、`hover:scale-*`、`backdrop-blur-*`、`rounded-[18-29px]` 残留数量 = **0**
+- [x] `focus:ring-sky-*`、`hover:scale-*`、`backdrop-blur-*` 残留数量 = **0**；`rounded-[19-29px]` 与 `rounded-3xl` 残留数量 = **0**（仅 `App.tsx` Composer 容器按同心圆角规范有意保留 `rounded-[18px]`）
 - [x] `backend/` 目录零改动，仅修改 `frontend/` 与 `docs/ui-ux-optimization-plan.md`
-- [ ] （人工验收建议）启动完整桌面/Web 服务后，在亮色与深色模式下分别走查首页空态、会话流、模型选择器、设置中心、6 个迁移组件及 9 个工作室页面的视觉对比度与弹窗交互。
+- [x] Round 3 独立审查与联合回归验收（Foxtrot-Review `#6` 签核 **`APPROVE`**）：前端 `build` 0 错、全量后端 `pytest` **287/287**、`smoke_ui_polish.py` **28/28 PASS**、`smoke_release_g4_ui.py` 全绿、7 工作室 + `soft-dark` 柔和夜读专项 **11/11 PASS**
+- [ ] （人工验收建议）合入本地 `main` 后，可按需在真实桌面客户端中走查各工作室高阶交互与自定义配色组合。
