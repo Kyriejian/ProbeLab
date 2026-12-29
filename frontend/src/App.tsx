@@ -49,7 +49,6 @@ import {
   Shield,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Square,
   SquarePen,
   Star,
@@ -66,6 +65,7 @@ import { ContextRingButton } from './components/ContextRingButton';
 import { FirstUseStartCard } from './components/FirstUseStartCard';
 import { LazyBoundary } from './components/LazyBoundary';
 import { ReferencePicker } from './components/ReferencePicker';
+import { ErrorBoundary, useDialog } from './components/ui';
 import type { LabPlan } from './components/ReplicationLab';
 import type { LoopOptions } from './components/ResearchLoop';
 import { CliKindGlyph, RuntimeModelPicker, type ActiveRuntimeSelection } from './components/RuntimeModelPicker';
@@ -175,7 +175,7 @@ const SkillsLab = React.lazy(() =>
 );
 
 const MODE_ICONS: Record<string, React.ReactNode> = {
-  sparkles: <Sparkles className="h-4 w-4" />,
+  sparkles: <SlidersHorizontal className="h-4 w-4" />,
   'book-open': <BookOpen className="h-4 w-4" />,
   lightbulb: <Lightbulb className="h-4 w-4" />,
   compass: <Compass className="h-4 w-4" />,
@@ -221,12 +221,13 @@ type ActivePopover =
   | 'workspace';
 
 export default function App() {
+  const { confirm, prompt } = useDialog();
   // Appearance & Splash state
   const initialTheme = useMemo(() => loadStoredAppearance(), []);
   const [themeMode, setThemeMode] = useState<ThemeMode>(initialTheme.mode);
   const [appearance, setAppearance] = useState<AppearanceSettings>(initialTheme.appearance);
   const [isDark, setIsDark] = useState(() => applyAppearanceToDOM(initialTheme.mode, initialTheme.appearance));
-  const [splashVisible, setSplashVisible] = useState(() => initialTheme.appearance.splash_enabled !== false);
+  const [splashVisible, setSplashVisible] = useState(() => Boolean(initialTheme.appearance.splash_enabled));
   const splashMountTimeRef = useRef<number>(Date.now());
 
   // Navigation & shell state
@@ -383,11 +384,23 @@ export default function App() {
   const appearanceSyncTimer = useRef<number | null>(null);
   const draggingRef = useRef(false);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ msg: string; variant: 'info' | 'success' | 'warning' | 'error' } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+  const showToast = useCallback((msg: string, variant?: 'info' | 'success' | 'warning' | 'error') => {
+    const inferred: 'info' | 'success' | 'warning' | 'error' =
+      variant ||
+      (/失败|错误|异常|阻断|不可用/.test(msg)
+        ? 'error'
+        : /警告|受阻|待配置|未找到|缺失/.test(msg)
+          ? 'warning'
+          : /已创建|已保存|已删除|已清空|已批准|已完成|已更名|已切换|已将|已装载|已发送/.test(msg)
+            ? 'success'
+            : 'info');
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    setToast({ msg, variant: inferred });
+    const ms = inferred === 'error' ? 5000 : 3200;
+    toastTimerRef.current = window.setTimeout(() => setToast((cur) => (cur?.msg === msg ? null : cur)), ms);
   }, []);
 
   const openSplitWorkbench = useCallback((tab: 'preview' | 'changes' | 'terminal', filePath?: string | null) => {
@@ -1252,7 +1265,11 @@ export default function App() {
   };
 
   const handleCreateProject = async (stayInView = false) => {
-    const name = window.prompt('输入新科研项目名称：');
+    const name = await prompt({
+      title: '新建科研项目',
+      placeholder: '输入项目名称',
+      confirmLabel: '创建',
+    });
     if (!name?.trim()) return;
     try {
       const res = await api.createProject(name.trim());
@@ -1272,7 +1289,11 @@ export default function App() {
 
   const handleRenameProject = async (proj: ProjectItem, e: React.MouseEvent) => {
     e.stopPropagation();
-    const next = window.prompt('重命名科研项目：', DISPLAY_PROJECT_NAME(proj));
+    const next = await prompt({
+      title: '重命名科研项目',
+      defaultValue: DISPLAY_PROJECT_NAME(proj),
+      confirmLabel: '保存',
+    });
     if (!next?.trim() || next.trim() === proj.name) return;
     try {
       const res = await api.updateProject(proj.id, { name: next.trim() });
@@ -1298,7 +1319,13 @@ export default function App() {
 
   const handleQuickDeleteConv = async (cid: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!window.confirm('删除这条会话记录？（工作区产物文件仍会保留）')) return;
+    const ok = await confirm({
+      title: '删除这条会话记录？',
+      description: '工作区已生成的产物文件仍会保留。',
+      confirmLabel: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.batchDeleteConversations([cid]);
       if (activeConv?.id === cid) startNewTask('focused');
@@ -1474,7 +1501,7 @@ export default function App() {
       )}
 
       {/* Main Rounded Floating Card */}
-      <div className={`dl-composer rounded-[24px] ${compact ? 'px-4 pt-3 pb-2.5' : 'px-4 pt-3.5 pb-3'}`}>
+      <div className={`dl-composer rounded-2xl ${compact ? 'px-4 pt-3 pb-2.5' : 'px-4 pt-3.5 pb-3'}`}>
         {/* Queued / Stashed Banner */}
         {((queuedPrompt && queuedPrompt.cid === activeConv?.id) || stashedDraft) && (
           <div className="flex flex-wrap items-center gap-2 pb-2 text-[12px]">
@@ -1917,7 +1944,7 @@ export default function App() {
                           }}
                         >
                           <span style={{ color: active ? 'var(--dl-accent)' : 'var(--dl-text-secondary)' }}>
-                            {MODE_ICONS[m.icon] || <Sparkles className="h-4 w-4" />}
+                            {MODE_ICONS[m.icon] || <SlidersHorizontal className="h-4 w-4" />}
                           </span>
                           <div className="min-w-0 flex-1">
                             <div className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
@@ -1936,7 +1963,7 @@ export default function App() {
               )}
             </div>
 
-            {/* Unified Permission Pill (governs BOTH ProbeLab Native Agent & External CLI Agents — Traycer style!) */}
+            {/* Unified Permission Pill */}
             {!roundtableEnabled && (
               <div className="relative shrink-0">
                 <button
@@ -2004,21 +2031,41 @@ export default function App() {
               </div>
             )}
 
-            {/* Dedicated Compact Advanced Strategy Popover Button (keeps Model Picker 100% pure like Traycer) */}
-            <div className="relative shrink-0">
-              <button
-                type="button"
-                aria-label="科研策略与终端选项"
-                onClick={() => setOpenPopover((cur) => (cur === 'advanced' ? null : 'advanced'))}
-                className="h-8 w-8 rounded-full flex items-center justify-center transition hover:bg-[var(--dl-hover)]"
-                style={{
-                  color: openPopover === 'advanced' ? 'var(--dl-accent)' : 'var(--dl-text-muted)',
-                  backgroundColor: openPopover === 'advanced' ? 'var(--dl-accent-soft)' : undefined,
-                }}
-                title="科研策略、算力设备、公开文献库与 Worktree 隔离"
-              >
-                <SlidersHorizontal className="h-4 w-4" />
-              </button>
+            {/* Compact Advanced Parameters Popover Button with non-default count badge */}
+            {(() => {
+              const nonDefaultCount =
+                (executionStyle !== 'auto' ? 1 : 0) +
+                (topology !== 'single' ? 1 : 0) +
+                (computeTarget !== 'cpu' ? 1 : 0) +
+                (runtimeSelection.kind === 'cli' && runtimeSelection.useWorktree ? 1 : 0) +
+                (sources.length !== 4 ? 1 : 0);
+              return (
+                <div className="relative shrink-0">
+                  <button
+                    type="button"
+                    aria-label="高级参数与策略选项"
+                    onClick={() => setOpenPopover((cur) => (cur === 'advanced' ? null : 'advanced'))}
+                    className="h-8 px-2 rounded-lg inline-flex items-center gap-1 text-[12px] transition hover:bg-[var(--dl-hover)]"
+                    style={{
+                      color:
+                        openPopover === 'advanced' || nonDefaultCount > 0
+                          ? 'var(--dl-accent)'
+                          : 'var(--dl-text-muted)',
+                      backgroundColor:
+                        openPopover === 'advanced' || nonDefaultCount > 0
+                          ? 'var(--dl-accent-soft)'
+                          : undefined,
+                    }}
+                    title="执行深度、拓扑结构、算力设备、文献库与隔离选项"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">
+                      {nonDefaultCount > 0 ? `参数 · ${nonDefaultCount}` : '参数'}
+                    </span>
+                    {nonDefaultCount > 0 && (
+                      <span className="sm:hidden font-mono text-[11px]">{nonDefaultCount}</span>
+                    )}
+                  </button>
 
               {openPopover === 'advanced' && (
                 <div
@@ -2141,6 +2188,8 @@ export default function App() {
                 </div>
               )}
             </div>
+              );
+            })()}
 
             {uploading && (
               <span className="text-[13px] pl-1 flex items-center gap-1" style={{ color: 'var(--dl-text-muted)' }}>
@@ -2370,7 +2419,7 @@ export default function App() {
         }}
       >
         <div className="w-[238px] h-full flex flex-col">
-          {/* Alma-Style Dual-Mode Sidebar Switcher: 科研 (Research) vs 调度 (Agents / Herdr) */}
+          {/* Dual-Mode Sidebar Switcher: 科研 vs 调度 */}
           <div className="px-2.5 pt-2.5 pb-1">
             <div
               className="grid grid-cols-2 rounded-xl p-0.5 text-[12.5px] border"
@@ -2433,207 +2482,227 @@ export default function App() {
             </LazyBoundary>
           ) : (
             <>
-              {/* Top Navigation Items */}
-              <nav className="px-2.5 pt-2 space-y-0.5">
-            <button
-              type="button"
-              data-testid="sidebar-new-session-btn"
-              onClick={() => startNewTask('focused', 'auto_pilot')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
-              style={{
-                color: 'var(--dl-text)',
-                fontWeight: 500,
-              }}
-            >
-              <SquarePen className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
-              <span>新会话</span>
-            </button>
+              {/* Grouped Navigation */}
+              <nav className="px-2.5 pt-2 space-y-3">
+                {/* Core Action */}
+                <div className="space-y-0.5">
+                  <button
+                    type="button"
+                    data-testid="sidebar-new-session-btn"
+                    onClick={() => startNewTask('focused', 'auto_pilot')}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13.5px] font-medium border transition hover:bg-[var(--dl-hover)]"
+                    style={{
+                      borderColor: 'var(--dl-border-strong)',
+                      backgroundColor: 'var(--dl-card)',
+                      color: 'var(--dl-text)',
+                    }}
+                  >
+                    <SquarePen className="h-[15px] w-[15px] shrink-0" strokeWidth={1.8} />
+                    <span>新建会话</span>
+                  </button>
+                </div>
 
-            <button
-              type="button"
-              data-testid="sidebar-nav-chat"
-              onClick={() => switchWorkspace('focused')}
-              className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
-              style={{
-                color: view === 'focused' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                backgroundColor: view === 'focused' ? 'var(--dl-hover)' : undefined,
-                fontWeight: view === 'focused' ? 500 : 400,
-              }}
-            >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <MessageSquare className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
-                <span className="truncate">研究对话</span>
-              </span>
-              {view !== 'focused' && view !== 'auto_discovery' && inputText.trim().length > 0 && (
-                <span
-                  data-testid="sidebar-draft-indicator"
-                  className="text-[11px] px-1.5 py-0.5 rounded-full shrink-0"
-                  style={{ backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
-                >
-                  草稿
-                </span>
-              )}
-            </button>
+                {/* 核心工作区 */}
+                <div className="space-y-0.5">
+                  <div className="px-2.5 pb-0.5 text-[11px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                    核心工作区
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="sidebar-nav-chat"
+                    onClick={() => switchWorkspace('focused')}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[13.5px] transition hover:bg-[var(--dl-hover)]"
+                    style={{
+                      color: view === 'focused' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                      backgroundColor: view === 'focused' ? 'var(--dl-hover)' : undefined,
+                      fontWeight: view === 'focused' ? 500 : 400,
+                    }}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <MessageSquare className="h-[16px] w-[16px] shrink-0" strokeWidth={1.75} />
+                      <span className="truncate">研究对话</span>
+                    </span>
+                    {view !== 'focused' && view !== 'auto_discovery' && inputText.trim().length > 0 && (
+                      <span
+                        data-testid="sidebar-draft-indicator"
+                        className="text-[11px] px-1.5 py-0.5 rounded shrink-0"
+                        style={{ backgroundColor: 'var(--dl-accent-soft)', color: 'var(--dl-accent)' }}
+                      >
+                        草稿
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchWorkspace('projects')}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13.5px] transition hover:bg-[var(--dl-hover)]"
+                    style={{
+                      color: view === 'projects' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                      backgroundColor: view === 'projects' ? 'var(--dl-hover)' : undefined,
+                      fontWeight: view === 'projects' ? 500 : 400,
+                    }}
+                  >
+                    <FolderKanban className="h-[16px] w-[16px] shrink-0" strokeWidth={1.75} />
+                    <span>项目总控</span>
+                  </button>
+                </div>
 
-            <button
-              type="button"
-              onClick={() => switchWorkspace('projects')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
-              style={{
-                color: view === 'projects' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                backgroundColor: view === 'projects' ? 'var(--dl-hover)' : undefined,
-                fontWeight: view === 'projects' ? 500 : 400,
-              }}
-            >
-              <FolderKanban className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
-              <span>项目总控</span>
-            </button>
+                {/* 研究执行 */}
+                <div className="space-y-0.5">
+                  <div className="px-2.5 pb-0.5 text-[11px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                    研究执行
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => switchWorkspace('plans')}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13.5px] transition hover:bg-[var(--dl-hover)]"
+                    style={{
+                      color: view === 'plans' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                      backgroundColor: view === 'plans' ? 'var(--dl-hover)' : undefined,
+                      fontWeight: view === 'plans' ? 500 : 400,
+                    }}
+                  >
+                    <FileCheck2 className="h-[16px] w-[16px] shrink-0" strokeWidth={1.75} />
+                    <span>方案编排</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchWorkspace('boards')}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13.5px] transition hover:bg-[var(--dl-hover)]"
+                    style={{
+                      color: view === 'boards' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                      backgroundColor: view === 'boards' ? 'var(--dl-hover)' : undefined,
+                      fontWeight: view === 'boards' ? 500 : 400,
+                    }}
+                  >
+                    <KanbanSquare className="h-[16px] w-[16px] shrink-0" strokeWidth={1.75} />
+                    <span>科研看板</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchWorkspace('missions')}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13.5px] transition hover:bg-[var(--dl-hover)]"
+                    style={{
+                      color: view === 'missions' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                      backgroundColor: view === 'missions' ? 'var(--dl-hover)' : undefined,
+                      fontWeight: view === 'missions' ? 500 : 400,
+                    }}
+                  >
+                    <Target className="h-[16px] w-[16px] shrink-0" strokeWidth={1.75} />
+                    <span>科研冲刺</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchWorkspace('replication')}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13.5px] transition hover:bg-[var(--dl-hover)]"
+                    style={{
+                      color: view === 'replication' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                      backgroundColor: view === 'replication' ? 'var(--dl-hover)' : undefined,
+                      fontWeight: view === 'replication' ? 500 : 400,
+                    }}
+                  >
+                    <FlaskConical className="h-[16px] w-[16px] shrink-0" strokeWidth={1.75} />
+                    <span>文献复算</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchWorkspace('brainstorm')}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13.5px] transition hover:bg-[var(--dl-hover)]"
+                    style={{
+                      color: view === 'brainstorm' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                      backgroundColor: view === 'brainstorm' ? 'var(--dl-hover)' : undefined,
+                      fontWeight: view === 'brainstorm' ? 500 : 400,
+                    }}
+                  >
+                    <Lightbulb className="h-[16px] w-[16px] shrink-0" strokeWidth={1.75} />
+                    <span>头脑风暴</span>
+                  </button>
+                </div>
 
-            <button
-              type="button"
-              onClick={() => switchWorkspace('boards')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
-              style={{
-                color: view === 'boards' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                backgroundColor: view === 'boards' ? 'var(--dl-hover)' : undefined,
-                fontWeight: view === 'boards' ? 500 : 400,
-              }}
-            >
-              <KanbanSquare className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
-              <span>科研看板</span>
-            </button>
+                {/* 产出与工具 */}
+                <div className="space-y-0.5">
+                  <div className="px-2.5 pb-0.5 text-[11px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                    产出与工具
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => switchWorkspace('paper')}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13.5px] transition hover:bg-[var(--dl-hover)]"
+                    style={{
+                      color: view === 'paper' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                      background: view === 'paper' ? 'var(--dl-hover)' : undefined,
+                      fontWeight: view === 'paper' ? 500 : 400,
+                    }}
+                  >
+                    <BookOpen className="h-[16px] w-[16px] shrink-0" strokeWidth={1.75} />
+                    <span>论文工坊</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchWorkspace('images')}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13.5px] transition hover:bg-[var(--dl-hover)]"
+                    style={{
+                      color: view === 'images' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                      background: view === 'images' ? 'var(--dl-hover)' : undefined,
+                      fontWeight: view === 'images' ? 500 : 400,
+                    }}
+                  >
+                    <ImageIcon className="h-[16px] w-[16px] shrink-0" strokeWidth={1.75} />
+                    <span>科研绘图</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchWorkspace('skills')}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[13.5px] transition hover:bg-[var(--dl-hover)]"
+                    style={{
+                      color: view === 'skills' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                      background: view === 'skills' ? 'var(--dl-hover)' : undefined,
+                      fontWeight: view === 'skills' ? 500 : 400,
+                    }}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Blocks className="h-[16px] w-[16px] shrink-0" strokeWidth={1.75} />
+                      <span>技能中心</span>
+                    </span>
+                    {skillsCatalog.length > 0 && (
+                      <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                        {skillsCatalog.length}
+                      </span>
+                    )}
+                  </button>
+                </div>
 
-            <button
-              type="button"
-              onClick={() => switchWorkspace('missions')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
-              style={{
-                color: view === 'missions' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                backgroundColor: view === 'missions' ? 'var(--dl-hover)' : undefined,
-                fontWeight: view === 'missions' ? 500 : 400,
-              }}
-            >
-              <Target className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
-              <span>科研冲刺</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => switchWorkspace('plans')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
-              style={{
-                color: view === 'plans' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                backgroundColor: view === 'plans' ? 'var(--dl-hover)' : undefined,
-                fontWeight: view === 'plans' ? 500 : 400,
-              }}
-            >
-              <FileCheck2 className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
-              <span>方案编排</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => switchWorkspace('replication')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
-              style={{
-                color: view === 'replication' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                backgroundColor: view === 'replication' ? 'var(--dl-hover)' : undefined,
-                fontWeight: view === 'replication' ? 500 : 400,
-              }}
-            >
-              <FlaskConical className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
-              <span>文献复算</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => switchWorkspace('brainstorm')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
-              style={{
-                color: view === 'brainstorm' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                backgroundColor: view === 'brainstorm' ? 'var(--dl-hover)' : undefined,
-                fontWeight: view === 'brainstorm' ? 500 : 400,
-              }}
-            >
-              <Lightbulb className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
-              <span>头脑风暴</span>
-            </button>
-
-            {scheduling && (
-              <button
-                type="button"
-                onClick={() => setWatchModalOpen(true)}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
-                style={{ color: 'var(--dl-text-secondary)' }}
-              >
-                <Clock className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
-                <span>定时任务</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => switchWorkspace('auto_discovery')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
-              style={{
-                color: view === 'auto_discovery' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                background: view === 'auto_discovery' ? 'var(--dl-hover)' : undefined,
-                fontWeight: view === 'auto_discovery' ? 500 : 400,
-              }}
-            >
-              <Compass className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
-              <span>自主探索</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => switchWorkspace('paper')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
-              style={{
-                color: view === 'paper' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                background: view === 'paper' ? 'var(--dl-hover)' : undefined,
-                fontWeight: view === 'paper' ? 500 : 400,
-              }}
-            >
-              <BookOpen className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
-              <span>论文工坊</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => switchWorkspace('images')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
-              style={{
-                color: view === 'images' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                background: view === 'images' ? 'var(--dl-hover)' : undefined,
-                fontWeight: view === 'images' ? 500 : 400,
-              }}
-            >
-              <ImageIcon className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
-              <span>科研绘图</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => switchWorkspace('skills')}
-              className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[14px] transition hover:bg-[var(--dl-hover)]"
-              style={{
-                color: view === 'skills' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                background: view === 'skills' ? 'var(--dl-hover)' : undefined,
-                fontWeight: view === 'skills' ? 500 : 400,
-              }}
-            >
-              <span className="flex items-center gap-2.5">
-                <Blocks className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
-                <span>技能中心</span>
-              </span>
-              {skillsCatalog.length > 0 && (
-                <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                  {skillsCatalog.length}
-                </span>
-              )}
-            </button>
-          </nav>
+                {/* 后台与自动化 */}
+                <div className="space-y-0.5 pt-1 border-t" style={{ borderColor: 'var(--dl-border)' }}>
+                  <div className="px-2.5 pt-1 pb-0.5 text-[11px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                    后台与自动化
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => switchWorkspace('auto_discovery')}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] transition hover:bg-[var(--dl-hover)]"
+                    style={{
+                      color: view === 'auto_discovery' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                      background: view === 'auto_discovery' ? 'var(--dl-hover)' : undefined,
+                      fontWeight: view === 'auto_discovery' ? 500 : 400,
+                    }}
+                  >
+                    <Compass className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
+                    <span>自主探索</span>
+                  </button>
+                  {scheduling && (
+                    <button
+                      type="button"
+                      onClick={() => setWatchModalOpen(true)}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] transition hover:bg-[var(--dl-hover)]"
+                      style={{ color: 'var(--dl-text-secondary)' }}
+                    >
+                      <Clock className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
+                      <span>定时任务</span>
+                    </button>
+                  )}
+                </div>
+              </nav>
 
           {/* Pinned & Favorites Quick Sections (Alma Sidebar Pattern) */}
           {(() => {
@@ -2728,7 +2797,13 @@ export default function App() {
                 type="button"
                 onClick={async () => {
                   const ids = Array.from(batchSelected);
-                  if (!window.confirm(`删除选中的 ${ids.length} 条会话记录？工作区文件将保留。`)) return;
+                  const ok = await confirm({
+                    title: `删除选中的 ${ids.length} 条会话记录？`,
+                    description: '工作区已生成的产物文件将保留。',
+                    confirmLabel: '确认删除',
+                    danger: true,
+                  });
+                  if (!ok) return;
                   try {
                     await api.batchDeleteConversations(ids);
                     if (activeConv && batchSelected.has(activeConv.id)) startNewTask('focused');
@@ -3148,7 +3223,7 @@ export default function App() {
                   title="统帅模式 Lead：派发并行子智能体与独立盲审线程"
                 >
                   <Crown className="h-[15px] w-[15px]" strokeWidth={1.8} />
-                  <span className="hidden lg:inline">统帅</span>
+                  <span className="hidden lg:inline">编排</span>
                 </button>
                 <button
                   type="button"
@@ -3162,13 +3237,13 @@ export default function App() {
                   }}
                   className="dl-interactive h-8 w-8 rounded-lg flex items-center justify-center hover:bg-[var(--dl-hover)]"
                   style={{ color: 'var(--dl-text-secondary)' }}
-                  title="跨智能体接力交接 (Handoff → Claude Code / Codex / OpenCode / 其他模型)"
+                  title="跨智能体任务交接"
                 >
                   <ArrowRightLeft className="h-[16px] w-[16px]" strokeWidth={1.75} />
                 </button>
                 <button
                   type="button"
-                  aria-label="切换旁白研究抽屉"
+                  aria-label="切换旁白追问抽屉"
                   onClick={async () => {
                     if (!sideChatOpen) {
                       if (!activeConv) await ensureConversation();
@@ -3184,7 +3259,7 @@ export default function App() {
                     color: sideChatOpen ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
                     background: sideChatOpen ? 'var(--dl-accent-soft)' : undefined,
                   }}
-                  title="旁白研究 Side Chat (Ctrl+Alt+S)"
+                  title="旁白追问 (Ctrl+Alt+S)"
                 >
                   <MessageSquareDashed className="h-[17px] w-[17px]" strokeWidth={1.75} />
                 </button>
@@ -3251,6 +3326,7 @@ export default function App() {
         )}
 
         {/* Workspace Body */}
+        <ErrorBoundary fallbackTitle="当前视图加载异常">
         <div ref={workspaceRef} className="flex-1 min-h-0 flex overflow-hidden relative">
           {view === 'projects' ? (
             <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
@@ -3280,7 +3356,7 @@ export default function App() {
                   onSendToPaper={(seed) => {
                     setPaperSeed(seed);
                     setView('paper');
-                    showToast('已将项目结论带入论文工坊 2.0');
+                    showToast('已将项目结论带入论文工坊');
                   }}
                   onStartLiteratureSearch={(q) => {
                     startNewTask('focused', 'auto_pilot');
@@ -3483,7 +3559,7 @@ export default function App() {
                         <span className="inline-block" style={{ color: 'var(--dl-text)' }}>
                           {view === 'auto_discovery'
                             ? '自主探索，严谨验证'
-                            : appearance.hero_slogan || '做你所想，严谨致知'}
+                            : appearance.hero_slogan || '严谨、可复现的科研工作台'}
                         </span>
                       </h1>
 
@@ -3843,6 +3919,7 @@ export default function App() {
             </>
           )}
         </div>
+        </ErrorBoundary>
       </div>
 
       {/* Global Command Palette (Ctrl+K) */}
@@ -4007,15 +4084,43 @@ export default function App() {
         </LazyBoundary>
       )}
 
-      {/* Non-blocking Floating Toast */}
+      {/* Floating Toast with semantic severity */}
       {toast && (
         <div
-          role="status"
-          aria-live="polite"
-          className="dl-popover dl-pop-in pointer-events-none fixed bottom-4 right-4 z-50 max-w-[calc(100vw-2rem)] rounded-2xl px-3.5 py-2 text-[13px] flex items-center gap-2"
+          role={toast.variant === 'error' ? 'alert' : 'status'}
+          aria-live={toast.variant === 'error' ? 'assertive' : 'polite'}
+          className={`dl-popover dl-pop-in fixed bottom-4 right-4 z-50 max-w-[calc(100vw-2rem)] rounded-xl border px-3.5 py-2 text-[13px] flex items-center gap-2 ${
+            toast.variant === 'error'
+              ? 'dl-status-err'
+              : toast.variant === 'warning'
+                ? 'dl-status-warn'
+                : toast.variant === 'success'
+                  ? 'dl-status-ok'
+                  : ''
+          }`}
         >
-          <span className="h-2 w-2 rounded-full shrink-0" style={{ background: 'var(--dl-accent)' }} />
-          <span className="break-words" style={{ color: 'var(--dl-text)' }}>{toast}</span>
+          <span
+            className="h-1.5 w-1.5 rounded-full shrink-0"
+            style={{
+              backgroundColor:
+                toast.variant === 'error'
+                  ? 'var(--dl-status-err)'
+                  : toast.variant === 'warning'
+                    ? 'var(--dl-status-warn)'
+                    : toast.variant === 'success'
+                      ? 'var(--dl-status-ok)'
+                      : 'var(--dl-accent)',
+            }}
+          />
+          <span className="break-words">{toast.msg}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="关闭提示"
+            className="ml-1 rounded p-0.5 opacity-70 hover:opacity-100 shrink-0"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
     </div>

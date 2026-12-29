@@ -23,7 +23,7 @@ import {
   Server,
   Shield,
   ShieldCheck,
-  Sparkles,
+  SlidersHorizontal,
   Sun,
   Terminal,
   Trash2,
@@ -224,14 +224,17 @@ export const SettingsModal: React.FC<Props> = ({
     }
   }, [tab]);
 
+  const [loadWarning, setLoadWarning] = useState('');
+
   useEffect(() => {
     if (open) {
       setTab(initialTab);
       setFeedback(null);
+      setLoadWarning('');
       api
         .listPrivacyAudits(15)
         .then((res) => setAudits(res.audits))
-        .catch(() => {});
+        .catch(() => setLoadWarning('部分审计记录或 CLI 状态读取失败，请稍后重试。'));
       api
         .listCliAgents()
         .then((res) => {
@@ -266,7 +269,7 @@ export const SettingsModal: React.FC<Props> = ({
             })),
           );
         })
-        .catch(() => {});
+        .catch(() => setLoadWarning('部分审计记录或 CLI 状态读取失败，请稍后重试。'));
     }
   }, [open, initialTab]);
 
@@ -330,29 +333,16 @@ export const SettingsModal: React.FC<Props> = ({
   const navGroups = useMemo(
     () => [
       {
-        group: '体验与外观',
+        group: '常用设置',
         items: [
           {
             id: 'appearance' as SettingsTab,
-            label: '外观与配色',
-            subtitle: '主题预设、明暗模式、强调色、字号与开屏动画',
-            keywords: 'theme light dark color accent font splash 主题 配色 浅色 深色 字体 开屏 动画 品牌',
+            label: '外观与界面',
+            subtitle: '主题预设、明暗模式、强调色、字号与启动过渡',
+            keywords: 'theme light dark color accent font splash 主题 配色 浅色 深色 字体 启动 品牌',
             icon: <Palette className="h-4 w-4" />,
             badge: '',
           },
-          {
-            id: 'shortcuts' as SettingsTab,
-            label: '快捷键总览',
-            subtitle: 'Alma 级高频快捷键，单手流畅操控科研工作台',
-            keywords: 'shortcut hotkey keybind ctrl cmd 快捷键 键盘 面板 终端 旁白 设置',
-            icon: <Keyboard className="h-4 w-4" />,
-            badge: 'Ctrl+,',
-          },
-        ],
-      },
-      {
-        group: '模型与智能体',
-        items: [
           {
             id: 'chat' as SettingsTab,
             label: '主对话模型',
@@ -361,6 +351,27 @@ export const SettingsModal: React.FC<Props> = ({
             icon: <Plug className="h-4 w-4" />,
             badge: config?.chat.has_api_key ? '' : '待配置',
           },
+          {
+            id: 'workspace' as SettingsTab,
+            label: '工作区与环境',
+            subtitle: '默认沙箱目录、硬件算力（CPU/GPU）与运行环境诊断',
+            keywords: 'workspace path folder gpu cpu python hardware 工作区 目录 算力 硬件 环境',
+            icon: <Cpu className="h-4 w-4" />,
+            badge: '',
+          },
+          {
+            id: 'shortcuts' as SettingsTab,
+            label: '快捷键',
+            subtitle: '全局导航、工作台分屏与常用操作快捷键',
+            keywords: 'shortcut hotkey keybind ctrl cmd 快捷键 键盘 面板 终端 旁白 设置',
+            icon: <Keyboard className="h-4 w-4" />,
+            badge: 'Ctrl+,',
+          },
+        ],
+      },
+      {
+        group: '高级与集成',
+        items: [
           {
             id: 'pool' as SettingsTab,
             label: '多模型池',
@@ -371,11 +382,43 @@ export const SettingsModal: React.FC<Props> = ({
           },
           {
             id: 'cli' as SettingsTab,
-            label: 'CLI 智能体',
-            subtitle: '调度本机 Claude Code / Codex / OpenCode / Pi 等专业 CLI',
+            label: 'CLI 工具',
+            subtitle: '配置本机 Claude Code / Codex / OpenCode / Pi 等 CLI 引擎',
             keywords: 'cli claude code codex opencode pi agy bridge worktree 终端 代理 智能体',
             icon: <Terminal className="h-4 w-4" />,
             badge: readyCliCount > 0 ? `${readyCliCount} 就绪` : '',
+          },
+          {
+            id: 'mcp' as SettingsTab,
+            label: 'MCP 服务',
+            subtitle: '标准 stdio / HTTP·SSE MCP 接入、工具发现与注入',
+            keywords: 'mcp server stdio sse jsonrpc tools 工具 协议 扩展',
+            icon: <Server className="h-4 w-4" />,
+            badge: '',
+          },
+          {
+            id: 'privacy' as SettingsTab,
+            label: '密钥与隐私',
+            subtitle: '零训练请求头、路径/序列/化合物脱敏与纯本地隔离',
+            keywords: 'privacy shield mask local pii smiles fasta 隐私 脱敏 防泄露 本地 隔离 审计',
+            icon: <ShieldCheck className="h-4 w-4" />,
+            badge: privacy.mode === 'local_only' ? '纯本地' : privacy.mode === 'shield' ? '护盾中' : '',
+          },
+          {
+            id: 'secrets' as SettingsTab,
+            label: '凭据保险箱',
+            subtitle: '只写不回显本机加密凭据库，安全注入并防输出泄露',
+            keywords: 'secret vault key token password 密钥 保险箱 凭据 加密 脱敏',
+            icon: <KeyRound className="h-4 w-4" />,
+            badge: '只写',
+          },
+          {
+            id: 'hooks' as SettingsTab,
+            label: '生命周期 Hooks',
+            subtitle: '任务与工具执行前后自动触发本机脚本或合规门控',
+            keywords: 'hook lifecycle pre_tool post_turn script gate 钩子 脚本 校验 拦截',
+            icon: <Webhook className="h-4 w-4" />,
+            badge: '',
           },
           {
             id: 'usage' as SettingsTab,
@@ -387,60 +430,10 @@ export const SettingsModal: React.FC<Props> = ({
           },
           {
             id: 'image' as SettingsTab,
-            label: '科研生图模型',
-            subtitle: '学术机制图与出版级配图生成模型参数',
+            label: '科研生图',
+            subtitle: '学术机制图与配图生成模型参数配置',
             keywords: 'image figure flux gpt-image 生图 绘图 机制图 svg',
             icon: <ImageIcon className="h-4 w-4" />,
-            badge: '',
-          },
-        ],
-      },
-      {
-        group: 'Harness 底座',
-        items: [
-          {
-            id: 'mcp' as SettingsTab,
-            label: 'MCP 工具服务',
-            subtitle: '标准 stdio / HTTP·SSE MCP 接入、工具发现与原生 Agent 注入',
-            keywords: 'mcp server stdio sse jsonrpc tools 工具 协议 扩展',
-            icon: <Server className="h-4 w-4" />,
-            badge: '',
-          },
-          {
-            id: 'secrets' as SettingsTab,
-            label: 'Secrets 保险箱',
-            subtitle: '只写不回显本机加密凭据库，安全注入并防输出泄露',
-            keywords: 'secret vault key token password 密钥 保险箱 凭据 加密 脱敏',
-            icon: <KeyRound className="h-4 w-4" />,
-            badge: '只写',
-          },
-          {
-            id: 'hooks' as SettingsTab,
-            label: '生命周期 Hooks',
-            subtitle: '任务与工具执行前后自动触发本机科研脚本或合规门控',
-            keywords: 'hook lifecycle pre_tool post_turn script gate 钩子 脚本 校验 拦截',
-            icon: <Webhook className="h-4 w-4" />,
-            badge: '',
-          },
-        ],
-      },
-      {
-        group: '安全与工作区',
-        items: [
-          {
-            id: 'privacy' as SettingsTab,
-            label: '数据隐私护盾',
-            subtitle: '零训练请求头、路径/序列/化合物自动脱敏与纯本地隔离',
-            keywords: 'privacy shield mask local pii smiles fasta 隐私 脱敏 防泄露 本地 隔离 审计',
-            icon: <ShieldCheck className="h-4 w-4" />,
-            badge: privacy.mode === 'local_only' ? '纯本地' : privacy.mode === 'shield' ? '护盾中' : '',
-          },
-          {
-            id: 'workspace' as SettingsTab,
-            label: '工作区与环境',
-            subtitle: '默认沙箱目录、硬件算力（CPU/GPU）与运行环境诊断',
-            keywords: 'workspace path folder gpu cpu python hardware 工作区 目录 算力 硬件 环境',
-            icon: <Cpu className="h-4 w-4" />,
             badge: '',
           },
         ],
@@ -783,7 +776,7 @@ export const SettingsModal: React.FC<Props> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-50 bg-black/32 backdrop-blur-[6px] flex items-center justify-center p-3 sm:p-5 ${
+      className={`fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-3 sm:p-5 ${
         closing ? 'dl-overlay-out' : 'dl-overlay-in'
       }`}
       onClick={onClose}
@@ -793,11 +786,11 @@ export const SettingsModal: React.FC<Props> = ({
         aria-modal="true"
         aria-label="ProbeLab 设置中心"
         onClick={(e) => e.stopPropagation()}
-        className={`dl-popover w-full max-w-[980px] h-[86vh] max-h-[820px] rounded-[26px] overflow-hidden flex flex-col ${
+        className={`dl-popover w-full max-w-[980px] h-[86vh] max-h-[820px] rounded-2xl overflow-hidden flex flex-col ${
           closing ? 'dl-sheet-out' : 'dl-sheet-in'
         }`}
       >
-        {/* 2-Column Alma-Style Settings Shell */}
+        {/* 2-Column Settings Shell */}
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
           {/* Left Searchable Grouped Rail */}
           <aside
@@ -822,7 +815,7 @@ export const SettingsModal: React.FC<Props> = ({
               </span>
             </div>
 
-            {/* Instant Settings Filter Bar (Alma Pattern) */}
+            {/* Instant Settings Filter Bar */}
             <div className="px-3 pb-3">
               <div
                 className="flex items-center gap-2 rounded-xl border px-2.5 py-1.5 transition focus-within:border-[var(--dl-accent)]"
@@ -943,9 +936,24 @@ export const SettingsModal: React.FC<Props> = ({
               </button>
             </div>
 
-            {/* Smooth Animated Tab Pane */}
+            {/* Tab Pane */}
             <div ref={contentScrollRef} className="flex-1 overflow-y-auto px-6 py-5">
               <div key={tab} className="dl-tab-swap space-y-6">
+            {loadWarning && (
+              <div
+                role="status"
+                className="rounded-lg border px-3.5 py-2 text-[12.5px] dl-status-warn flex items-center justify-between gap-2"
+              >
+                <span>{loadWarning}</span>
+                <button
+                  type="button"
+                  onClick={() => setLoadWarning('')}
+                  className="text-[12px] opacity-75 hover:opacity-100"
+                >
+                  关闭
+                </button>
+              </div>
+            )}
             {tab === 'appearance' && (
               <div className="space-y-6">
                 {/* Light / Dark / System */}
@@ -1058,7 +1066,7 @@ export const SettingsModal: React.FC<Props> = ({
                           type="button"
                           title={sw.label}
                           onClick={() => updateAppearance({ accent_color: sw.color, preset: 'custom' })}
-                          className="h-8 w-8 rounded-full flex items-center justify-center transition hover:scale-105"
+                          className="h-8 w-8 rounded-full flex items-center justify-center transition-colors border border-transparent hover:border-[var(--dl-border-strong)]"
                           style={{
                             backgroundColor: sw.color,
                             boxShadow: active ? `0 0 0 2px var(--dl-card), 0 0 0 4px ${sw.color}` : undefined,
@@ -1187,23 +1195,23 @@ export const SettingsModal: React.FC<Props> = ({
                       <input
                         value={appearance.hero_slogan}
                         onChange={(e) => updateAppearance({ hero_slogan: e.target.value })}
-                        placeholder="做你所想，严谨致知"
+                        placeholder="严谨、可复现的科研工作台"
                         className={inputCls}
                       />
                     </label>
                   </div>
 
                   <div
-                    className="rounded-2xl p-4 border flex flex-wrap items-center justify-between gap-3"
+                    className="rounded-xl p-4 border flex flex-wrap items-center justify-between gap-3"
                     style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-subtle)' }}
                   >
                     <div className="space-y-0.5">
                       <div className="text-[14px] font-medium flex items-center gap-2" style={{ color: 'var(--dl-text)' }}>
-                        <Sparkles className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
-                        启动粒子点阵过渡动画
+                        <SlidersHorizontal className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+                        启动过渡画面
                       </div>
-                      <div className="text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
-                        打开软件时展示粒子星云环绕品牌字标的优雅入场过渡
+                      <div className="text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                        默认关闭，开启后在应用启动时显示简洁淡入标题
                       </div>
                     </div>
                     <div className="flex items-center gap-3">
@@ -2286,7 +2294,7 @@ export const SettingsModal: React.FC<Props> = ({
                       ['@', '在输入框中唤起科研对象引用（知识卡 / 文件 / 论文 / 图件 / CLI / 技能）'],
                       ['/', '在输入框中唤起快捷科研命令（/brainstorm /search /analyze /compact）'],
                       ['Ctrl + S', '在输入框聚焦时一键暂存 / 取回草稿'],
-                      ['Ctrl + Alt + S', '打开 / 关闭右侧旁白研究 (Side Chat)，不污染主线程'],
+                      ['Ctrl + Alt + S', '打开 / 关闭右侧旁白追问抽屉，不污染主线程'],
                     ],
                   },
                   {
