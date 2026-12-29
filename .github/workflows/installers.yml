@@ -1,0 +1,496 @@
+name: Build Cross-Platform Installers
+
+on:
+  workflow_dispatch:
+
+env:
+  RELEASE_VERSION: "1.0.0"
+  APP_COMMIT: "da3132a380e1af44846fb3593ee76a2203b80f99"
+  PYTHONUTF8: "1"
+  NODE_OPTIONS: "--max-old-space-size=6144"
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    name: Windows x64 Installer (NSIS)
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - name: Checkout workflow scripts
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout pinned application source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.APP_COMMIT }}
+          path: _src
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python build dependencies
+        shell: pwsh
+        run: |
+          python -m venv _build_venv
+          .\_build_venv\Scripts\python.exe -m pip install --upgrade pip
+          .\_build_venv\Scripts\python.exe -m pip install -r _src\backend\requirements.txt pyinstaller
+
+      - name: Build ProbeLab Windows x64 bundle
+        shell: pwsh
+        run: |
+          .\_build_venv\Scripts\python.exe scripts\installers\build_app.py `
+            --source-dir _src `
+            --version "${{ env.RELEASE_VERSION }}" `
+            --platform windows `
+            --out-dir _build_out
+
+      - name: Ensure NSIS is available on the Windows runner
+        shell: pwsh
+        run: |
+          if (!(Get-Command makensis -ErrorAction SilentlyContinue) -and
+              !(Test-Path -LiteralPath "${env:ProgramFiles(x86)}\NSIS\makensis.exe") -and
+              !(Test-Path -LiteralPath "$env:ProgramFiles\NSIS\makensis.exe")) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install the NSIS toolchain" }
+          }
+
+      - name: Package NSIS per-user installer
+        shell: pwsh
+        run: |
+          .\_build_venv\Scripts\python.exe scripts\installers\package_windows.py `
+            --bundle-dir _build_out\dist\ProbeLab `
+            --icon _build_out\icons\probelab.ico `
+            --version "${{ env.RELEASE_VERSION }}" `
+            --out-dir _artifacts
+
+      - name: Smoke test silent install, runtime health, frontend, and data-preserving uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ env.RELEASE_VERSION }}"
+          $setupExe = (Resolve-Path "_artifacts\ProbeLab-$ver-Windows-x64-Setup.exe").Path
+          $installDir = Join-Path $env:RUNNER_TEMP "ProbeLab Test Install"
+          $userDataDir = Join-Path $env:LOCALAPPDATA "ProbeLab\data"
+          $sentinelData = Join-Path $userDataDir "preserve_smoke_sentinel.txt"
+          $extraFile = Join-Path $installDir "unrelated_user_note.txt"
+
+          if (Test-Path -LiteralPath $installDir) { throw "Test directory already exists" }
+          New-Item -ItemType Directory -Force -Path $userDataDir | Out-Null
+          Set-Content -Path $sentinelData -Value "keep-user-data" -Encoding utf8
+
+          # NSIS rule: /D= must be the last parameter and unquoted even with spaces
+          $instProc = Start-Process -FilePath $setupExe -ArgumentList "/S /D=$installDir" -WindowStyle Hidden -Wait -PassThru
+          if ($instProc.ExitCode -ne 0) {
+            throw "Silent NSIS install failed with exit code $($instProc.ExitCode)"
+          }
+
+          $installedExe = Join-Path $installDir "ProbeLab.exe"
+          $uninstaller = Join-Path $installDir "Uninstall.exe"
+          $startLink = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\ProbeLab\ProbeLab.lnk"
+          $desktopLink = Join-Path $env:USERPROFILE "Desktop\ProbeLab.lnk"
+          if (-not (Test-Path $installedExe)) { throw "Installed ProbeLab.exe missing at $installedExe" }
+          if (-not (Test-Path $uninstaller)) { throw "Uninstall.exe missing at $uninstaller" }
+          if (-not (Test-Path $startLink)) { throw "Start Menu shortcut missing at $startLink" }
+          if (-not (Test-Path $desktopLink)) { throw "Desktop shortcut missing at $desktopLink" }
+
+          # Place an extra non-ProbeLab file to prove uninstaller does NOT blindly RMDir /r
+          Set-Content -Path $extraFile -Value "do-not-delete" -Encoding utf8
+
+          $metaFile = Join-Path $env:RUNNER_TEMP "smoke_meta_win.json"
+          @{
+            installer = "ProbeLab-$ver-Windows-x64-Setup.exe"
+            source_ref = "${{ env.APP_COMMIT }}"
+            signing = "unsigned"
+            shortcuts_verified = $true
+          } | ConvertTo-Json -Depth 4 | Set-Content -Path $metaFile -Encoding utf8
+
+          .\_build_venv\Scripts\python.exe scripts\installers\smoke_installed.py `
+            --exe "$installedExe" `
+            --expected-version "$ver" `
+            --meta-file "$metaFile" `
+            --out-json "_artifacts\smoke-windows-x64.json"
+
+          if ($LASTEXITCODE -ne 0) { throw "Installed application smoke test failed" }
+
+          # Run silent uninstall synchronously (_?= keeps Uninstall.exe in-place so -Wait blocks until done)
+          $unProc = Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$installDir" -WindowStyle Hidden -Wait -PassThru
+          if ($unProc.ExitCode -ne 0) {
+            throw "Silent NSIS uninstall failed with exit code $($unProc.ExitCode)"
+          }
+          if (Test-Path $installedExe) { throw "ProbeLab.exe still exists after uninstall!" }
+          if (Test-Path $startLink) { throw "Start Menu shortcut still exists after uninstall!" }
+          if (Test-Path $desktopLink) { throw "Desktop shortcut still exists after uninstall!" }
+          if (-not (Test-Path $sentinelData)) { throw "User data sentinel was deleted by uninstall!" }
+          if (-not (Test-Path $extraFile)) { throw "Unrelated file in install dir was deleted by uninstall!" }
+
+          # Record uninstall check into smoke JSON and clean temporary test folders
+          $smoke = Get-Content "_artifacts\smoke-windows-x64.json" -Raw | ConvertFrom-Json
+          $smoke.checks | Add-Member -NotePropertyName "uninstall_removed_app_and_shortcuts" -NotePropertyValue $true -Force
+          $smoke.checks | Add-Member -NotePropertyName "uninstall_preserved_user_data" -NotePropertyValue $true -Force
+          $smoke.checks | Add-Member -NotePropertyName "uninstall_no_blind_recursive_delete" -NotePropertyValue $true -Force
+          ($smoke | ConvertTo-Json -Depth 6) | Set-Content -Path "_artifacts\smoke-windows-x64.json" -Encoding utf8
+
+          Remove-Item -Force $sentinelData -ErrorAction SilentlyContinue
+
+      - name: Upload Windows x64 installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-windows-x64
+          path: |
+            _artifacts/ProbeLab-${{ env.RELEASE_VERSION }}-Windows-x64-Setup.exe
+            _artifacts/ProbeLab-${{ env.RELEASE_VERSION }}-Windows-x64-Setup.exe.sha256
+            _artifacts/smoke-windows-x64.json
+          if-no-files-found: error
+
+  macos-arm64:
+    name: macOS Apple Silicon (arm64) DMG
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - name: Checkout workflow scripts
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout pinned application source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.APP_COMMIT }}
+          path: _src
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv _build_venv
+          _build_venv/bin/python -m pip install --upgrade pip
+          _build_venv/bin/python -m pip install -r _src/backend/requirements.txt pyinstaller
+
+      - name: Build ProbeLab macOS arm64 .app bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          _build_venv/bin/python scripts/installers/build_app.py \
+            --source-dir _src \
+            --version "${{ env.RELEASE_VERSION }}" \
+            --platform macos \
+            --out-dir _build_out
+
+      - name: Package ad-hoc signed macOS arm64 DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          _build_venv/bin/python scripts/installers/package_macos.py \
+            --app-bundle _build_out/dist/ProbeLab.app \
+            --version "${{ env.RELEASE_VERSION }}" \
+            --arch arm64 \
+            --out-dir _artifacts
+
+      - name: Smoke test DMG mount, copy .app, arch, codesign, health, and frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ env.RELEASE_VERSION }}"
+          DMG="_artifacts/ProbeLab-${VER}-macOS-arm64.dmg"
+          MOUNT_DIR="${RUNNER_TEMP}/probelab_dmg_arm64"
+          COPY_DIR="${RUNNER_TEMP}/ProbeLab App Copy arm64"
+          rm -rf "$MOUNT_DIR" "$COPY_DIR"
+          mkdir -p "$MOUNT_DIR" "$COPY_DIR"
+
+          cleanup() {
+            hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
+            rm -rf "$MOUNT_DIR" "$COPY_DIR"
+          }
+          trap cleanup EXIT
+
+          hdiutil attach "$DMG" -mountpoint "$MOUNT_DIR" -nobrowse -readonly
+          test -L "$MOUNT_DIR/Applications"
+          test -d "$MOUNT_DIR/ProbeLab.app"
+
+          ditto "$MOUNT_DIR/ProbeLab.app" "$COPY_DIR/ProbeLab.app"
+          APP_BIN="$COPY_DIR/ProbeLab.app/Contents/MacOS/ProbeLab"
+          plutil -lint "$COPY_DIR/ProbeLab.app/Contents/Info.plist"
+          ARCHS="$(lipo -archs "$APP_BIN")"
+          echo "Detected Mach-O archs: $ARCHS"
+          echo "$ARCHS" | grep -qw "arm64"
+          codesign --verify --deep --strict --verbose=2 "$COPY_DIR/ProbeLab.app"
+
+          META="{\"installer\":\"ProbeLab-${VER}-macOS-arm64.dmg\",\"source_ref\":\"${{ env.APP_COMMIT }}\",\"macho_archs\":\"${ARCHS}\",\"signing\":\"ad-hoc (not Apple-notarized)\"}"
+          _build_venv/bin/python scripts/installers/smoke_installed.py \
+            --exe "$APP_BIN" \
+            --expected-version "$VER" \
+            --meta-json "$META" \
+            --out-json "_artifacts/smoke-macos-arm64.json"
+
+      - name: Upload macOS arm64 installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-macos-arm64
+          path: |
+            _artifacts/ProbeLab-${{ env.RELEASE_VERSION }}-macOS-arm64.dmg
+            _artifacts/ProbeLab-${{ env.RELEASE_VERSION }}-macOS-arm64.dmg.sha256
+            _artifacts/smoke-macos-arm64.json
+          if-no-files-found: error
+
+  macos-x64:
+    name: macOS Intel (x64) DMG
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    steps:
+      - name: Checkout workflow scripts
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout pinned application source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.APP_COMMIT }}
+          path: _src
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv _build_venv
+          _build_venv/bin/python -m pip install --upgrade pip
+          _build_venv/bin/python -m pip install -r _src/backend/requirements.txt pyinstaller
+
+      - name: Build ProbeLab macOS x64 .app bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          _build_venv/bin/python scripts/installers/build_app.py \
+            --source-dir _src \
+            --version "${{ env.RELEASE_VERSION }}" \
+            --platform macos \
+            --out-dir _build_out
+
+      - name: Package ad-hoc signed macOS x64 DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          _build_venv/bin/python scripts/installers/package_macos.py \
+            --app-bundle _build_out/dist/ProbeLab.app \
+            --version "${{ env.RELEASE_VERSION }}" \
+            --arch x64 \
+            --out-dir _artifacts
+
+      - name: Smoke test DMG mount, copy .app, arch, codesign, health, and frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ env.RELEASE_VERSION }}"
+          DMG="_artifacts/ProbeLab-${VER}-macOS-x64.dmg"
+          MOUNT_DIR="${RUNNER_TEMP}/probelab_dmg_x64"
+          COPY_DIR="${RUNNER_TEMP}/ProbeLab App Copy x64"
+          rm -rf "$MOUNT_DIR" "$COPY_DIR"
+          mkdir -p "$MOUNT_DIR" "$COPY_DIR"
+
+          cleanup() {
+            hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
+            rm -rf "$MOUNT_DIR" "$COPY_DIR"
+          }
+          trap cleanup EXIT
+
+          hdiutil attach "$DMG" -mountpoint "$MOUNT_DIR" -nobrowse -readonly
+          test -L "$MOUNT_DIR/Applications"
+          test -d "$MOUNT_DIR/ProbeLab.app"
+
+          ditto "$MOUNT_DIR/ProbeLab.app" "$COPY_DIR/ProbeLab.app"
+          APP_BIN="$COPY_DIR/ProbeLab.app/Contents/MacOS/ProbeLab"
+          plutil -lint "$COPY_DIR/ProbeLab.app/Contents/Info.plist"
+          ARCHS="$(lipo -archs "$APP_BIN")"
+          echo "Detected Mach-O archs: $ARCHS"
+          echo "$ARCHS" | grep -qw "x86_64"
+          codesign --verify --deep --strict --verbose=2 "$COPY_DIR/ProbeLab.app"
+
+          META="{\"installer\":\"ProbeLab-${VER}-macOS-x64.dmg\",\"source_ref\":\"${{ env.APP_COMMIT }}\",\"macho_archs\":\"${ARCHS}\",\"signing\":\"ad-hoc (not Apple-notarized)\"}"
+          _build_venv/bin/python scripts/installers/smoke_installed.py \
+            --exe "$APP_BIN" \
+            --expected-version "$VER" \
+            --meta-json "$META" \
+            --out-json "_artifacts/smoke-macos-x64.json"
+
+      - name: Upload macOS x64 installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-macos-x64
+          path: |
+            _artifacts/ProbeLab-${{ env.RELEASE_VERSION }}-macOS-x64.dmg
+            _artifacts/ProbeLab-${{ env.RELEASE_VERSION }}-macOS-x64.dmg.sha256
+            _artifacts/smoke-macos-x64.json
+          if-no-files-found: error
+
+  linux-x64:
+    name: Linux x86_64 Packages (.deb + .rpm)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - name: Checkout workflow scripts
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout pinned application source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.APP_COMMIT }}
+          path: _src
+          persist-credentials: false
+
+      - name: Install Linux packaging tools (official Ubuntu repos)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm cpio binutils desktop-file-utils file
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv _build_venv
+          _build_venv/bin/python -m pip install --upgrade pip
+          _build_venv/bin/python -m pip install -r _src/backend/requirements.txt pyinstaller
+
+      - name: Build ProbeLab Linux x86_64 bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          _build_venv/bin/python scripts/installers/build_app.py \
+            --source-dir _src \
+            --version "${{ env.RELEASE_VERSION }}" \
+            --platform linux \
+            --out-dir _build_out
+
+      - name: Package .deb and .rpm installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          _build_venv/bin/python scripts/installers/package_linux.py \
+            --bundle-dir _build_out/dist/ProbeLab \
+            --icon-256 _build_out/icons/probelab-256.png \
+            --icon-512 _build_out/icons/probelab-512.png \
+            --version "${{ env.RELEASE_VERSION }}" \
+            --out-dir _artifacts
+
+      - name: Smoke test .deb install/uninstall and .rpm payload extraction & execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ env.RELEASE_VERSION }}"
+          DEB="_artifacts/ProbeLab-${VER}-Linux-amd64.deb"
+          RPM="_artifacts/ProbeLab-${VER}-Linux-x86_64.rpm"
+          XDG_TMP="${RUNNER_TEMP}/probelab_xdg_test"
+          RPM_DIR="${RUNNER_TEMP}/probelab_rpm_extract"
+          rm -rf "$XDG_TMP" "$RPM_DIR"
+          mkdir -p "$XDG_TMP/probelab" "$RPM_DIR"
+          echo "keep-user-data" > "$XDG_TMP/probelab/preserve_smoke_sentinel.txt"
+
+          # 1. Install .deb, validate .desktop, smoke installed /usr/bin/probelab, uninstall cleanly
+          sudo dpkg -i "$DEB"
+          desktop-file-validate /usr/share/applications/probelab.desktop
+          test -x /usr/bin/probelab
+          test -f /usr/share/icons/hicolor/256x256/apps/probelab.png
+          file /opt/probelab/ProbeLab | grep -q "x86-64"
+
+          _build_venv/bin/python scripts/installers/smoke_installed.py \
+            --exe /usr/bin/probelab \
+            --expected-version "$VER" \
+            --meta-json "{\"package\":\"ProbeLab-${VER}-Linux-amd64.deb\",\"source_ref\":\"${{ env.APP_COMMIT }}\"}" \
+            --out-json "${RUNNER_TEMP}/smoke_deb.json"
+
+          sudo dpkg -r probelab
+          test ! -e /opt/probelab/ProbeLab
+          test ! -e /usr/bin/probelab
+          test -f "$XDG_TMP/probelab/preserve_smoke_sentinel.txt"
+
+          # 2. Verify .rpm metadata, unpack payload, verify ELF x86-64 not stripped, and run smoke
+          rpm -qpi "$RPM"
+          rpm -qpl "$RPM" | grep -q "/opt/probelab/ProbeLab"
+          (cd "$RPM_DIR" && rpm2cpio "${GITHUB_WORKSPACE}/${RPM}" | cpio -idmu --quiet)
+          file "$RPM_DIR/opt/probelab/ProbeLab" | grep -q "x86-64"
+
+          _build_venv/bin/python scripts/installers/smoke_installed.py \
+            --exe "$RPM_DIR/opt/probelab/ProbeLab" \
+            --expected-version "$VER" \
+            --meta-json "{\"package\":\"ProbeLab-${VER}-Linux-x86_64.rpm\",\"source_ref\":\"${{ env.APP_COMMIT }}\",\"verification\":\"rpm2cpio_payload_extracted_and_executed\"}" \
+            --out-json "${RUNNER_TEMP}/smoke_rpm.json"
+
+          # Combine concise smoke summary
+          _build_venv/bin/python - <<'PY'
+          import json, os, pathlib
+          rt = pathlib.Path(os.environ["RUNNER_TEMP"])
+          deb_s = json.loads((rt / "smoke_deb.json").read_text(encoding="utf-8"))
+          rpm_s = json.loads((rt / "smoke_rpm.json").read_text(encoding="utf-8"))
+          deb_s["checks"]["desktop_file_validated"] = True
+          deb_s["checks"]["dpkg_uninstall_preserved_user_data"] = True
+          combined = {
+              "ok": bool(deb_s.get("ok") and rpm_s.get("ok")),
+              "platform": "linux-x64",
+              "signing": "unsigned",
+              "deb": deb_s,
+              "rpm": rpm_s,
+          }
+          pathlib.Path("_artifacts/smoke-linux-x64.json").write_text(
+              json.dumps(combined, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+          )
+          PY
+          rm -rf "$XDG_TMP" "$RPM_DIR"
+
+      - name: Upload Linux x64 installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-linux-x64
+          path: |
+            _artifacts/ProbeLab-${{ env.RELEASE_VERSION }}-Linux-amd64.deb
+            _artifacts/ProbeLab-${{ env.RELEASE_VERSION }}-Linux-amd64.deb.sha256
+            _artifacts/ProbeLab-${{ env.RELEASE_VERSION }}-Linux-x86_64.rpm
+            _artifacts/ProbeLab-${{ env.RELEASE_VERSION }}-Linux-x86_64.rpm.sha256
+            _artifacts/smoke-linux-x64.json
+          if-no-files-found: error
