@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Brain,
   Check,
@@ -40,11 +40,13 @@ interface Props {
 }
 
 const ArtifactIcon: React.FC<{ kind?: string }> = ({ kind }) => {
-  if (kind === 'pptx') return <Presentation className="h-4 w-4 text-amber-500 shrink-0" />;
-  if (kind === 'svg' || kind === 'image') return <ImageIcon className="h-4 w-4 text-emerald-500 shrink-0" />;
-  if (kind === 'table') return <FileSpreadsheet className="h-4 w-4 text-cyan-500 shrink-0" />;
-  if (kind === 'code' || kind === 'latex' || kind === 'json') return <FileCode2 className="h-4 w-4 text-indigo-500 shrink-0" />;
-  return <FileText className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />;
+  const cls = 'h-4 w-4 shrink-0';
+  const style = { color: 'var(--dl-text-secondary)' };
+  if (kind === 'pptx') return <Presentation className={cls} style={style} />;
+  if (kind === 'svg' || kind === 'image') return <ImageIcon className={cls} style={style} />;
+  if (kind === 'table') return <FileSpreadsheet className={cls} style={style} />;
+  if (kind === 'code' || kind === 'latex' || kind === 'json') return <FileCode2 className={cls} style={style} />;
+  return <FileText className={cls} style={style} />;
 };
 
 const DiffBlock: React.FC<{ diff: string }> = ({ diff }) => {
@@ -247,20 +249,17 @@ const CliRunCard: React.FC<{ part: MessagePart }> = ({ part }) => {
             {part.agent || 'CLI Agent'}
           </span>
           {part.model && (
-            <span
-              className="font-mono text-[11px] px-1.5 py-0.5 rounded"
-              style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
-            >
+            <span className="dl-pill-quiet font-mono text-[11.5px] px-1.5 py-0.5 rounded-[5px]">
               {part.model}
             </span>
           )}
           {part.effort && (
-            <span className="text-[11px] uppercase" style={{ color: 'var(--dl-text-muted)' }}>
+            <span className="text-[11.5px] uppercase" style={{ color: 'var(--dl-text-muted)' }}>
               {part.effort}
             </span>
           )}
           {part.privacy?.total_masked ? (
-            <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] border dl-status-ok">
+            <span className="inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11.5px] border dl-status-ok">
               <ShieldCheck className="h-3 w-3" /> 脱敏 {part.privacy.total_masked}
             </span>
           ) : null}
@@ -301,18 +300,65 @@ const CliRunCard: React.FC<{ part: MessagePart }> = ({ part }) => {
   );
 };
 
-const ReasoningAccordion: React.FC<{ text: string }> = ({ text }) => {
-  const [open, setOpen] = useState(false);
+const ReasoningAccordion: React.FC<{ text: string; isStreaming?: boolean }> = ({
+  text,
+  isStreaming = false,
+}) => {
+  const userToggledRef = useRef(false);
+  const startedAtRef = useRef<number | null>(isStreaming ? Date.now() : null);
+  const wasStreamingRef = useRef(isStreaming);
+  const [elapsedSec, setElapsedSec] = useState<number>(0);
+  const [open, setOpen] = useState<boolean>(isStreaming);
+
+  useEffect(() => {
+    let closeTimer: number | null = null;
+    if (isStreaming) {
+      if (startedAtRef.current === null) startedAtRef.current = Date.now();
+      if (!userToggledRef.current) setOpen(true);
+    } else if (wasStreamingRef.current) {
+      if (startedAtRef.current !== null) {
+        const secs = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000));
+        setElapsedSec(secs);
+        startedAtRef.current = null;
+      }
+      if (!userToggledRef.current) {
+        closeTimer = window.setTimeout(() => {
+          if (!userToggledRef.current) setOpen(false);
+        }, 1000);
+      }
+    }
+    wasStreamingRef.current = isStreaming;
+    return () => {
+      if (closeTimer) window.clearTimeout(closeTimer);
+    };
+  }, [isStreaming]);
+
+  const handleToggle = () => {
+    userToggledRef.current = true;
+    setOpen((v) => !v);
+  };
+
   return (
-    <div className="my-1">
+    <div className="my-0.5">
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={handleToggle}
+        aria-expanded={open}
         className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[12.5px] transition hover:bg-[var(--dl-hover)]"
         style={{ color: 'var(--dl-text-muted)' }}
       >
-        <Brain className="h-3.5 w-3.5" />
-        <span>思考过程</span>
+        {isStreaming ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+        ) : (
+          <Brain className="h-3.5 w-3.5 shrink-0" />
+        )}
+        <span className="dl-tabular">
+          {isStreaming
+            ? '正在思考…'
+            : elapsedSec > 0
+              ? `思考过程 · ${elapsedSec}s`
+              : '思考过程'}
+        </span>
         {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
       </button>
       {open && (
@@ -327,8 +373,196 @@ const ReasoningAccordion: React.FC<{ text: string }> = ({ text }) => {
   );
 };
 
+const isActivityPart = (part: MessagePart): boolean => {
+  if (part.type === 'reasoning') return Boolean(part.text);
+  if (part.type === 'cli_run') return true;
+  if (part.type === 'agent_stage') return true;
+  if (part.type === 'tool' && part.status !== 'pending') return true;
+  return false;
+};
+
+type StepGroup =
+  | { kind: 'single'; key: string; part: MessagePart; partIndex: number }
+  | { kind: 'activity'; key: string; items: { part: MessagePart; partIndex: number }[] };
+
+const groupStepParts = (parts: MessagePart[]): StepGroup[] => {
+  const groups: StepGroup[] = [];
+  let bucket: { part: MessagePart; partIndex: number }[] = [];
+
+  const flushBucket = () => {
+    if (bucket.length === 0) return;
+    if (bucket.length === 1) {
+      groups.push({ kind: 'single', key: bucket[0].part.id, part: bucket[0].part, partIndex: bucket[0].partIndex });
+    } else {
+      groups.push({
+        kind: 'activity',
+        key: `act:${bucket[0].part.id}`,
+        items: bucket,
+      });
+    }
+    bucket = [];
+  };
+
+  parts.forEach((part, partIndex) => {
+    if (isActivityPart(part)) {
+      bucket.push({ part, partIndex });
+    } else {
+      flushBucket();
+      groups.push({ kind: 'single', key: part.id, part, partIndex });
+    }
+  });
+  flushBucket();
+  return groups;
+};
+
+const ActivitySegment: React.FC<{
+  items: { part: MessagePart; partIndex: number }[];
+  totalParts: number;
+  isMessageRunning: boolean;
+}> = ({ items, totalParts, isMessageRunning }) => {
+  const hasLiveItem = isMessageRunning && items.some(({ part }) => part.status === 'running');
+  const hasLiveTrailingReasoning =
+    isMessageRunning &&
+    items.some(({ part, partIndex }) => part.type === 'reasoning' && partIndex === totalParts - 1);
+  const live = hasLiveItem || hasLiveTrailingReasoning;
+
+  const userToggledRef = useRef(false);
+  const [open, setOpen] = useState<boolean>(live);
+
+  useEffect(() => {
+    if (userToggledRef.current) return;
+    if (live) {
+      setOpen(true);
+    } else {
+      const t = window.setTimeout(() => {
+        if (!userToggledRef.current) setOpen(false);
+      }, 600);
+      return () => window.clearTimeout(t);
+    }
+  }, [live]);
+
+  const stats = useMemo(() => {
+    let think = 0;
+    let calls = 0;
+    let errs = 0;
+    for (const { part } of items) {
+      if (part.type === 'reasoning') think += 1;
+      else if (part.type === 'tool' || part.type === 'cli_run') {
+        calls += 1;
+        if (part.error || part.status === 'error') errs += 1;
+      } else if (part.type === 'agent_stage' && part.status === 'error') {
+        errs += 1;
+      }
+    }
+    return { think, calls, errs };
+  }, [items]);
+
+  const detailHint = useMemo(() => {
+    const bits: string[] = [];
+    if (stats.think > 0) bits.push('含思考');
+    if (stats.calls > 0) bits.push(`${stats.calls} 次调用`);
+    return bits.join(' · ');
+  }, [stats]);
+
+  return (
+    <div className="my-1">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => {
+          userToggledRef.current = true;
+          setOpen((v) => !v);
+        }}
+        className="inline-flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-md text-[12.5px] transition hover:bg-[var(--dl-hover)] max-w-full"
+        style={{ color: 'var(--dl-text-muted)' }}
+      >
+        {live ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
+        ) : stats.errs > 0 ? (
+          <XCircle className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-err)' }} />
+        ) : (
+          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 opacity-70" style={{ color: 'var(--dl-status-ok)' }} />
+        )}
+        <span className="dl-tabular" style={{ color: live ? 'var(--dl-text-secondary)' : 'var(--dl-text-muted)' }}>
+          {live ? `正在执行 ${items.length} 步操作…` : `已执行 ${items.length} 步操作`}
+        </span>
+        {detailHint && (
+          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+            · {detailHint}
+          </span>
+        )}
+        {stats.errs > 0 && (
+          <span className="text-[12px] dl-tabular" style={{ color: 'var(--dl-status-err)' }}>
+            · {stats.errs} 项异常
+          </span>
+        )}
+        <span className="text-[12px] opacity-80">
+          · {open ? '收起详情' : '展开详情'}
+        </span>
+        {open ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+        )}
+      </button>
+
+      {open && (
+        <div
+          className="mt-1 ml-2 border-l-2 pl-3 space-y-0.5 py-0.5"
+          style={{ borderColor: 'var(--dl-border)' }}
+        >
+          {items.map(({ part, partIndex }) => {
+            if (part.type === 'reasoning' && part.text) {
+              return (
+                <ReasoningAccordion
+                  key={part.id}
+                  text={part.text}
+                  isStreaming={isMessageRunning && (part.status === 'running' || partIndex === totalParts - 1)}
+                />
+              );
+            }
+            if (part.type === 'cli_run') {
+              return <CliRunCard key={part.id} part={part} />;
+            }
+            if (part.type === 'agent_stage') {
+              return (
+                <div
+                  key={part.id}
+                  className="flex items-center gap-2 rounded-md px-2 py-1 text-[12.5px]"
+                  style={{ color: 'var(--dl-text-secondary)' }}
+                >
+                  {part.status === 'running' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
+                  ) : part.status === 'done' ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-ok)' }} />
+                  ) : (
+                    <XCircle className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-err)' }} />
+                  )}
+                  <span className="font-medium" style={{ color: 'var(--dl-text)' }}>
+                    {part.agent}
+                  </span>
+                  <span className="truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                    {part.label}
+                  </span>
+                  {part.seconds !== undefined && (
+                    <span className="ml-auto text-[11.5px] dl-tabular shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+                      {part.seconds}s
+                    </span>
+                  )}
+                </div>
+              );
+            }
+            return <ToolPartCard key={part.id} part={part} />;
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const AssistantPartsView: React.FC<{
   latest: boolean;
+  isMessageRunning: boolean;
   parts: MessagePart[];
   cid: string;
   fallbackText: string;
@@ -338,10 +572,29 @@ const AssistantPartsView: React.FC<{
   projectId?: string;
   onOpenReplication?: (runId?: string) => void;
   onOpenSettings?: (tab?: 'chat' | 'appearance') => void;
-}> = ({ parts, fallbackText, onOpenArtifact, cid, onUse, onRead, projectId, onOpenReplication, onOpenSettings, latest }) => {
+}> = ({
+  parts,
+  fallbackText,
+  onOpenArtifact,
+  cid,
+  onUse,
+  onRead,
+  projectId,
+  onOpenReplication,
+  onOpenSettings,
+  latest,
+  isMessageRunning,
+}) => {
   const progress = parts.find((p) => p.type === 'research_progress') as Progress | undefined;
   const [copied, setCopied] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const textBody =
     fallbackText ||
@@ -351,17 +604,30 @@ const AssistantPartsView: React.FC<{
       .join('\n\n') ||
     fallbackText;
   const artifacts = parts.filter((p) => p.type === 'artifact' && p.path);
-  const stepParts = parts.filter((p) => p.type !== 'artifact');
+  const stepParts = useMemo(() => parts.filter((p) => p.type !== 'artifact'), [parts]);
+  const groupedSteps = useMemo(() => groupStepParts(stepParts), [stepParts]);
 
   const handleCopy = () => {
     navigator.clipboard.writeText(textBody).catch(() => {});
     setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setCopied(false), 1500);
   };
 
   return (
     <div className="space-y-2.5 group">
-      {stepParts.map((part) => {
+      {groupedSteps.map((grp) => {
+        if (grp.kind === 'activity') {
+          return (
+            <ActivitySegment
+              key={grp.key}
+              items={grp.items}
+              totalParts={stepParts.length}
+              isMessageRunning={isMessageRunning}
+            />
+          );
+        }
+        const { part, partIndex } = grp;
         if (part.type === 'sources' && part.result) {
           return <Sources key={part.id} result={part.result} cid={cid} onUse={onUse} onRead={onRead} />;
         }
@@ -396,7 +662,7 @@ const AssistantPartsView: React.FC<{
               </span>
               <span style={{ color: 'var(--dl-text-muted)' }}>{part.label}</span>
               {part.seconds !== undefined && (
-                <span className="ml-auto text-[11.5px] tabular-nums" style={{ color: 'var(--dl-text-muted)' }}>
+                <span className="ml-auto text-[11.5px] dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
                   {part.seconds}s
                 </span>
               )}
@@ -404,7 +670,13 @@ const AssistantPartsView: React.FC<{
           );
         }
         if (part.type === 'reasoning' && part.text) {
-          return <ReasoningAccordion key={part.id} text={part.text} />;
+          return (
+            <ReasoningAccordion
+              key={part.id}
+              text={part.text}
+              isStreaming={isMessageRunning && (part.status === 'running' || partIndex === stepParts.length - 1)}
+            />
+          );
         }
         if (part.type === 'tool') {
           return <ToolPartCard key={part.id} part={part} />;
@@ -459,14 +731,14 @@ const AssistantPartsView: React.FC<{
       {textBody && (
         <div
           className={`pt-0.5 flex items-center gap-1 relative transition-opacity duration-150 ${
-            latest || exportOpen || copied ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+            exportOpen || copied ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
           }`}
         >
           <button
             type="button"
             onClick={handleCopy}
             className="inline-flex items-center gap-1 text-[12px] px-2 py-1 rounded-md transition hover:bg-[var(--dl-hover)]"
-            style={{ color: 'var(--dl-text-muted)' }}
+            style={{ color: copied ? 'var(--dl-status-ok)' : 'var(--dl-text-muted)' }}
           >
             {copied ? <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-status-ok)' }} /> : <Copy className="h-3.5 w-3.5" />}
             {copied ? '已复制' : '复制'}
@@ -570,6 +842,7 @@ export const MessageStream: React.FC<Props> = ({
             ) : (
               <AssistantPartsView
                 latest={idx === messages.length - 1}
+                isMessageRunning={isLastAssistantRunning}
                 parts={effectiveParts}
                 cid={msg.conversation_id}
                 onUse={onUse}

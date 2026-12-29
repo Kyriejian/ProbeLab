@@ -25,16 +25,16 @@ interface Props {
 }
 
 const KIND_ICON: Record<ReferenceKind, React.ReactNode> = {
-  knowledge: <BookMarked className="h-3.5 w-3.5 text-emerald-500 shrink-0" />,
-  file: <FileText className="h-3.5 w-3.5 text-sky-500 shrink-0" />,
-  paper: <BookOpen className="h-3.5 w-3.5 text-violet-500 shrink-0" />,
-  figure: <FileBarChart2 className="h-3.5 w-3.5 text-amber-500 shrink-0" />,
-  brainstorm: <Lightbulb className="h-3.5 w-3.5 text-amber-500 shrink-0" />,
-  thread: <MessageSquare className="h-3.5 w-3.5 text-zinc-500 shrink-0" />,
-  cli: <Terminal className="h-3.5 w-3.5 text-indigo-500 shrink-0" />,
-  skill: <Blocks className="h-3.5 w-3.5 text-cyan-500 shrink-0" />,
-  mission: <Target className="h-3.5 w-3.5 text-rose-500 shrink-0" />,
-  plan: <FileCheck2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />,
+  knowledge: <BookMarked className="h-3.5 w-3.5 shrink-0" />,
+  file: <FileText className="h-3.5 w-3.5 shrink-0" />,
+  paper: <BookOpen className="h-3.5 w-3.5 shrink-0" />,
+  figure: <FileBarChart2 className="h-3.5 w-3.5 shrink-0" />,
+  brainstorm: <Lightbulb className="h-3.5 w-3.5 shrink-0" />,
+  thread: <MessageSquare className="h-3.5 w-3.5 shrink-0" />,
+  cli: <Terminal className="h-3.5 w-3.5 shrink-0" />,
+  skill: <Blocks className="h-3.5 w-3.5 shrink-0" />,
+  mission: <Target className="h-3.5 w-3.5 shrink-0" />,
+  plan: <FileCheck2 className="h-3.5 w-3.5 shrink-0" />,
 };
 
 export const ReferencePicker: React.FC<Props> = ({
@@ -125,7 +125,7 @@ export const ReferencePicker: React.FC<Props> = ({
   return (
     <div
       ref={boxRef}
-      className={`dl-popover dl-pop-in absolute left-0 right-0 z-50 rounded-2xl p-2 space-y-2 ${
+      className={`dl-popover dl-pop-in absolute left-0 right-0 z-50 rounded-xl p-2 space-y-2 ${
         compact ? 'bottom-full mb-2' : 'top-full mt-2'
       }`}
     >
@@ -137,10 +137,10 @@ export const ReferencePicker: React.FC<Props> = ({
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setKindFilter(t.id)}
-              className="px-2 py-0.5 rounded-full text-[11.5px] whitespace-nowrap shrink-0 transition"
+              className="px-2 py-0.5 rounded-md text-[11.5px] whitespace-nowrap shrink-0 transition"
               style={{
-                backgroundColor: kindFilter === t.id ? 'var(--dl-accent-soft)' : 'transparent',
-                color: kindFilter === t.id ? 'var(--dl-accent)' : 'var(--dl-text-muted)',
+                backgroundColor: kindFilter === t.id ? 'var(--dl-sel)' : 'transparent',
+                color: kindFilter === t.id ? 'var(--dl-text)' : 'var(--dl-text-muted)',
                 fontWeight: kindFilter === t.id ? 500 : 400,
               }}
             >
@@ -148,8 +148,8 @@ export const ReferencePicker: React.FC<Props> = ({
             </button>
           ))}
         </div>
-        <span className="text-[11px] font-mono shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
-          ↑↓ 选择 · Enter 引用
+        <span className="hidden sm:inline text-[11.5px] font-mono shrink-0 dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
+          ↑↓ · Enter
         </span>
       </div>
 
@@ -163,37 +163,39 @@ export const ReferencePicker: React.FC<Props> = ({
             未匹配到科研对象（可先在项目总控沉淀知识卡或上传文件）
           </div>
         ) : (
-          items.map((item, idx) => (
-            <button
-              key={item.uri}
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onMouseEnter={() => setActiveIdx(idx)}
-              onClick={() => onSelect(item)}
-              className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-xl text-left transition"
-              style={{
-                backgroundColor: idx === activeIdx ? 'var(--dl-hover)' : 'transparent',
-              }}
-            >
-              <span className="flex items-center gap-2 min-w-0">
-                {KIND_ICON[item.kind]}
-                <span className="text-[13px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
-                  {item.label}
+          items.map((item, idx) => {
+            const active = idx === activeIdx;
+            return (
+              <button
+                key={item.uri}
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setActiveIdx(idx)}
+                onClick={() => onSelect(item)}
+                className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left transition"
+                style={{
+                  backgroundColor: active ? 'var(--dl-hover)' : 'transparent',
+                }}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <span style={{ color: active ? 'var(--dl-accent)' : 'var(--dl-text-secondary)' }}>
+                    {KIND_ICON[item.kind]}
+                  </span>
+                  <span className="text-[13px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                    {item.label}
+                  </span>
                 </span>
-              </span>
-              <span className="flex items-center gap-2 shrink-0 max-w-[46%]">
-                <span className="text-[11.5px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
-                  {item.subtitle}
+                <span className="flex items-center gap-2 shrink-0 max-w-[46%]">
+                  <span className="text-[11.5px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                    {item.subtitle}
+                  </span>
+                  <span className="dl-pill-quiet px-1.5 py-0.5 rounded-[5px] text-[11.5px] font-medium shrink-0">
+                    {item.badge}
+                  </span>
                 </span>
-                <span
-                  className="px-1.5 py-0.5 rounded text-[10.5px] font-medium shrink-0"
-                  style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
-                >
-                  {item.badge}
-                </span>
-              </span>
-            </button>
-          ))
+              </button>
+            );
+          })
         )}
       </div>
     </div>

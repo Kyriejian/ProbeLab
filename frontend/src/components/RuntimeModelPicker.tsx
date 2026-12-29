@@ -260,18 +260,31 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
 
     const width = Math.min(Math.round(vw * 0.9), 468);
     const spaceBelow = Math.max(0, vh - rect.bottom - sideOffset - collisionPad);
-    const spaceAbove = Math.max(0, rect.top - sideOffset - collisionPad);
+    const rawSpaceAbove = Math.max(0, rect.top - sideOffset - collisionPad);
+
+    // Avoid covering the home hero heading when opening upward on centered empty stage
+    const heroEl = document.querySelector<HTMLElement>('[data-testid="home-hero-heading"]');
+    const heroRect = heroEl ? heroEl.getBoundingClientRect() : null;
+    const safeSpaceAbove =
+      heroRect && heroRect.height > 0 && heroRect.bottom < rect.top
+        ? Math.max(0, rect.top - sideOffset - Math.max(collisionPad, heroRect.bottom + 12))
+        : rawSpaceAbove;
 
     let side: 'bottom' | 'top' = preferredSide;
-    if (side === 'bottom' && spaceBelow < 260 && spaceAbove > spaceBelow) {
-      side = 'top';
-    } else if (side === 'top' && spaceAbove < 260 && spaceBelow > spaceAbove) {
-      side = 'bottom';
+    if (side === 'top') {
+      if (safeSpaceAbove < 280 && spaceBelow > safeSpaceAbove) {
+        side = 'bottom';
+      }
+    } else {
+      if (spaceBelow < 260 && safeSpaceAbove > spaceBelow) {
+        side = 'top';
+      }
     }
 
-    const availableHeight = side === 'bottom' ? spaceBelow : spaceAbove;
+    const availableHeight = side === 'bottom' ? spaceBelow : safeSpaceAbove;
     const maxHeight = Math.max(220, Math.min(424, Math.floor(availableHeight)));
 
+    // Keep popover safely anchored without going offscreen
     const idealLeft = rect.right - width;
     const left = Math.max(collisionPad, Math.min(idealLeft, vw - width - collisionPad));
 
@@ -608,11 +621,11 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
       className="dl-popover dl-pop-in rounded-xl overflow-hidden flex flex-col"
     >
       {/* Search Bar */}
-      <div className="p-2 border-b shrink-0" style={{ borderColor: 'var(--dl-border)' }}>
+      <div className="p-2 border-b shrink-0" style={{ borderColor: 'var(--dl-border-soft)' }}>
         <div
-          className="flex items-center gap-2 rounded-lg border px-2.5 h-8 transition"
+          className="flex items-center gap-2 rounded-lg border px-2.5 h-8 transition focus-within:border-[var(--dl-border-strong)]"
           style={{
-            borderColor: 'var(--dl-border-strong)',
+            borderColor: 'var(--dl-border)',
             backgroundColor: 'var(--dl-bg)',
           }}
         >
@@ -622,7 +635,7 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={searchPlaceholder}
-            className="flex-1 bg-transparent text-[13px] outline-none placeholder:text-[var(--dl-text-muted)]"
+            className="dl-input-bare flex-1 bg-transparent text-[13px] outline-none placeholder:text-[var(--dl-text-muted)]"
             style={{ color: 'var(--dl-text)' }}
           />
           {search && (
@@ -641,10 +654,10 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
       {/* Left Engine Icon Rail + Right Model List */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <div
-          className="w-[48px] shrink-0 border-r py-1.5 flex flex-col items-center justify-between select-none"
-          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
+          className="w-[46px] shrink-0 border-r py-1 flex flex-col items-center justify-between select-none"
+          style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-sidebar)' }}
         >
-          <div className="flex flex-col items-center gap-1 overflow-y-auto px-1 w-full">
+          <div className="flex flex-col items-center gap-0.5 overflow-y-auto no-scrollbar px-1 w-full">
             <button
               type="button"
               onClick={() => {
@@ -652,17 +665,17 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
                 setSearch('');
               }}
               title="内置智能体与 API 模型池"
-              className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)] shrink-0"
+              className="h-7 w-7 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)] shrink-0"
               style={{
                 backgroundColor: railEngine === 'api' ? 'var(--dl-accent-soft)' : 'transparent',
                 color: railEngine === 'api' ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
                 boxShadow: railEngine === 'api' ? 'inset 0 0 0 1px var(--dl-accent-border)' : undefined,
               }}
             >
-              <CliKindGlyph kind="api" className="h-[17px] w-[17px]" />
+              <CliKindGlyph kind="api" className="h-[16px] w-[16px]" />
             </button>
 
-            <div className="w-5 border-t my-0.5 shrink-0" style={{ borderColor: 'var(--dl-border)' }} />
+            <div className="w-5 border-t my-0.5 shrink-0" style={{ borderColor: 'var(--dl-border-soft)' }} />
 
             {enabledCliAgents.map((agent) => {
               const key = `cli:${agent.id}`;
@@ -676,7 +689,7 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
                     setSearch('');
                   }}
                   title={`${agent.name} · ${agent.detected ? `本机就绪 ${agent.version || ''}` : '未检测到安装'}`}
-                  className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)] shrink-0"
+                  className="h-7 w-7 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)] shrink-0"
                   style={{
                     backgroundColor: active ? 'var(--dl-accent-soft)' : 'transparent',
                     color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
@@ -684,12 +697,12 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
                     opacity: agent.detected ? 1 : 0.38,
                   }}
                 >
-                  <CliKindGlyph kind={agent.kind} className="h-[17px] w-[17px]" />
+                  <CliKindGlyph kind={agent.kind} className="h-[16px] w-[16px]" />
                 </button>
               );
             })}
 
-            <div className="w-5 border-t my-0.5 shrink-0" style={{ borderColor: 'var(--dl-border)' }} />
+            <div className="w-5 border-t my-0.5 shrink-0" style={{ borderColor: 'var(--dl-border-soft)' }} />
 
             <button
               type="button"
@@ -698,7 +711,7 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
                 setSearch('');
               }}
               title="多模型 / 多智能体圆桌讨论"
-              className="h-8 w-8 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)] shrink-0"
+              className="h-7 w-7 rounded-lg flex items-center justify-center transition hover:bg-[var(--dl-hover)] shrink-0"
               style={{
                 backgroundColor:
                   railEngine === 'roundtable' || roundtableEnabled ? 'var(--dl-accent-soft)' : 'transparent',
@@ -710,7 +723,7 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
                     : undefined,
               }}
             >
-              <Users className="h-[16px] w-[16px]" />
+              <Users className="h-[15px] w-[15px]" />
             </button>
           </div>
 
@@ -779,7 +792,7 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
               </div>
 
               <div className="space-y-1">
-                <div className="px-1.5 text-[11px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                <div className="px-1.5 text-[11.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
                   API 模型池
                 </div>
                 {config && (
@@ -819,7 +832,7 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
                           <span className="text-[13px] truncate" style={{ color: 'var(--dl-text)' }}>
                             {m.name}
                           </span>
-                          <span className="text-[11px] font-mono truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                          <span className="text-[11.5px] font-mono truncate" style={{ color: 'var(--dl-text-muted)' }}>
                             {m.model}
                           </span>
                         </div>
@@ -830,7 +843,7 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
               </div>
 
               <div className="space-y-1">
-                <div className="px-1.5 text-[11px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                <div className="px-1.5 text-[11.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
                   本机 CLI 工具
                 </div>
                 {enabledCliAgents.map((agent) => {
@@ -850,7 +863,7 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
                         <span className="text-[13px] truncate" style={{ color: 'var(--dl-text)' }}>
                           {agent.name}
                         </span>
-                        <span className="text-[11px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                        <span className="text-[11.5px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
                           {agent.detected ? agent.default_model || '本机默认' : '未安装'}
                         </span>
                       </div>
@@ -890,11 +903,18 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
               <div className="flex items-center justify-between gap-2 px-1 pb-1">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span
-                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium shrink-0 ${
-                      statusInfo.ok ? 'dl-status-ok' : 'dl-status-warn'
+                    className={`inline-flex items-center gap-1.5 rounded-[5px] px-1.5 py-0.5 text-[11.5px] font-medium shrink-0 dl-tabular ${
+                      statusInfo.ok ? 'dl-pill-quiet' : 'border dl-status-warn'
                     }`}
                   >
-                    {statusInfo.pill}
+                    {statusInfo.ok && (
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: 'var(--dl-status-ok)' }}
+                      />
+                    )}
+                    <span>{statusInfo.pill}</span>
                   </span>
                   {statusInfo.detail && (
                     <span className="text-[11.5px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
@@ -918,7 +938,7 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
               {groups.map((group) => (
                 <div key={group.header} className="space-y-0.5 pb-1">
                   <div
-                    className="px-2 pt-1 pb-0.5 text-[11px] font-medium"
+                    className="px-2 pt-1 pb-0.5 text-[11.5px] font-medium"
                     style={{ color: 'var(--dl-text-muted)' }}
                   >
                     {group.header}
@@ -950,9 +970,9 @@ export const RuntimeModelPicker: React.FC<RuntimeModelPickerProps> = ({
                         <div className="flex items-center gap-1.5 shrink-0">
                           {row.badge && (
                             <span
-                              className="text-[11px] font-mono px-1.5 py-0.5 rounded"
+                              className="dl-pill-quiet text-[11.5px] font-mono px-1.5 py-0.5 rounded-[5px] dl-tabular"
                               style={{
-                                backgroundColor: row.isSelected || isFocused ? 'var(--dl-card)' : 'var(--dl-subtle)',
+                                backgroundColor: row.isSelected || isFocused ? 'var(--dl-card)' : undefined,
                                 color: 'var(--dl-text-muted)',
                               }}
                             >

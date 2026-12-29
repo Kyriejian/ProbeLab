@@ -68,10 +68,18 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
     });
   }, [content]);
 
-  // Enhance fenced code blocks with quiet top-left language label & hover-revealed copy button
+  // Enhance fenced code blocks (soft surface, quiet 29px lang row, ghost copy + wrap toggle) and tables
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+
+    for (const table of Array.from(el.querySelectorAll<HTMLTableElement>('table'))) {
+      if (!table.classList.contains('dl-table')) {
+        table.classList.add('dl-table');
+      }
+    }
+
+    const wrapObservers: ResizeObserver[] = [];
     const pres = Array.from(el.querySelectorAll<HTMLPreElement>('pre'));
     for (const pre of pres) {
       if (pre.parentElement?.dataset.dlCodeWrap) continue;
@@ -80,6 +88,8 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
 
       const langMatch = code ? /language-([a-zA-Z0-9_+-]+)/.exec(code.className) : null;
       const lang = langMatch ? langMatch[1] : '';
+      const lowerLang = lang.toLowerCase();
+      let wrapped = ['text', 'txt', 'plaintext', 'plain', 'markdown', 'md', 'mdx'].includes(lowerLang);
 
       const wrap = document.createElement('div');
       wrap.dataset.dlCodeWrap = '1';
@@ -88,7 +98,7 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
 
       if (lang) {
         const header = document.createElement('div');
-        header.className = 'flex items-center justify-between px-4 pt-2 pb-1 text-[11px] font-mono select-none';
+        header.className = 'flex items-center h-[29px] px-4 text-[11.5px] font-mono select-none';
         header.style.color = 'var(--dl-text-muted)';
         const label = document.createElement('span');
         label.textContent = lang;
@@ -96,21 +106,91 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
         wrap.appendChild(header);
       }
 
+      const controls = document.createElement('div');
+      controls.className =
+        'absolute right-1.5 top-[3.5px] flex items-center gap-0.5 rounded-md px-0.5 py-0.5 transition-opacity duration-150';
+      controls.style.backgroundColor = 'color-mix(in srgb, var(--dl-text) 4%, var(--dl-bg))';
+
+      const wrapBtn = document.createElement('button');
+      wrapBtn.type = 'button';
+      wrapBtn.setAttribute('aria-label', wrapped ? '取消自动换行' : '自动换行');
+      wrapBtn.title = wrapped ? '取消自动换行' : '自动换行';
+      wrapBtn.className =
+        'h-[22px] w-[22px] rounded-[5px] inline-flex items-center justify-center transition-colors cursor-pointer hover:bg-[var(--dl-hover)]';
+      wrapBtn.innerHTML =
+        '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><path d="M3 18h7"/></svg>';
+
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
-      copyBtn.textContent = '复制';
+      copyBtn.setAttribute('aria-label', '复制代码');
+      copyBtn.title = '复制代码';
       copyBtn.className =
-        'absolute right-2.5 top-2 rounded px-2 py-0.5 text-[11px] font-medium opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer';
-      copyBtn.style.backgroundColor = 'var(--dl-card)';
+        'h-[22px] px-1.5 rounded-[5px] inline-flex items-center gap-1 text-[11.5px] font-medium transition-opacity duration-150 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer hover:bg-[var(--dl-hover)]';
       copyBtn.style.color = 'var(--dl-text-secondary)';
-      copyBtn.style.border = '1px solid var(--dl-border)';
+      const copyIconSvg =
+        '<svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+      const checkIconSvg =
+        '<svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+      copyBtn.innerHTML = copyIconSvg;
+
+      const applyWrap = () => {
+        if (wrapped) {
+          pre.style.whiteSpace = 'pre-wrap';
+          pre.style.wordBreak = 'break-word';
+          if (code) {
+            code.style.whiteSpace = 'pre-wrap';
+            code.style.wordBreak = 'break-word';
+          }
+          wrapBtn.style.color = 'var(--dl-text)';
+          wrapBtn.setAttribute('aria-pressed', 'true');
+          wrapBtn.setAttribute('aria-label', '取消自动换行');
+          wrapBtn.title = '取消自动换行';
+        } else {
+          pre.style.whiteSpace = 'pre';
+          pre.style.wordBreak = 'normal';
+          if (code) {
+            code.style.whiteSpace = 'pre';
+            code.style.wordBreak = 'normal';
+          }
+          wrapBtn.style.color = 'var(--dl-text-muted)';
+          wrapBtn.setAttribute('aria-pressed', 'false');
+          wrapBtn.setAttribute('aria-label', '自动换行');
+          wrapBtn.title = '自动换行';
+        }
+      };
+
+      const syncOverflowHint = () => {
+        const overflows = !wrapped && pre.scrollWidth > pre.clientWidth + 2;
+        if (overflows || wrapped) {
+          wrapBtn.classList.remove('opacity-0', 'group-hover:opacity-100', 'focus-visible:opacity-100');
+          wrapBtn.classList.add('opacity-80', 'group-hover:opacity-100');
+        } else {
+          wrapBtn.classList.remove('opacity-80');
+          wrapBtn.classList.add('opacity-0', 'group-hover:opacity-100', 'focus-visible:opacity-100');
+        }
+      };
+
+      let copyTimer: number | null = null;
       copyBtn.addEventListener('click', () => {
         const raw = code?.textContent ?? pre.textContent ?? '';
         navigator.clipboard?.writeText(raw).catch(() => {});
-        copyBtn.textContent = '已复制';
-        window.setTimeout(() => {
-          copyBtn.textContent = '复制';
+        copyBtn.innerHTML = `${checkIconSvg}<span>已复制</span>`;
+        copyBtn.style.color = 'var(--dl-status-ok)';
+        copyBtn.classList.remove('opacity-0');
+        copyBtn.classList.add('opacity-100');
+        if (copyTimer) window.clearTimeout(copyTimer);
+        copyTimer = window.setTimeout(() => {
+          copyBtn.innerHTML = copyIconSvg;
+          copyBtn.style.color = 'var(--dl-text-secondary)';
+          copyBtn.classList.add('opacity-0');
+          copyBtn.classList.remove('opacity-100');
         }, 1600);
+      });
+
+      wrapBtn.addEventListener('click', () => {
+        wrapped = !wrapped;
+        applyWrap();
+        syncOverflowHint();
       });
 
       pre.parentNode?.insertBefore(wrap, pre);
@@ -118,13 +198,28 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
       pre.style.background = 'transparent';
       pre.style.border = 'none';
       if (lang) {
-        pre.style.paddingTop = '4px';
+        pre.style.paddingTop = '2px';
+        pre.style.paddingBottom = '14px';
       } else {
-        pre.style.paddingRight = '58px';
+        pre.style.paddingRight = '64px';
       }
       wrap.appendChild(pre);
-      wrap.appendChild(copyBtn);
+      controls.appendChild(wrapBtn);
+      controls.appendChild(copyBtn);
+      wrap.appendChild(controls);
+
+      applyWrap();
+      window.requestAnimationFrame(syncOverflowHint);
+      if (typeof ResizeObserver !== 'undefined') {
+        const ro = new ResizeObserver(syncOverflowHint);
+        ro.observe(pre);
+        wrapObservers.push(ro);
+      }
     }
+
+    return () => {
+      for (const ro of wrapObservers) ro.disconnect();
+    };
   }, [html]);
 
   useEffect(() => {
@@ -157,8 +252,7 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
           const { svg } = await mermaid.render(id, src);
           const wrapper = document.createElement('div');
           wrapper.dataset.mermaidSrc = src;
-          wrapper.className = 'my-3 overflow-x-auto rounded-xl border p-3.5';
-          wrapper.style.borderColor = 'var(--dl-border)';
+          wrapper.className = 'my-3 overflow-x-auto rounded-[10px] p-4 flex justify-center';
           wrapper.style.backgroundColor = 'var(--dl-code-bg)';
           wrapper.innerHTML = svg;
           pre.replaceWith(wrapper);
