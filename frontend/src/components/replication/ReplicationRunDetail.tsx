@@ -54,7 +54,7 @@ export const ReplicationRunDetail: React.FC<Props> = ({
 
   if (!run) {
     return (
-      <div className="h-full rounded-[10px] flex items-center justify-center p-6" style={{ backgroundColor: 'var(--dl-subtle)' }}>
+      <div className="h-full flex items-center justify-center p-6">
         <EmptyState
           icon={<FlaskConical className="h-6 w-6" />}
           title="选择左侧一条复算记录查看原文锚点、双路结果与核查包"

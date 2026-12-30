@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronRight,
   FlaskConical,
   GitCompare,
   Loader2,
   Play,
   RefreshCw,
+  ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-react';
 import { api } from '../api';
@@ -15,7 +18,7 @@ import type {
   ResearchRunSummary,
   RunDiagnosisStep,
 } from '../types';
-import { Badge, IconButton, SegmentedControl, StatusBanner } from '../components/ui';
+import { Badge, IconButton, SegmentedControl, StatusBanner, WorkspaceHeaderSlot } from '../components/ui';
 import { EvidenceInspectorDrawer } from '../components/replication/EvidenceInspectorDrawer';
 import { ReplicationCompareView } from '../components/replication/ReplicationCompareView';
 import { ReplicationHistoryList } from '../components/replication/ReplicationHistoryList';
@@ -60,6 +63,14 @@ export const ReplicationStudio: React.FC<Props> = ({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [runningOffline, setRunningOffline] = useState(false);
+  const [importPanelOpen, setImportPanelOpen] = useState(false);
+  const [isNarrow, setIsNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 768 : false));
+
+  useEffect(() => {
+    const onResize = () => setIsNarrow(window.innerWidth < 768);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const [tab, setTab] = useState<'detail' | 'compare'>('detail');
   const [compareIds, setCompareIds] = useState<[string, string]>(['', '']);
@@ -291,37 +302,32 @@ export const ReplicationStudio: React.FC<Props> = ({
       className="h-full flex flex-col overflow-hidden min-w-0"
       style={{ backgroundColor: 'var(--dl-bg)' }}
     >
-      {/* Compact Single-Band Header */}
-      <header
-        data-testid="replication-header"
-        className="px-4 py-2.5 border-b flex flex-wrap lg:flex-nowrap items-center justify-between gap-2.5 shrink-0"
-        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-bg)' }}
-      >
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          <FlaskConical className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
-          <div className="min-w-0 flex flex-wrap items-center gap-2">
-            <h1 className="text-[14.5px] font-semibold tracking-[-0.01em] truncate" style={{ color: 'var(--dl-text)' }}>
-              文献复算与离线核查
-            </h1>
-            {cacheStatus && (
-              <span data-testid="offline-cache-badge" title={cacheStatus.reason} className="inline-flex shrink-0">
-                <Badge
-                  variant={cacheReady ? 'ok' : 'warn'}
-                  size="md"
-                  dot
-                >
-                  {cacheReady
-                    ? '离线样本已验 SHA-256'
-                    : cacheStatus.state === 'missing'
-                      ? '离线缓存缺失'
-                      : '离线缓存校验失败'}
-                </Badge>
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5 w-full lg:w-auto min-w-0 max-w-full">
+      {/* Unified Global 42px Top Bar Slot */}
+      <WorkspaceHeaderSlot
+        leading={<FlaskConical className="h-4 w-4" style={{ color: 'var(--dl-text-secondary)' }} />}
+        title="文献复算"
+        badge={
+          cacheStatus ? (
+            <span
+              data-testid="offline-cache-badge"
+              title={cacheStatus.reason}
+              className="hidden sm:inline-flex shrink-0"
+            >
+              <Badge
+                variant={cacheReady ? 'ok' : cacheStatus.state === 'corrupted' ? 'err' : 'neutral'}
+                size="sm"
+                dot
+              >
+                {cacheReady
+                  ? '离线缓存已验'
+                  : cacheStatus.state === 'missing'
+                    ? '离线缓存缺失'
+                    : '缓存校验失败'}
+              </Badge>
+            </span>
+          ) : undefined
+        }
+        center={
           <SegmentedControl
             options={[
               { value: 'detail', label: '详情与核查包' },
@@ -336,53 +342,158 @@ export const ReplicationStudio: React.FC<Props> = ({
             ariaLabel="复算视图切换"
             size="sm"
           />
+        }
+        actions={
+          !isNarrow ? (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={onOpenReplicationLab}
+                className="dl-btn dl-btn-sm dl-btn-outline"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>自定义复算</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={onOpenReplicationLab}
-            className="dl-btn dl-btn-sm dl-btn-outline"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>自定义复算</span>
-          </button>
+              <button
+                type="button"
+                data-testid="run-offline-case-btn"
+                disabled={runningOffline || (cacheStatus !== null && !cacheReady)}
+                title={cacheStatus && !cacheReady ? cacheStatus.reason : '使用已验证本机公开缓存离线复算 Horst (2022) 企鹅数据'}
+                onClick={() => void handleRunOfflineExample()}
+                className="dl-btn dl-btn-sm dl-btn-primary"
+              >
+                {runningOffline ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                <span>{runningOffline ? '复算中…' : '离线运行已验证案例'}</span>
+              </button>
 
-          <button
-            type="button"
-            data-testid="run-offline-case-btn"
-            disabled={runningOffline || (cacheStatus !== null && !cacheReady)}
-            title={cacheStatus && !cacheReady ? cacheStatus.reason : '使用已验证本机公开缓存离线复算 Horst (2022) 企鹅数据'}
-            onClick={() => void handleRunOfflineExample()}
-            className="dl-btn dl-btn-sm dl-btn-primary"
-          >
-            {runningOffline ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-            <span>{runningOffline ? '离线复算中…' : '离线运行已验证案例'}</span>
-          </button>
+              <IconButton
+                icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
+                label="刷新复算记录"
+                variant="ghost"
+                size="sm"
+                onClick={() => void loadData(false)}
+              />
+            </div>
+          ) : undefined
+        }
+      />
 
-          <IconButton
-            icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
-            label="刷新复算记录"
-            variant="ghost"
-            size="sm"
-            onClick={() => void loadData(false)}
-          />
+      {/* Narrow-Screen Compact Wrapping Sub-Bar (< 768px) */}
+      {isNarrow && (
+        <div
+          className="px-3.5 py-2 border-b space-y-2 shrink-0"
+          style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-bg)' }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <SegmentedControl
+              options={[
+                { value: 'detail', label: '详情与核查包' },
+                {
+                  value: 'compare',
+                  label: '同项目对比',
+                  icon: <GitCompare className="h-3 w-3" />,
+                },
+              ]}
+              value={tab}
+              onChange={(v) => setTab(v as 'detail' | 'compare')}
+              ariaLabel="复算视图切换"
+              size="sm"
+            />
+            <IconButton
+              icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
+              label="刷新复算记录"
+              variant="ghost"
+              size="sm"
+              onClick={() => void loadData(false)}
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="run-offline-case-btn"
+              disabled={runningOffline || (cacheStatus !== null && !cacheReady)}
+              onClick={() => void handleRunOfflineExample()}
+              className="dl-btn dl-btn-sm dl-btn-primary"
+            >
+              {runningOffline ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+              <span>{runningOffline ? '复算中…' : '离线运行已验证案例'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenReplicationLab}
+              className="dl-btn dl-btn-sm dl-btn-outline"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>自定义复算</span>
+            </button>
+          </div>
         </div>
-      </header>
+      )}
 
-      {/* Actionable local verified sample import when cache is missing or corrupted */}
+      {/* Slim Single-Line Collapsible Sample Import Strip (~38px by default) */}
       {cacheStatus && !cacheStatus.available && (
-        <div className="px-4 pt-3 shrink-0 space-y-2">
-          {cacheStatus.state === 'corrupted' && (
-            <StatusBanner variant="error" appearance="inline">
-              {cacheStatus.reason}
-            </StatusBanner>
+        <div
+          className="border-b shrink-0"
+          style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-wash-bg)' }}
+        >
+          <div className="px-4 py-1.5 min-h-[38px] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0 flex-1 text-[12px]">
+              <ShieldCheck
+                className="h-3.5 w-3.5 shrink-0"
+                style={{ color: cacheStatus.state === 'corrupted' ? 'var(--dl-status-err)' : 'var(--dl-text-muted)' }}
+              />
+              <span
+                className="truncate sm:whitespace-normal"
+                style={{ color: cacheStatus.state === 'corrupted' ? 'var(--dl-status-err)' : 'var(--dl-text-secondary)' }}
+              >
+                {cacheStatus.state === 'corrupted'
+                  ? cacheStatus.reason
+                  : '免模型离线样例尚未导入 · 支持本地校验公开 PDF/CSV 或直接使用自有文件'}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="toggle-sample-import-btn"
+                aria-expanded={importPanelOpen}
+                onClick={() => setImportPanelOpen((v) => !v)}
+                className="dl-btn dl-btn-sm dl-btn-outline"
+              >
+                <span>导入公开样例</span>
+                {importPanelOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenReplicationLab}
+                className="dl-btn dl-btn-sm dl-btn-ghost"
+              >
+                <span>自有 PDF/CSV</span>
+              </button>
+            </div>
+          </div>
+
+          {importPanelOpen && (
+            <div
+              className="px-4 pb-3 pt-2 border-t dl-fade-up"
+              style={{ borderColor: 'var(--dl-border-soft)' }}
+            >
+              <SampleCacheImportPanel
+                compact
+                cacheStatus={cacheStatus}
+                onImported={(next) => {
+                  setCacheStatus(next);
+                  setImportPanelOpen(false);
+                }}
+                onOpenCustomLab={onOpenReplicationLab}
+                onShowToast={onShowToast}
+              />
+            </div>
           )}
-          <SampleCacheImportPanel
-            compact
-            cacheStatus={cacheStatus}
-            onImported={(next) => setCacheStatus(next)}
-            onOpenCustomLab={onOpenReplicationLab}
-            onShowToast={onShowToast}
-          />
         </div>
       )}
 
@@ -398,36 +509,41 @@ export const ReplicationStudio: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Main Content Area */}
+      {/* Full-Height Hairline Master-Detail Workbench */}
       <div
         data-testid="replication-scroll"
-        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-4"
+        className="flex-1 min-h-0 flex flex-col overflow-hidden"
       >
         {loading && runs.length === 0 ? (
           <div className="h-full flex items-center justify-center gap-2 text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
             <Loader2 className="h-4 w-4 animate-spin" /> 正在加载项目复算记录…
           </div>
         ) : tab === 'compare' ? (
-          <main data-testid="compare-full-width-main" className="max-w-6xl mx-auto w-full min-w-0">
-            <ReplicationCompareView
-              projectId={effectivePid}
-              runs={runs}
-              researchRuns={researchRuns}
-              runIdA={compareIds[0]}
-              runIdB={compareIds[1]}
-              loading={compareLoading}
-              error={compareError}
-              result={compareResult}
-              onChangeRunA={(id) => setCompareIds(([, b]) => [id, b])}
-              onChangeRunB={(id) => setCompareIds(([a]) => [a, id])}
-              onSwapDirection={() => setCompareIds(([a, b]) => [b, a])}
-              onRunCompare={() => void runCompare(compareIds[0], compareIds[1])}
-              onInspectEvidence={handleInspectEvidence}
-            />
+          <main data-testid="compare-full-width-main" className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
+            <div className="max-w-6xl mx-auto w-full min-w-0">
+              <ReplicationCompareView
+                projectId={effectivePid}
+                runs={runs}
+                researchRuns={researchRuns}
+                runIdA={compareIds[0]}
+                runIdB={compareIds[1]}
+                loading={compareLoading}
+                error={compareError}
+                result={compareResult}
+                onChangeRunA={(id) => setCompareIds(([, b]) => [id, b])}
+                onChangeRunB={(id) => setCompareIds(([a]) => [a, id])}
+                onSwapDirection={() => setCompareIds(([a, b]) => [b, a])}
+                onRunCompare={() => void runCompare(compareIds[0], compareIds[1])}
+                onInspectEvidence={handleInspectEvidence}
+              />
+            </div>
           </main>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch min-w-0 min-h-[320px]">
-            <aside className="lg:col-span-4 lg:sticky lg:top-0 lg:max-h-[calc(100vh-145px)] lg:overflow-y-auto min-w-0 flex flex-col">
+          <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden min-w-0">
+            <aside
+              className="lg:w-[300px] lg:shrink-0 lg:h-full lg:overflow-y-auto border-b lg:border-b-0 lg:border-r min-w-0 max-h-[260px] lg:max-h-none overflow-y-auto"
+              style={{ borderColor: 'var(--dl-border)' }}
+            >
               <ReplicationHistoryList
                 runs={runs}
                 selectedId={selectedRun?.id || ''}
@@ -440,7 +556,7 @@ export const ReplicationStudio: React.FC<Props> = ({
               />
             </aside>
 
-            <main className="lg:col-span-8 min-w-0 flex flex-col">
+            <main className="flex-1 min-w-0 lg:h-full lg:overflow-y-auto px-4 py-4 lg:px-5 lg:py-4">
               <ReplicationRunDetail
                 projectId={effectivePid}
                 run={selectedRun}
