@@ -1,81 +1,136 @@
-# ProbeLab · 本地优先科研工作台
+# ProbeLab
 
-[下载 v1.0.0 安装包](https://github.com/Kyriejian/ProbeLab/releases/tag/v1.0.0) · [使用指南](docs/researcher-multiagent-guide.md) · [Windows 便携预发布版](https://github.com/Kyriejian/ProbeLab/releases/tag/v2.1.0-rc.3)
+Local-first desktop research workbench for numerical paper replication, multi-model collaboration, project tracking, and manuscript drafting. All state, transcripts, and workspace files stay on your machine.
 
-**ProbeLab** 把论文、数据表、复算结果和多角色评审放在同一项目里。你可以从论文中的一个数值出发，复算它，检查样本选择和舍入方式，再追溯每条结论引用的原始材料。
+[Releases (v1.0.0)](https://github.com/Kyriejian/ProbeLab/releases/tag/v1.0.0) · [Windows 便携预发布 (v2.1.0-rc.3)](https://github.com/Kyriejian/ProbeLab/releases/tag/v2.1.0-rc.3) · [使用指南](docs/researcher-multiagent-guide.md) · [License (Apache-2.0)](LICENSE)
 
-## 下载安装 · v1.0.0
+![ProbeLab 浅色主题：双路数值复算对话流、折叠工具步骤与对比表格](docs/images/probelab-workbench-light.png)
 
-选择对应的安装包即可使用，无需另外安装 Python 或 Node.js。Mac 用户可在苹果菜单的“关于本机”查看芯片类型。
+![ProbeLab 暗色主题：科研看板、就绪任务与盲审隔离卡片](docs/images/probelab-workbench-dark.png)
 
-| 系统 | 下载 | 安装方法 |
+*以上截图均在隔离临时数据目录与合成示例下截取，不含个人路径、真实密钥或私人会话。*
+
+---
+
+## 安装
+
+### 桌面安装包（v1.0.0）
+
+安装包自带运行环境，无需预装 Python 或 Node.js。
+
+| 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10 / 11 · x64 | [安装向导 .exe](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-Windows-x64-Setup.exe) | 双击运行，安装后从开始菜单打开 ProbeLab。 |
-| macOS · Apple 芯片（M 系列） | [Apple Silicon .dmg](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-macOS-arm64.dmg) | 打开磁盘映像，将 ProbeLab 拖入“应用程序”。 |
-| macOS · Intel | [Intel .dmg](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-macOS-x64.dmg) | 打开磁盘映像，将 ProbeLab 拖入“应用程序”。 |
-| Ubuntu / Debian · x86_64 | [Debian 安装包 .deb](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-Linux-amd64.deb) | 用系统的软件安装器打开，或在下载目录运行 `sudo apt install ./ProbeLab-1.0.0-Linux-amd64.deb`。 |
-| Fedora 等 RPM 系统 · x86_64 | [RPM 安装包 .rpm](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-Linux-x86_64.rpm) | 用系统的软件安装器打开，或在下载目录运行 `sudo dnf install ./ProbeLab-1.0.0-Linux-x86_64.rpm`。 |
+| Windows 10/11 x64 | [ProbeLab-1.0.0-Windows-x64-Setup.exe](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-Windows-x64-Setup.exe) | NSIS 用户级安装向导，免管理员权限 |
+| macOS Apple Silicon (arm64) | [ProbeLab-1.0.0-macOS-arm64.dmg](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-macOS-arm64.dmg) | 拖入 Applications |
+| macOS Intel (x64) | [ProbeLab-1.0.0-macOS-x64.dmg](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-macOS-x64.dmg) | 拖入 Applications |
+| Linux x86_64 (Debian/Ubuntu) | [ProbeLab-1.0.0-Linux-amd64.deb](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-Linux-amd64.deb) | `sudo apt install ./ProbeLab-1.0.0-Linux-amd64.deb` |
+| Linux x86_64 (Fedora/RHEL) | [ProbeLab-1.0.0-Linux-x86_64.rpm](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-Linux-x86_64.rpm) | `sudo dnf install ./ProbeLab-1.0.0-Linux-x86_64.rpm` |
 
-[校验文件 SHA256SUMS.txt](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/SHA256SUMS.txt) · [安装和卸载说明](https://github.com/Kyriejian/ProbeLab/blob/main/docs/installers.md)
+校验和：[SHA256SUMS.txt](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/SHA256SUMS.txt) · 路径与卸载：[docs/installers.md](docs/installers.md)
 
-> Windows 安装器未做代码签名。macOS 应用使用临时签名，未经 Apple 开发者签名和公证。Linux 安装包未做 GPG 签名。系统可能提示未知发布者或阻止启动，安装前请核对文件来源及 SHA-256。
+签名现状（如实说明）：
+- Windows 安装器**未做 Authenticode 代码签名**（首次运行可能出现 SmartScreen 提示）。
+- macOS 应用仅做 **ad-hoc 本地签名**，未经 Apple Developer ID 签名与公证（Gatekeeper 可能拦截）。
+- Linux `.deb` / `.rpm` **未做 GPG 签名**；当前 v1.0.0 未发布 `.AppImage`。
+- 升级或卸载前建议先备份用户数据目录（见 [docs/installers.md](docs/installers.md)），卸载默认保留数据。
 
-## 第一次使用
+### 从源码运行
 
-1. 启动 ProbeLab，工作台会在本机浏览器中打开。升级或更换版本前，请备份[用户数据目录](docs/installers.md)。
-2. 在 **文献复算 → 自定义复算** 导入自己的论文和 CSV 或 TSV 表格，选择 PCA 或 Pearson。也可以按[离线核查说明](docs/replication-offline-verification.md)准备公开样例。
-3. 离线复算无需模型密钥。若要使用多角色研究，请在设置中连接自己的推理服务。安装包不含模型权重、推理程序、云端额度或论文样本。
+环境要求：Python 3.11+（打包脚本使用 3.14）、Node.js 20+ 与 npm。
 
-## 从复算到研究结论
-
-| 你想核对什么 | 在哪里看 |
-| --- | --- |
-| 论文中的数字能否复算 | 在文献复算详情对比主算、独立核对和不同样本策略，查看原文页码、精度与差值。可导出离线核查包，或对比同项目的两次实验。 |
-| 哪条证据支持结论 | 在设置中配置主对话模型，从已核验的复算详情点击 **发起多角色证据研究**。展开条款，查看模型原判、数值核对与最终判定。点击证据编号即可检查出处及文件校验结果。 |
-| 缺证时系统做了什么 | 查看补证记录，分辨从原始数据重新计算和在现有证据中重新定位。系统只重做受影响的任务。遇到明确否决、预算用尽或没有新证据时停止，列出仍缺的材料。 |
-| 如何组织后续研究 | 用项目总控管理研究阶段，在方案编排和科研看板中配置任务依赖、并行执行与返工。在科研冲刺里核对验收条件，并通过论文工坊整理写作和图件。 |
-
-例如，公开样例的四列完整样本有 342 行，按全部列筛选后剩 333 行。两个结果对应不同的样本范围。复算能衡量这种差异，作者究竟采取了哪种处理方式仍需原始脚本等额外证据。
-
-### 逐条核验示例
-
-下图用新版规则只读复核一条历史记录。第 4 条的样本敏感性数值有出处，关于作者如何舍入的解释仍缺证据。界面保留原判，并把已核实部分和待补材料分开显示。
-
-![历史记录逐条复核，右侧展开已核实的部分与仍缺的材料](docs/images/g4-clause-review-replay.png)
-
-## 实测范围
-
-- 当前离线文献复算覆盖经校验的公开样例和自有数值表，支持 PCA 前两主成分累计解释率及 Pearson 相关系数。其他论文、模型训练和 GPU 环境需单独验证。
-- 本地 Qwen2.5-0.5B 在一次受控缺证测试中完成 10 次调用，补算了 333 行样本，随后定位已有证据并局部返工。模型仍会改写列名、引用不相关的证据。该次研究最终受阻，未写入已确认知识。请人工复核研究结论。
-- [v1.0.0 安装包验证](https://github.com/Kyriejian/ProbeLab/actions/runs/52483484787)覆盖 Windows 安装与卸载、两种 Mac 的磁盘映像挂载与应用启动、Ubuntu 上的 DEB 安装与卸载及 RPM 解包运行。RPM 尚未在 Fedora 上实装。
-- 旧版 Windows 便携包在开发机上使用独立数据目录和精简的 PATH 验证了解压、启动、离线复算及导出。多角色交互使用临时本机模拟服务验证。尚未在一台全新、无开发工具的 Windows 机器上验证。
-- 如需限制数据外发，请使用本机模型和 **纯本地隔离**。启用外部模型、工具或 MCP 服务前，请确认其数据处理方式和可访问的材料范围。
-
-## 使用与维护
-
-- [研究者多智能体与离线工作台指南](docs/researcher-multiagent-guide.md)
-- [离线复算与核查包说明](docs/replication-offline-verification.md)
-- [三平台安装包构建、数据位置与卸载](docs/installers.md)
-- [Windows 便携包构建和维护](docs/portable-windows-build.md)
-- [Apache-2.0 许可证](LICENSE) · [第三方组件声明](THIRD_PARTY_NOTICES.md)
-
-## 从源码运行
-
-后端需要 Python 3.11 或更高版本，前端需要 Node.js 20+ 和 npm。以下命令适用于 Windows PowerShell。本次打包使用 Python 3.14。
+**Windows (PowerShell)：**
 
 ```powershell
 git clone https://github.com/Kyriejian/ProbeLab.git
 Set-Location ProbeLab
+
 python -m venv backend\.venv
 .\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 npm --prefix frontend ci
+
+# 1) 前后端开发模式（后端 :8765 热重载 + Vite :5173）
+.\start.ps1 -Dev
+
+# 2) 生产构建并在桌面模式启动（也可直接双击 ProbeLab-Desktop.bat）
 npm --prefix frontend run build
-.\ProbeLab-Desktop.bat
+.\start.ps1 -Desktop
+
+# 3) 可选：Electron 原生桌面壳（desktop/）
+npm --prefix desktop install
+npm --prefix desktop start
 ```
 
-### 运行测试与构建便携包
+**macOS / Linux (bash)：**
 
-在仓库根目录打开新的 PowerShell 窗口。后端测试使用临时数据目录，不需要云端密钥。打包前请按[构建指南](docs/portable-windows-build.md)准备 PyInstaller 和前端构建产物。
+```bash
+git clone https://github.com/Kyriejian/ProbeLab.git
+cd ProbeLab
+
+python3 -m venv backend/.venv
+backend/.venv/bin/pip install -r backend/requirements.txt
+npm --prefix frontend ci
+
+# 开发模式（两个终端分别启动）
+cd backend && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8765 --reload
+npm --prefix frontend run dev
+
+# 生产构建后由后端托管前端
+npm --prefix frontend run build
+PROBELAB_FRONTEND_DIST="$(pwd)/frontend/dist" \
+  backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8765
+```
+
+---
+
+## 架构与模块
+
+```text
++--------------------+     HTTP / SSE      +---------------------------+
+| desktop/           |  ---------------->  | backend/ (FastAPI)        |
+| Electron 桌面壳     |                     |  - app/main.py            |
++--------------------+                     |  - app/agents/ (编排/复算) |
+                                           |  - app/storage.py (SQLite)|
++--------------------+     127.0.0.1       |  - app/files, terminal,   |
+| frontend/          |  <--------------->  |    sse, skills, media     |
+| React 19 + TS +    |                     +-------------+-------------+
+| Vite + Tailwind v4 |                                   |
++--------------------+                     +-------------v-------------+
+                                           | 本地数据目录 / workspaces/ |
+                                           | skills/ 内置科研技能       |
+                                           +---------------------------+
+```
+
+| 模块 | 职责 |
+| --- | --- |
+| `desktop/` | Electron 桌面外壳（`main.cjs`、`preload.cjs`、`electron-builder` 配置） |
+| `frontend/` | React 19 / TypeScript / Vite 工作台界面、Markdown/KaTeX/Mermaid 渲染、终端与 3D 预览 |
+| `backend/` | FastAPI 服务端、本地确定性复算引擎、多角色编排、证据核验与 SQLite 存储 |
+| `skills/` | 内置科研技能（文献调研、假说生成、论文复现、审稿、幻灯片、科研绘图） |
+| `scripts/` | Windows 便携包与三平台安装器构建、第三方许可证采集 |
+
+### 工作区与离线边界
+
+- **研究对话**：多模型/本机 CLI 切换、推理强度分段控制、工具调用折叠与实时流式输出。
+- **项目总控**：6 阶段流程管道、待审/已确认知识与证据复核、项目设定与跨会话注入开关。
+- **文献复算**：读取本地论文与 CSV/TSV，执行主算与独立核对双路计算并导出离线核查包（`.zip`）。
+- **科研工坊**：论文工坊（立项、图件、LaTeX/BibTeX、审稿校验）、方案编排、科研看板、科研冲刺、头脑风暴、科研绘图、技能中心、自主探索、定时任务。
+
+离线边界：
+- 文献复算与核查包导出**无需模型密钥，默认不联网**。
+- 对话模型、云端 API、外部 CLI 与 MCP 工具均需用户**显式配置**。安装包不包含模型权重、推理程序、API 额度或论文样本。
+- 实测范围：当前确定性离线复算支持 **PCA 前两主成分累计解释率** 与 **Pearson 相关系数**（例如公开企鹅样例 342 行四列完整样本 vs 333 行全列完整样本的差异核对）。
+
+### 逐条证据核验示例
+
+新版规则对历史记录执行只读复核，保留原判并拆分「已核实的部分」与「仍缺的材料」：
+
+![历史记录逐条复核，右侧展开已核实的部分与仍缺的材料](docs/images/g4-clause-review-replay.png)
+
+---
+
+## 开发、测试与打包
+
+### 后端测试（离线，临时数据目录）
 
 ```powershell
 $env:PROBELAB_DATA_DIR = Join-Path $env:TEMP ("probelab-test-" + [guid]::NewGuid())
@@ -85,18 +140,86 @@ try {
 } finally {
     Pop-Location
 }
-.\backend\.venv\Scripts\python.exe scripts\build_portable_win.py --version 2.1.0-rc.3
 ```
 
-### 项目结构
+### 前端构建
 
-| 目录 | 内容 |
-| --- | --- |
-| `backend/app/agents/` | 多角色调度、复算、证据核验、补证和独立复审 |
-| `backend/tests/` | 离线测试、浏览器验收和需要显式启动的模型实测 |
-| `frontend/src/` | React 工作台、科研看板、复算与证据详情 |
-| `skills/` | 内置科研技能 |
-| `scripts/` | Windows 打包和第三方许可采集 |
-| `docs/` | 操作指南与构建说明 |
+```bash
+npm --prefix frontend run build
+```
 
-开发模式下，本地配置、数据库和工作区存放在 `runtime/` 与 `workspaces/` 等本机目录。这些目录已在 `.gitignore` 中排除。提交改动前请另行检查自定义数据路径和导出文件。
+### 离线浏览器 UI 验收
+
+需要本机已安装 Playwright 与 Chromium/Edge：
+
+```bash
+python backend/tests/browser/smoke_ui_polish.py --strict --report --frontend-dist frontend/dist
+```
+
+### 打包
+
+```powershell
+# Windows 便携包（需先构建 frontend/dist 并在 venv 安装 PyInstaller）
+.\backend\.venv\Scripts\python.exe scripts\build_portable_win.py --version 2.1.0-rc.3
+
+# Electron Windows NSIS / Portable
+npm --prefix desktop run build:win
+```
+
+三平台安装器 CI 工作流（GitHub Actions `Build Cross-Platform Installers`）说明见 [docs/installers.md](docs/installers.md)；Windows 便携包维护见 [docs/portable-windows-build.md](docs/portable-windows-build.md)。
+
+---
+
+## 目录结构
+
+```text
+.
+├── backend/
+│   ├── app/
+│   │   ├── agents/        # 多角色编排、复算、证据核验与补证
+│   │   ├── files/         # 文件读写与工作区工具
+│   │   ├── media/         # 图像与导出辅助
+│   │   ├── presentation/  # 幻灯片与文档生成
+│   │   ├── skills/        # 技能加载与管理
+│   │   ├── sse/           # 流式事件推送
+│   │   ├── terminal/      # 内置终端会话
+│   │   ├── config.py
+│   │   ├── main.py
+│   │   └── storage.py
+│   └── tests/             # pytest 单元测试与 browser/ 验收脚本
+├── desktop/               # Electron 桌面外壳
+├── frontend/src/          # React 页面、组件与设计令牌
+├── skills/                # 内置科研技能定义
+├── scripts/               # 打包与许可证采集脚本
+├── docs/                  # 使用指南、离线核查与构建文档
+├── LICENSE
+└── THIRD_PARTY_NOTICES.md
+```
+
+---
+
+## 隐私与安全说明
+
+- 服务默认仅绑定回环地址 `127.0.0.1`，不向外部遥测上报数据。
+- 开发模式本地数据写入 `runtime/`、`workspaces/` 等目录，已加入 `.gitignore`。
+- 模型密钥与运行数据由用户自行管理；若需阻止数据离开本机，请仅连接本机推理服务（如 Ollama / llama.cpp）并启用「纯本地隔离」。
+- 使用外部 API、CLI Agent 或 MCP 前，请自行确认对方服务的数据处理政策与本地目录访问范围。
+- 模型输出仍可能出现列名改写、引用偏差或误判，关键结论应通过证据编号与原始脚本人工复核。
+
+## 相关文档
+
+- [研究者多智能体与离线工作台指南](docs/researcher-multiagent-guide.md)
+- [离线复算与核查包说明](docs/replication-offline-verification.md)
+- [三平台安装器构建与卸载](docs/installers.md)
+- [Windows 便携包构建与维护](docs/portable-windows-build.md)
+- [UI/UX 优化与设计规范](docs/ui-ux-optimization-plan.md)
+
+## 已知验证边界
+
+- [v1.0.0 安装包验证](https://github.com/Kyriejian/ProbeLab/actions/runs/52483484787) 覆盖 Windows 安装/卸载、macOS arm64/x64 DMG 启动、Ubuntu DEB 安装/卸载及 RPM 解包运行；RPM 尚未在 Fedora 实机安装。
+- 旧版便携包仅在带独立数据目录与精简 `PATH` 的开发机上做过解压/启动/离线复算检查，尚未在完全无开发工具的全新 Windows 机器上验证。
+- 一次受控小模型（本地 Qwen2.5-0.5B）缺证测试共执行 10 次调用，完成了 333 行补算与局部返工，但仍会出现列名改写和不相关引用，最终按规则受阻停止、未写入已确认知识。
+
+## License
+
+[Apache-2.0](LICENSE) · 第三方组件许可声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
