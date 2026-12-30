@@ -1,67 +1,88 @@
-# ProbeLab 跨平台原生安装器构建与验证指南（Windows / macOS / Linux）
+# ProbeLab 原生跨平台桌面客户端构建、签名与发布指南
 
-本文档面向维护者，说明如何通过 GitHub Actions 工作流 [`.github/workflows/installers.yml`](../.github/workflows/installers.yml) 或本地脚本在 **Windows x64**、**macOS（Apple Silicon / Intel）** 与 **Linux x86_64** 上构建、校验和冒烟测试 ProbeLab 原生安装包。
+本文档面向维护者与发布人员，说明如何使用 **Electron + 内嵌 PyInstaller 独立后端** 构建真正开箱即用、零系统 Python / Node.js 依赖、不依赖外部浏览器的跨平台原生桌面客户端安装包（Windows / macOS / Linux）。
+
+> **与旧版工作流的关系**：仓库中保留的 [`.github/workflows/installers.yml`](../.github/workflows/installers.yml) 为 v1.0.0 历史方案（PyInstaller + 打开系统浏览器）。新版原生桌面客户端使用 [`scripts/build_desktop.py`](../scripts/build_desktop.py) 与 [`.github/workflows/release-desktop.yml`](../.github/workflows/release-desktop.yml)。
 
 ---
 
-## 1. 目标产物与适用平台
+## 1. 架构概览
 
-默认版本对齐为 **`1.0.0`**（从工作流固定的源提交 `da3132a380e1af44846fb3593ee76a2203b80f99` 检出，在临时构建副本中将 UI、`/api/health`、启动器与安装包版本统一对齐为输入版本号，不修改主工作区既有业务代码与历史归档；说明 `v1.0.0` 与 `v2.1.0-rc.3` 应用源相同，版本号由发布标签决定）。
+- **主窗口（Electron 35 原生 `BrowserWindow`）**：全程在独立桌面窗口中渲染 ProbeLab UI；外部 `http(s)` 文档链接交由系统浏览器打开，应用本体绝不通过浏览器启动。
+- **内嵌独立后端（PyInstaller `--onedir`）**：打包态从 `process.resourcesPath/backend-bin/probelab-backend(.exe)` 启动独立后端进程，目标机器无需安装 Python 或 Node.js。
+- **回环动态端口与隔离数据目录**：自动向 OS 申请空闲 `127.0.0.1` 端口（不与本机 `8765` 冲突），将 `PROBELAB_DATA_DIR` 固定到用户级数据目录（卸载/升级保留数据，绝不写安装目录）。
+- **单实例锁与优雅启停**：重复双击图标唤醒已有窗口；窗口显示前呈现随系统深浅色切换的加载态；后端异常或超时显示中文诊断页（含日志路径、尾部日志与重试按钮）；退出时自动清理完整子进程树（Windows 使用 `taskkill /PID <pid> /T /F`，macOS/Linux 使用 `SIGTERM` + 超时 `SIGKILL`）。
+- **跨平台原生菜单与桥接**：macOS 提供完整 Edit/Window/Copy/Paste 快捷键，Windows/Linux 默认自动隐藏菜单栏；保持 `window.deeplabDesktop` 与 `window.probelabDesktop` 原生文件/目录选择 API 兼容。
 
-| 平台与架构 | CI Runner | 安装包文件名 | Actions Artifact 名称 | 安装形态 |
+---
+
+## 2. 产物矩阵与用户数据路径
+
+| 平台与架构 | CI Runner | 安装包文件名 | 默认用户数据目录 | 卸载行为 |
 | --- | --- | --- | --- | --- |
-| Windows x64 | `windows-2022` | `ProbeLab-1.0.0-Windows-x64-Setup.exe` | `installers-windows-x64` | NSIS per-user 安装向导（开始菜单 + 桌面快捷方式 + 卸载程序） |
-| macOS Apple Silicon (`arm64`) | `macos-15` | `ProbeLab-1.0.0-macOS-arm64.dmg` | `installers-macos-arm64` | 标准拖拽 DMG（`ProbeLab.app` + `Applications` 符号链接） |
-| macOS Intel (`x64`) | `macos-15-intel` | `ProbeLab-1.0.0-macOS-x64.dmg` | `installers-macos-x64` | 标准拖拽 DMG（`ProbeLab.app` + `Applications` 符号链接） |
-| Linux x86_64 (Debian/Ubuntu) | `ubuntu-22.04` | `ProbeLab-1.0.0-Linux-amd64.deb` | `installers-linux-x64` | 原生 `.deb`（`/opt/probelab`、`/usr/bin/probelab`、`.desktop`、图标） |
-| Linux x86_64 (Fedora/RHEL/openSUSE) | `ubuntu-22.04` | `ProbeLab-1.0.0-Linux-x86_64.rpm` | `installers-linux-x64` | 原生 `.rpm`（禁用 strip 与自动依赖剥离，保留完整 PyInstaller 载荷） |
+| Windows x64 | `windows-2022` | `ProbeLab-<ver>-Windows-x64-Setup.exe`（NSIS 安装向导）<br>`ProbeLab-<ver>-Windows-x64-Portable.exe`（免安装便携版） | `%APPDATA%\ProbeLab\data`（可通过 `PROBELAB_DATA_DIR` 覆盖） | 支持自定义安装目录、开始菜单/桌面快捷方式；卸载默认保留用户数据（`deleteAppDataOnUninstall: false`） |
+| macOS Apple Silicon (`arm64`) | `macos-15` | `ProbeLab-<ver>-macOS-arm64.dmg` | `~/Library/Application Support/ProbeLab/data` | 将 `ProbeLab.app` 移至废纸篓，保留用户数据 |
+| macOS Intel (`x64`) | `macos-15-intel` | `ProbeLab-<ver>-macOS-x64.dmg` | `~/Library/Application Support/ProbeLab/data` | 将 `ProbeLab.app` 移至废纸篓，保留用户数据 |
+| Linux x64 | `ubuntu-24.04` | `ProbeLab-<ver>-Linux-x64.AppImage`<br>`ProbeLab-<ver>-Linux-amd64.deb`<br>`ProbeLab-<ver>-Linux-x86_64.rpm` | `~/.config/ProbeLab/data` | 删除 AppImage 或 `dpkg -r` / `rpm -e`，保留用户数据 |
 
-> 每个 Actions Artifact 内均**扁平**仅放置对应安装包、`.sha256` 校验文件与简洁的 `smoke-<platform>.json` 冒烟结果，不包含源码树、构建缓存、用户配置、凭据或公开样例文件。
-
----
-
-## 2. 安装目录、用户数据路径与卸载行为
-
-所有平台的安装版均仅监听本机回环地址 **`http://127.0.0.1:<端口>`** 并使用系统浏览器打开工作台；程序目录按只读处理，**绝不向程序安装目录写入用户数据**。卸载程序仅移除 ProbeLab 安装文件与菜单入口，**默认完整保留用户研究数据**。
-
-| 平台 | 默认程序安装位置 | 默认用户数据目录（可通过 `PROBELAB_DATA_DIR` 或 `--data-dir` 覆盖） | 卸载方式与数据保留说明 |
-| --- | --- | --- | --- |
-| **Windows x64** | `%LOCALAPPDATA%\Programs\ProbeLab`（用户级，无需管理员权限） | `%LOCALAPPDATA%\ProbeLab\data` | 通过「应用和功能」或开始菜单 `Uninstall ProbeLab` 卸载；基于精确文件清单逐项删除（**不使用递归 `RMDir /r`**，不误删同目录无关文件），保留用户数据目录 |
-| **macOS (`arm64` / `x64`)** | `/Applications/ProbeLab.app`（由 DMG 拖入） | `~/Library/Application Support/ProbeLab`（若已存在历史 `~/.local/share/probelab` 则自动沿用） | 将 `/Applications/ProbeLab.app` 移至废纸篓即可卸载，保留用户数据目录 |
-| **Linux x86_64** | `/opt/probelab`（命令入口 `/usr/bin/probelab`） | `$XDG_DATA_HOME/probelab`（默认 `~/.local/share/probelab`） | `sudo dpkg -r probelab` / `sudo apt remove probelab` 或 `sudo dnf remove probelab` / `sudo rpm -e probelab`，保留用户数据目录 |
-
-> 目标机器无需预装 Python 或 Node.js；离线文献复算与核查包开箱可用，大模型推理服务（本机 `llama.cpp`/Ollama 或云端 API）仍为可选配置。
+桌面客户端运行日志位于 `<用户数据目录>/desktop-logs/probelab-desktop.log`。
 
 ---
 
-## 3. 签名与安全边界（如实声明）
+## 3. 本地构建与冒烟测试（`scripts/build_desktop.py`）
 
-本批构建脚本与工作流**不包含任何商用代码签名证书或 Apple 公证凭据**，亦**不关闭或绕过操作系统安全机制**：
+构建脚本只在临时副本中对齐版本号并执行打包，**绝不修改工作区源码或 `desktop/package.json` 版本号**，也不打包 `runtime/`、`.env`、个人配置、缓存、测试数据或 sourcemap（`.map`）。
 
-- **Windows x64**：`ProbeLab-1.0.0-Windows-x64-Setup.exe` **未做 Authenticode 代码签名**。首次运行可能触发 Windows SmartScreen 提示，用户应先核对发布页提供的 `.sha256` 校验和后再确认运行。
-- **macOS (`arm64` / `x64`)**：`ProbeLab.app` 仅执行 **`codesign --force --deep --sign -` 本地 ad-hoc 签名**（满足 Apple Silicon 原生执行要求），**未经过 Apple Developer ID 签名与 Apple 公证（Notarization）**。首次打开可能触发 Gatekeeper 提示，需用户按 macOS 标准系统设置放行。
-- **Linux (`.deb` / `.rpm`)**：安装包**未做 GPG 仓库签名**，安装前请先校验 `.sha256`。
+### 前置依赖
+- Python 3.11+（已安装 `backend/requirements.txt` 与 `pyinstaller`）
+- Node.js 20+ / npm
+
+### 常用命令
+
+```powershell
+# 完整构建当前平台桌面安装包并执行独立进程冒烟测试
+python scripts/build_desktop.py --platform windows --arch x64 --python <build-venv-python> --smoke
+
+# Windows 仅构建 NSIS 安装向导（跳过便携版）并复用已有 frontend/dist
+python scripts/build_desktop.py --platform windows --arch x64 --nsis-only --frontend-dist frontend/dist --python <build-venv-python> --smoke
+
+# Windows 本地自签名测试证书（需已安装 Windows SDK signtool.exe；明确标注 self_signed_test）
+python scripts/build_desktop.py --platform windows --arch x64 --nsis-only --self-sign --python <build-venv-python>
+
+# 仅对已构建的解包目录重跑独立冒烟校验（剥离 .venv / VIRTUAL_ENV / PYTHONPATH）
+python scripts/build_desktop.py --smoke-only --platform windows --arch x64 --out-dir dist-electron
+```
+
+构建完成后会在输出目录生成：
+- 对应平台安装包（`.exe` / `.dmg` / `.AppImage` / `.deb` / `.rpm`）
+- 每个安装包对应的 `.sha256` 与汇总 `SHA256SUMS.txt`
+- `build-manifest.json`（包含文件大小、SHA-256、真实签名状态 `signing_status`、许可证汇总与冒烟结果）
+- `smoke-desktop-<os>-<arch>.json`（若启用 `--smoke`）
 
 ---
 
-## 4. 构建脚本与目录结构
+## 4. 签名配置与诚实降级策略
 
-- [`scripts/installers/make_icons.py`](../scripts/installers/make_icons.py)：离线基于 Pillow 生成 `probelab-256.png`、`probelab-512.png`、`probelab.ico` 与 `probelab.icns`。
-- [`scripts/installers/collect_licenses.py`](../scripts/installers/collect_licenses.py)：跨平台从当前构建环境采集 CPython、PyInstaller、后端 Python 与前端非开发期依赖的真实上游许可证原文至 `THIRD_PARTY_LICENSES/`（不编造正文，不泄露宿主机路径）。
-- [`scripts/installers/build_app.py`](../scripts/installers/build_app.py)：复制干净源码副本、在副本内对齐发布版本号及最小跨平台兼容项、执行 `npm ci && npm run build` 与 PyInstaller 冻结、写入 `LICENSE` / `THIRD_PARTY_NOTICES.md` / `THIRD_PARTY_LICENSES/` 并做白名单审计。
-- [`scripts/installers/windows_installer.nsi`](../scripts/installers/windows_installer.nsi) & [`scripts/installers/package_windows.py`](../scripts/installers/package_windows.py)：生成精确卸载清单并调用 `makensis` 产出 Windows NSIS 安装向导。
-- [`scripts/installers/package_macos.py`](../scripts/installers/package_macos.py)：校验 Mach-O 架构（`lipo -archs`）、执行 ad-hoc 签名及校验、通过 `hdiutil` 生成标准拖拽 DMG。
-- [`scripts/installers/package_linux.py`](../scripts/installers/package_linux.py)：生成 `.desktop`、图标与 `/usr/bin/probelab`，分别通过 `dpkg-deb` 与 `rpmbuild`（关闭 strip 与 `AutoReqProv`）产出 `.deb` 和 `.rpm`。
-- [`scripts/installers/smoke_installed.py`](../scripts/installers/smoke_installed.py)：跨平台安装后离线冒烟脚本（独立临时 `PROBELAB_DATA_DIR`、随机 `127.0.0.1` 端口、不启用模型，校验 `--version`、`/api/health`、首页 HTML 与静态资源及干净退出，失败时输出完整日志）。
+工作流与打包脚本均遵循**零伪造签名**原则：仅在配置了对应正式凭据时执行官方签名并标注 `official_signed` / `official_notarized`；未配置时安全降级并在 `signing-manifest.json` 与 GitHub Release 正文中如实说明。
+
+| Secret 名称 | 用途 | 缺失时的行为 |
+| --- | --- | --- |
+| `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` | Windows Authenticode `.pfx` 证书与密码（使用 SHA-256 + DigiCert RFC3161 时间戳） | 标注 `unsigned`；首次启动可能触发 SmartScreen，请核对 `SHA256SUMS.txt` |
+| `MAC_CSC_LINK` / `MAC_CSC_KEY_PASSWORD` | macOS Developer ID Application 证书（启用 `hardenedRuntime` 与 `entitlements.mac.plist`） | 降级为 `codesign --force --deep --sign -` 规范 ad-hoc 签名并标注 `adhoc_macos` |
+| `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID` | macOS Apple 公证（Notarization，CI 在凭据齐全时自动安装 `@electron/notarize`） | 仅做签名不公证，标注 `official_signed` |
+| `GPG_PRIVATE_KEY` / `GPG_PASSPHRASE` | 对汇总 `SHA256SUMS.txt` 生成分离式签名 `SHA256SUMS.txt.asc` | 仅发布 `SHA256SUMS.txt` 与 GitHub Sigstore provenance |
+
+此外，**所有平台产物均默认启用 GitHub 官方 `actions/attest-build-provenance@v2`（Sigstore）供应链构建来源证明**，无需额外证书即可通过 `gh attestation verify` 核验。
 
 ---
 
-## 5. GitHub Actions 运行与验证步骤
+## 5. GitHub Actions 自动发布流程
 
-1. 在 GitHub 仓库 **Actions → Build Cross-Platform Installers** 手动触发 `workflow_dispatch`（工作流固定 `RELEASE_VERSION=1.0.0`，`APP_COMMIT=da3132a380e1af44846fb3593ee76a2203b80f99`）。
-2. 工作流权限限定为 `contents: read`，`actions/checkout` 设置 `persist-credentials: false`，不访问任何 Secrets，也不会自动创建或修改 Release。
-3. 4 个平台 Job 相互独立运行（单 Job 超时 `35` 分钟），任一失败可单独重跑：
-   - **Windows**：静默安装到含空格临时路径 → 验证开始菜单/桌面快捷方式与 `smoke_installed.py` → 静默卸载并验证用户数据与同目录无关文件均被保留。
-   - **macOS (`arm64` & `x64`)**：只读挂载 DMG → 验证 `Applications` 链接并复制 `.app` → 校验 `Info.plist`、`lipo -archs`、`codesign --verify --deep --strict` 与 `smoke_installed.py` → 卸载卷并清理。
-   - **Linux**：`dpkg -i` 安装 `.deb` → `desktop-file-validate` 与 `smoke_installed.py` → `dpkg -r` 验证数据保留；`rpm -qpi/-qpl` 核验 `.rpm` 后用 `rpm2cpio | cpio` 解包并运行解包后的 `/opt/probelab/ProbeLab` 执行 `smoke_installed.py`。
-4. 全部通过后，由维护者下载 4 个 `installers-*` Artifact，复核 `.sha256` 与 `smoke-*.json` 后再手工上传至对应 GitHub Release。
+[`.github/workflows/release-desktop.yml`](../.github/workflows/release-desktop.yml) 支持两种触发方式：
+
+1. **手动触发（`workflow_dispatch`）**：可指定 `version`（留空则读取 `desktop/package.json`）及是否 `publish_release`（默认 `false`，仅产出可下载的构建 Artifact）。
+2. **标签发布（`push` tag `v*`）**：自动剥离 `v` 前缀作为版本号，并行构建 4 平台安装包、逐平台运行独立冒烟测试与 Sigstore provenance 签名，汇总生成统一 `SHA256SUMS.txt`、`signing-manifest.json` 后自动创建/更新 GitHub Release。
+
+> **关于 `--self-sign`（仅限本地测试）**：`scripts/build_desktop.py --self-sign` 使用 PowerShell `New-SelfSignedCertificate` 创建临时自签名证书，导出公钥 `.cer` 供测试机显式导入信任后验证签名链路；它不被 Windows SmartScreen 默认信任，绝不可当作正式商用签名分发。
+
+> **关于 macOS 官方公证说明**：`afterSign.cjs` 针对无证书环境使用 `--force --deep --sign -` 做 ad-hoc 签名；启用官方 Developer ID 与公证后，若 Apple notarytool 对嵌套 PyInstaller 二进制提出严格签名顺序要求，建议结合 `electron-builder` 的 `mac.binaries` 配置显式由内而外签名并验证。

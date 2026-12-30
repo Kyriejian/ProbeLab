@@ -1,0 +1,417 @@
+name: Release Native Desktop Client
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (leave blank to read desktop/package.json)"
+        required: false
+        default: ""
+        type: string
+      publish_release:
+        description: "Create/update GitHub Release with all built desktop installers"
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - "v*"
+
+env:
+  PYTHONUTF8: "1"
+  NODE_OPTIONS: "--max-old-space-size=6144"
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Resolve Release Version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Determine version and tag
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == refs/tags/v* ]]; then
+            RAW="${GITHUB_REF_NAME}"
+            VER="${RAW#v}"
+            TAG="${RAW}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            VER="${{ inputs.version }}"
+            VER="${VER#v}"
+            TAG="v${VER}"
+          else
+            VER=$(node -p "require('./desktop/package.json').version")
+            TAG="v${VER}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved desktop release version: ${VER} (tag: ${TAG})"
+
+  windows-x64:
+    name: Desktop Windows x64 (NSIS + Portable)
+    needs: prepare
+    runs-on: windows-2022
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install backend build dependencies
+        shell: pwsh
+        run: |
+          python -m venv _build_venv
+          .\_build_venv\Scripts\python.exe -m pip install --upgrade pip
+          .\_build_venv\Scripts\python.exe -m pip install -r backend\requirements.txt pyinstaller
+
+      - name: Build, sign (if secret set), checksum, and smoke-test Windows desktop client
+        shell: pwsh
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          .\_build_venv\Scripts\python.exe scripts\build_desktop.py `
+            --version "${{ needs.prepare.outputs.version }}" `
+            --platform windows `
+            --arch x64 `
+            --out-dir _out_win `
+            --smoke
+
+      - name: Collect flat Windows release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path _assets_win | Out-Null
+          Get-ChildItem _out_win -File | Where-Object {
+            $_.Name -match '\.(exe|sha256)$' -or $_.Name -in @('build-manifest.json', 'smoke-desktop-windows-x64.json')
+          } | Copy-Item -Destination _assets_win
+
+      - name: Attest build provenance (Sigstore)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "_assets_win/*.exe"
+
+      - name: Upload Windows desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-x64
+          path: _assets_win/*
+          if-no-files-found: error
+          retention-days: 30
+
+  macos:
+    name: Desktop macOS (${{ matrix.arch }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install backend build dependencies
+        shell: bash
+        run: |
+          python3 -m venv _build_venv
+          ./_build_venv/bin/python -m pip install --upgrade pip
+          ./_build_venv/bin/python -m pip install -r backend/requirements.txt pyinstaller
+
+      - name: Install @electron/notarize when Apple credentials are configured
+        shell: bash
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [[ -n "$MAC_CSC_LINK" && -n "$APPLE_ID" && -n "$APPLE_APP_SPECIFIC_PASSWORD" && -n "$APPLE_TEAM_ID" ]]; then
+            npm --prefix desktop install --no-save --no-audit --no-fund @electron/notarize
+          else
+            echo "Apple notarization credentials not fully set; skipping @electron/notarize install."
+          fi
+
+      - name: Build, sign/ad-hoc sign, checksum, and smoke-test macOS desktop client
+        shell: bash
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          ./_build_venv/bin/python scripts/build_desktop.py \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --platform macos \
+            --arch "${{ matrix.arch }}" \
+            --out-dir _out_mac \
+            --smoke
+
+      - name: Collect flat macOS release assets
+        shell: bash
+        run: |
+          mkdir -p _assets_mac
+          find _out_mac -maxdepth 1 -type f \( -name '*.dmg' -o -name '*.sha256' -o -name 'build-manifest.json' -o -name 'smoke-desktop-macos-*.json' \) -exec cp {} _assets_mac/ \;
+
+      - name: Attest build provenance (Sigstore)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "_assets_mac/*.dmg"
+
+      - name: Upload macOS desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-${{ matrix.arch }}
+          path: _assets_mac/*
+          if-no-files-found: error
+          retention-days: 30
+
+  linux-x64:
+    name: Desktop Linux x64 (AppImage + deb + rpm)
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Linux packaging and headless smoke dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            rpm dpkg-dev squashfs-tools xvfb libgtk-3-0t64 libnss3 libnspr4 libasound2t64 libgbm1 libfuse2t64
+
+      - name: Install backend build dependencies
+        shell: bash
+        run: |
+          python3 -m venv _build_venv
+          ./_build_venv/bin/python -m pip install --upgrade pip
+          ./_build_venv/bin/python -m pip install -r backend/requirements.txt pyinstaller
+
+      - name: Build, checksum, and smoke-test Linux desktop client
+        shell: bash
+        env:
+          PROBELAB_SMOKE_ELECTRON_ARGS: "--no-sandbox"
+        run: |
+          xvfb-run -a ./_build_venv/bin/python scripts/build_desktop.py \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --platform linux \
+            --arch x64 \
+            --out-dir _out_linux \
+            --smoke
+
+      - name: Collect flat Linux release assets
+        shell: bash
+        run: |
+          mkdir -p _assets_linux
+          find _out_linux -maxdepth 1 -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.sha256' -o -name 'build-manifest.json' -o -name 'smoke-desktop-linux-x64.json' \) -exec cp {} _assets_linux/ \;
+
+      - name: Attest build provenance (Sigstore)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            _assets_linux/*.AppImage
+            _assets_linux/*.deb
+            _assets_linux/*.rpm
+
+      - name: Upload Linux desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-x64
+          path: _assets_linux/*
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Aggregate Checksums & Publish Release
+    needs: [prepare, windows-x64, macos, linux-x64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: _downloads
+
+      - name: Flatten installers, generate unified SHA256SUMS.txt & signing-manifest.json
+        shell: bash
+        run: |
+          mkdir -p _release
+          python3 - <<'PY'
+          import hashlib, json, shutil
+          from pathlib import Path
+
+          dl = Path("_downloads")
+          out = Path("_release")
+          manifests = []
+          installers = []
+
+          for sub in sorted(dl.iterdir()):
+              if not sub.is_dir():
+                  continue
+              bm = sub / "build-manifest.json"
+              if bm.is_file():
+                  manifests.append(json.loads(bm.read_text(encoding="utf-8")))
+              for f in sorted(sub.iterdir()):
+                  if not f.is_file():
+                      continue
+                  if f.suffix.lower() in {".exe", ".dmg", ".appimage", ".deb", ".rpm"}:
+                      dst = out / f.name
+                      shutil.copy2(f, dst)
+                      installers.append(dst)
+                  elif f.name.startswith("smoke-desktop-") and f.suffix == ".json":
+                      shutil.copy2(f, out / f.name)
+
+          sums = []
+          for p in sorted(installers, key=lambda x: x.name):
+              h = hashlib.sha256(p.read_bytes()).hexdigest()
+              sums.append(f"{h}  {p.name}")
+          (out / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
+
+          signing_manifest = {
+              "version": "${{ needs.prepare.outputs.version }}",
+              "tag": "${{ needs.prepare.outputs.tag }}",
+              "packaging": "electron-embedded-backend",
+              "provenance": "github-actions-sigstore-attestation",
+              "platforms": [
+                  {
+                      "platform": m.get("platform"),
+                      "arch": m.get("arch"),
+                      "signing_status": m.get("signing_status"),
+                      "signing_detail": m.get("signing_detail"),
+                      "artifacts": [a["name"] for a in m.get("artifacts", [])],
+                  }
+                  for m in manifests
+              ],
+          }
+          (out / "signing-manifest.json").write_text(
+              json.dumps(signing_manifest, indent=2, ensure_ascii=False) + "\n",
+              encoding="utf-8",
+          )
+
+          # Generate release body with honest per-platform signing status
+          rows = []
+          for p in signing_manifest["platforms"]:
+              arts = ", ".join(f"`{a}`" for a in p["artifacts"])
+              rows.append(f"| {p['platform']} ({p['arch']}) | {arts} | `{p['signing_status']}` | {p['signing_detail']} |")
+          body = "\n".join([
+              f"## ProbeLab Desktop {signing_manifest['tag']}",
+              "",
+              "原生跨平台 Electron 桌面客户端，内嵌独立后端引擎（零 Python / Node.js 依赖，不依赖外部浏览器打开）。",
+              "",
+              "### 安装包与签名状态（如实声明）",
+              "",
+              "| 平台 | 文件 | 签名状态 | 说明 |",
+              "| --- | --- | --- | --- |",
+              *rows,
+              "",
+              "### 供应链校验",
+              "- 全部安装包已通过 GitHub Actions 官方 `actions/attest-build-provenance@v2`（Sigstore）生成构建来源证明。",
+              "- 统一校验文件：`SHA256SUMS.txt`（若仓库配置了 `GPG_PRIVATE_KEY` 密钥，同时附带 `SHA256SUMS.txt.asc`）。",
+              "- 卸载或升级时默认保留用户数据目录（`%APPDATA%\\ProbeLab\\data` / `~/Library/Application Support/ProbeLab/data` / `~/.config/ProbeLab/data`）。",
+          ])
+          Path("_release_body.md").write_text(body + "\n", encoding="utf-8")
+          PY
+
+      - name: Optionally GPG-sign SHA256SUMS.txt
+        shell: bash
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          if [[ -n "$GPG_PRIVATE_KEY" ]]; then
+            printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+            if [[ -n "$GPG_PASSPHRASE" ]]; then
+              gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" --armor --detach-sign --output _release/SHA256SUMS.txt.asc _release/SHA256SUMS.txt
+            else
+              gpg --batch --yes --armor --detach-sign --output _release/SHA256SUMS.txt.asc _release/SHA256SUMS.txt
+            fi
+            echo "GPG signature created: _release/SHA256SUMS.txt.asc"
+          else
+            echo "GPG_PRIVATE_KEY not set; skipping detached GPG signature for SHA256SUMS.txt."
+          fi
+
+      - name: Upload unified release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-release-bundle-${{ needs.prepare.outputs.version }}
+          path: _release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish_release == true }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: "ProbeLab Desktop ${{ needs.prepare.outputs.tag }}"
+          body_path: _release_body.md
+          draft: false
+          prerelease: ${{ contains(needs.prepare.outputs.version, '-') }}
+          files: _release/*
