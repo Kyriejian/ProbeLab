@@ -242,9 +242,11 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
   const accLum = relativeLuminance(accRgb);
   const accentFg = accLum > 0.42 ? '#17181b' : '#ffffff';
 
-  // Resolve neutral surface layers (micro-grey sidebar + crisp canvas)
+  // Resolve neutral surface layers (outer canvas + floating rounded panes)
+  let canvas = '#efeff3';
   let bg = '#ffffff';
   let sidebar = '#f4f4f6';
+  let sidebarCard = '#ffffff';
   let card = '#ffffff';
   let popover = '#ffffff';
   let elevated = '#ffffff';
@@ -263,8 +265,10 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
 
   if (!isDark) {
     if (appearance.surface_tint === 'warm') {
+      canvas = '#ebe7de';
       bg = '#fbfaf6';
       sidebar = '#f2efe7';
+      sidebarCard = '#fffefb';
       card = '#ffffff';
       popover = '#ffffff';
       elevated = '#fffefb';
@@ -276,8 +280,10 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
       switchOff = '#d5cfc0';
       kbdBg = '#f2efe7';
     } else if (appearance.surface_tint === 'soft') {
+      canvas = '#eaedf3';
       bg = '#f8f9fb';
       sidebar = '#f0f2f6';
+      sidebarCard = '#ffffff';
       card = '#ffffff';
       popover = '#ffffff';
       elevated = '#ffffff';
@@ -290,8 +296,10 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
       kbdBg = '#f0f2f6';
     } else if (appearance.surface_tint === 'custom' && appearance.custom_bg) {
       const cRgb = hexToRgb(appearance.custom_bg);
+      canvas = mixRgb(cRgb, [0, 0, 0], 0.065);
       bg = appearance.custom_bg;
       sidebar = mixRgb(cRgb, [0, 0, 0], 0.04);
+      sidebarCard = mixRgb(cRgb, [255, 255, 255], 0.72);
       card = mixRgb(cRgb, [255, 255, 255], 0.6);
       popover = '#ffffff';
       elevated = '#ffffff';
@@ -304,14 +312,18 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
       kbdBg = mixRgb(cRgb, [0, 0, 0], 0.045);
     }
   } else {
+    canvas = '#111114';
+    sidebarCard = '#1d1d22';
     text = '#ededf1';
     textSecondary = '#b9b9c1';
     textMuted = '#8b8b94';
     hover = 'rgba(237, 237, 241, 0.06)';
     scrollbar = '#56565f';
     if (appearance.surface_tint === 'warm') {
+      canvas = '#100f0d';
       bg = '#1a1917';
       sidebar = '#151412';
+      sidebarCard = '#1c1b18';
       card = '#23211e';
       popover = '#272521';
       elevated = '#2a2824';
@@ -328,8 +340,12 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
       relativeLuminance(hexToRgb(appearance.custom_bg)) < 0.2
     ) {
       const cRgb = hexToRgb(appearance.custom_bg);
+      const isSoftDark =
+        appearance.preset === 'soft-dark' || appearance.custom_bg.trim().toLowerCase() === '#222226';
+      canvas = isSoftDark ? '#18181c' : mixRgb(cRgb, [0, 0, 0], 0.28);
       bg = appearance.custom_bg;
       sidebar = mixRgb(cRgb, [0, 0, 0], 0.12);
+      sidebarCard = isSoftDark ? '#24242a' : mixRgb(cRgb, [255, 255, 255], 0.03);
       card = mixRgb(cRgb, [255, 255, 255], 0.045);
       popover = mixRgb(cRgb, [255, 255, 255], 0.065);
       elevated = mixRgb(cRgb, [255, 255, 255], 0.08);
@@ -344,8 +360,10 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
       textMuted = '#96969f';
       scrollbar = '#5c5c66';
     } else {
+      canvas = '#111114';
       bg = '#1a1a1e';
       sidebar = '#16161a';
+      sidebarCard = '#1d1d22';
       card = '#232327';
       popover = '#26262b';
       elevated = '#28282e';
@@ -359,8 +377,10 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
     }
   }
 
+  root.style.setProperty('--dl-canvas', canvas);
   root.style.setProperty('--dl-bg', bg);
   root.style.setProperty('--dl-sidebar', sidebar);
+  root.style.setProperty('--dl-sidebar-card', sidebarCard);
   root.style.setProperty('--dl-card', card);
   root.style.setProperty('--dl-popover', popover);
   root.style.setProperty('--dl-elevated', elevated);

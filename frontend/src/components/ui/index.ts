@@ -23,3 +23,5 @@ export { SplitPaneHandle } from './SplitPaneHandle';
 export type { SplitPaneHandleProps } from './SplitPaneHandle';
 export { FilterBar } from './FilterBar';
 export type { FilterBarProps } from './FilterBar';
+export { WorkspaceChromeProvider, WorkspaceHeaderSlot, useWorkspaceChrome } from './WorkspaceChromeContext';
+export type { WorkspaceHeaderSlotProps } from './WorkspaceChromeContext';

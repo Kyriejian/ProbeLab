@@ -6,8 +6,10 @@
   --dl-reading-max-w: 820px;
 
   /* Neutral light canvas & hairline-first surface hierarchy */
+  --dl-canvas: #efeff3;
   --dl-bg: #ffffff;
   --dl-sidebar: #f4f4f6;
+  --dl-sidebar-card: #ffffff;
   --dl-card: #ffffff;
   --dl-popover: #ffffff;
   --dl-elevated: #ffffff;
@@ -68,8 +70,10 @@
 }
 
 .dark {
+  --dl-canvas: #111114;
   --dl-bg: #1a1a1e;
   --dl-sidebar: #16161a;
+  --dl-sidebar-card: #1d1d22;
   --dl-card: #232327;
   --dl-popover: #26262b;
   --dl-elevated: #28282e;
@@ -145,6 +149,73 @@ body {
   .dl-pill-quiet {
     background-color: var(--dl-hover);
     color: var(--dl-text-secondary);
+  }
+
+  /* Native floating multi-pane window shell (desktop md+: 6px canvas margin + 12px rounded cards) */
+  .dl-window-shell {
+    background-color: var(--dl-bg);
+    padding: 0;
+  }
+
+  .dl-sidebar-pane {
+    background-color: var(--dl-sidebar-card);
+  }
+
+  .dl-floating-pane {
+    background-color: var(--dl-bg);
+  }
+
+  @media (min-width: 768px) {
+    .dl-window-shell {
+      background-color: var(--dl-canvas);
+      padding: 6px;
+    }
+
+    .dl-sidebar-pane {
+      background-color: var(--dl-sidebar-card);
+      border: 1px solid var(--dl-border);
+      border-radius: 12px;
+    }
+
+    .dl-floating-pane {
+      background-color: var(--dl-bg);
+      border: 1px solid var(--dl-border);
+      border-radius: 12px;
+    }
+
+    .dark .dl-sidebar-pane,
+    .dark .dl-floating-pane {
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    }
+  }
+
+  /* Quiet 6px seam handle between floating rounded panes: invisible at rest, subtle bar on hover/focus */
+  .dl-pane-gap > [role="separator"] {
+    width: 6px;
+    margin-inline: 0;
+  }
+
+  .dl-pane-gap > [role="separator"] > span {
+    background-color: transparent !important;
+    height: 44% !important;
+    border-radius: 9999px;
+    transition: background-color 0.12s ease, width 0.12s ease;
+  }
+
+  .dl-pane-gap > [role="separator"]:hover > span,
+  .dl-pane-gap > [role="separator"]:focus-visible > span,
+  .dl-pane-gap > [role="separator"]:active > span {
+    background-color: var(--dl-border-strong) !important;
+    width: 2px !important;
+  }
+
+  /* Subtle neutral masks blending scrolled messages into topbar & composer */
+  .dl-chat-fade-top {
+    background: linear-gradient(to bottom, var(--dl-bg) 15%, transparent);
+  }
+
+  .dl-chat-fade-bottom {
+    background: linear-gradient(to top, var(--dl-bg) 28%, transparent);
   }
 }
 
