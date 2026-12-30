@@ -2,22 +2,29 @@
   "name": "probelab-desktop",
   "version": "2.1.0-rc.3",
   "private": true,
-  "description": "ProbeLab Scientific Research Agent — Electron Desktop Shell",
+  "description": "ProbeLab Scientific Research Agent — Native Cross-Platform Electron Desktop App",
+  "author": "ProbeLab Maintainers",
+  "license": "MIT",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "build:win": "electron-builder --win --x64"
+    "dist:win": "electron-builder --win --x64",
+    "dist:mac": "electron-builder --mac --dmg",
+    "dist:linux": "electron-builder --linux AppImage deb rpm --x64"
   },
   "devDependencies": {
     "electron": "^35.0.0",
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "com.probelab.research.agent",
-    "productName": "ProbeLab Research Agent",
+    "appId": "io.github.kyriejian.probelab",
+    "productName": "ProbeLab",
+    "copyright": "Copyright © 2026 ProbeLab Contributors",
+    "asar": true,
     "directories": {
-      "output": "../dist-electron"
+      "output": "../dist-electron",
+      "buildResources": "build"
     },
     "files": [
       "main.cjs",
@@ -26,27 +33,132 @@
     ],
     "extraResources": [
       {
-        "from": "../frontend/dist",
+        "from": "stage/backend-bin",
+        "to": "backend-bin"
+      },
+      {
+        "from": "stage/frontend-dist",
         "to": "frontend-dist"
       },
       {
-        "from": "../backend/app",
-        "to": "backend/app"
-      },
-      {
-        "from": "../backend/requirements.txt",
-        "to": "backend/requirements.txt"
-      },
-      {
-        "from": "../skills",
-        "to": "skills"
+        "from": "stage/legal",
+        "to": "legal"
       }
     ],
+    "afterSign": "afterSign.cjs",
     "win": {
+      "icon": "build/icon.ico",
       "target": [
-        "nsis",
-        "portable"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signtoolOptions": {
+        "rfc3161TimeStampServer": "http://timestamp.digicert.com",
+        "signingHashAlgorithms": [
+          "sha256"
+        ]
+      }
+    },
+    "nsis": {
+      "artifactName": "ProbeLab-${version}-Windows-${arch}-Setup.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "ProbeLab",
+      "uninstallDisplayName": "ProbeLab",
+      "deleteAppDataOnUninstall": false,
+      "differentialPackage": false
+    },
+    "portable": {
+      "artifactName": "ProbeLab-${version}-Windows-${arch}-Portable.${ext}"
+    },
+    "mac": {
+      "icon": "build/icon.icns",
+      "category": "public.app-category.education",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "entitlements.mac.plist",
+      "entitlementsInherit": "entitlements.mac.plist",
+      "minimumSystemVersion": "12.0",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "ProbeLab-${version}-macOS-${arch}.${ext}",
+      "extendInfo": {
+        "NSHighResolutionCapable": true
+      }
+    },
+    "dmg": {
+      "title": "ProbeLab ${version}",
+      "contents": [
+        {
+          "x": 130,
+          "y": 220
+        },
+        {
+          "x": 410,
+          "y": 220,
+          "type": "link",
+          "path": "/Applications"
+        }
       ]
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Science;Education",
+      "maintainer": "ProbeLab Maintainers <maintainers@probelab.local>",
+      "synopsis": "Offline-first scientific research desktop workbench",
+      "description": "ProbeLab native desktop client with an embedded local scientific backend. No system Python or Node.js required.",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "rpm",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "appImage": {
+      "artifactName": "ProbeLab-${version}-Linux-${arch}.${ext}"
+    },
+    "deb": {
+      "packageName": "probelab",
+      "artifactName": "ProbeLab-${version}-Linux-${arch}.${ext}"
+    },
+    "rpm": {
+      "packageName": "probelab",
+      "artifactName": "ProbeLab-${version}-Linux-${arch}.${ext}"
     }
   }
 }
