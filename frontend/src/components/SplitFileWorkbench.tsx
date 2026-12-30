@@ -219,7 +219,8 @@ export const SplitFileWorkbench: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
-  const [showTree, setShowTree] = useState(true);
+  const [showTree, setShowTree] = useState(false);
+  const treePrefRef = useRef<'auto' | 'open' | 'closed'>('auto');
   const [activeTab, setActiveTab] = useState<'preview' | 'changes' | 'terminal'>(initialTab);
   const [changes, setChanges] = useState<WorkspaceChangesResponse | null>(null);
   const [changesLoading, setChangesLoading] = useState(false);
@@ -272,6 +273,9 @@ export const SplitFileWorkbench: React.FC<Props> = ({
       const res = await api.listFiles(conversationId);
       setFiles(res.items);
       setCwd(res.cwd);
+      if (treePrefRef.current === 'auto') {
+        setShowTree(res.items.length > 0);
+      }
     } catch {
       // ignore
     }
@@ -420,9 +424,9 @@ export const SplitFileWorkbench: React.FC<Props> = ({
     <div className="h-full flex flex-col" style={{ background: 'var(--dl-bg)' }}>
       <input ref={uploadInputRef} type="file" className="hidden" onChange={handleUpload} />
 
-      {/* Minimal Dock Header */}
+      {/* Minimal Dock Header (locked to 42px to align with global stage top bar) */}
       <div
-        className="flex items-center justify-between gap-2 px-2.5 h-[var(--dl-header-h)] border-b shrink-0"
+        className="flex items-center justify-between gap-2 px-2.5 h-[42px] border-b shrink-0"
         style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-sidebar)' }}
       >
         <div className="flex items-center gap-1.5 min-w-0">
@@ -431,7 +435,11 @@ export const SplitFileWorkbench: React.FC<Props> = ({
             active={showTree}
             label={showTree ? '隐藏文件目录' : '显示文件目录'}
             icon={<PanelLeft className="h-4 w-4" />}
-            onClick={() => setShowTree((v) => !v)}
+            onClick={() => {
+              const next = !showTree;
+              treePrefRef.current = next ? 'open' : 'closed';
+              setShowTree(next);
+            }}
           />
           <SegmentedControl
             appearance="quiet"

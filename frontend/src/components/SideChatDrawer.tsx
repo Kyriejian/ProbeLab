@@ -94,63 +94,63 @@ export const SideChatDrawer: React.FC<Props> = ({
       className="w-[376px] max-w-[92vw] h-full shrink-0 border-l flex flex-col dl-slide-right"
       style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
     >
+      {/* Header (locked to 42px to align with global stage top bar) */}
       <div
-        className="px-4 py-3 border-b space-y-2 shrink-0"
+        className="h-[42px] px-3.5 border-b flex items-center justify-between gap-2 shrink-0"
         style={{ borderColor: 'var(--dl-border)' }}
+        title={`携带「${conversationTitle || '当前会话'}」上下文 · 不污染主实验流`}
       >
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-[14px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-              <MessageSquareDashed className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
-              <span>旁白追问</span>
-            </div>
-            <div className="text-[12px] truncate mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
-              携带「{conversationTitle || '当前会话'}」上下文 · 不污染主实验流
-            </div>
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
-            {turns.length > 0 && (
-              <IconButton
-                size="sm"
-                danger
-                label="清空旁白"
-                icon={<Trash2 className="h-3.5 w-3.5" />}
-                onClick={() => setTurns([])}
-              />
-            )}
+        <div className="flex items-center gap-1.5 min-w-0">
+          <MessageSquareDashed className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
+          <span className="text-[13.5px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
+            旁白追问
+          </span>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          {turns.length > 0 && (
             <IconButton
               size="sm"
-              label="关闭旁白 (Ctrl+Alt+S)"
-              icon={<X className="h-4 w-4" />}
-              onClick={onClose}
+              danger
+              label="清空旁白"
+              icon={<Trash2 className="h-3.5 w-3.5" />}
+              onClick={() => setTurns([])}
             />
-          </div>
+          )}
+          <IconButton
+            size="sm"
+            label="关闭旁白 (Ctrl+Alt+S)"
+            icon={<X className="h-4 w-4" />}
+            onClick={onClose}
+          />
         </div>
-        {poolOptions.length > 0 && (
-          <div className="flex items-center gap-2 text-[12px]">
-            <span className="shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
-              模型
-            </span>
-            <select
-              value={modelProfileId}
-              onChange={(e) => setModelProfileId(e.target.value)}
-              className="flex-1 h-[28px] rounded-lg border px-2 text-[12px] outline-none"
-              style={{
-                backgroundColor: 'var(--dl-card)',
-                borderColor: 'var(--dl-border)',
-                color: 'var(--dl-text)',
-              }}
-            >
-              <option value="primary">主对话模型 ({config?.chat.model || '默认'})</option>
-              {poolOptions.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name} ({m.model})
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
       </div>
+      {poolOptions.length > 0 && (
+        <div
+          className="px-3.5 py-2 border-b flex items-center gap-2 text-[12px] shrink-0"
+          style={{ borderColor: 'var(--dl-border-soft)' }}
+        >
+          <span className="shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+            模型
+          </span>
+          <select
+            value={modelProfileId}
+            onChange={(e) => setModelProfileId(e.target.value)}
+            className="flex-1 h-[28px] rounded-lg border px-2 text-[12px] outline-none"
+            style={{
+              backgroundColor: 'var(--dl-card)',
+              borderColor: 'var(--dl-border)',
+              color: 'var(--dl-text)',
+            }}
+          >
+            <option value="primary">主对话模型 ({config?.chat.model || '默认'})</option>
+            {poolOptions.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name} ({m.model})
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
         {turns.length === 0 ? (
