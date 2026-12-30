@@ -1,6 +1,6 @@
 # ProbeLab UI 交互界面优化方案与设计规范
 
-> 文档版本：v4.0（Phase 3：交互界面架构级重构——Alma 悬浮圆角多面板窗体、`WorkspaceHeaderSlot` 统一单顶栏、3 段式侧栏与全站 9 大工作室/工作台/设置中心新骨架；集成分支 `phase3/integrated`）
+> 文档版本：v4.0（Phase 3：交互界面架构级重构——原生悬浮圆角多面板窗体、`WorkspaceHeaderSlot` 统一单顶栏、3 段式侧栏与全站 9 大工作室/工作台/设置中心新骨架；集成分支 `phase3/integrated`）
 > 目标范围：`frontend/`、`docs/ui-ux-optimization-plan.md` 与 `backend/tests/browser/smoke_ui_polish.py` 架构护栏（Phase 2 已同步 `backend/app/config.py` 默认 `hero_slogan` 与 `splash_enabled = False`）
 
 ---
@@ -23,7 +23,7 @@
 
 ### 4. AI 生成感与营销/对标文案
 - **模板化视觉特效**：`SplashIntro.tsx` 的旋转星座与光晕、`RuntimeModelPicker.tsx` 的 11 颗 `✦` 星光与紫蓝霓虹渐变、局部 `#7c3aed` 霓虹强调色与徽标、多处 `backdrop-blur-*` 毛玻璃遮罩及 `hover:scale-*` 无意义缩放。
-- **戏仿/空泛营销文案**：残留 `Alma 级高频快捷键`、`ProbeLab × Alma Harness`、`Scientify × Novix Lifecycle`、`Traycer`、`论文工坊 2.0`、`AI 深度提炼`、`做你所想，严谨致知` 等表达。
+- **戏仿/空泛营销文案**：旧版曾残留外来产品对标词、混合品牌代号后缀及空泛营销表达（如 `论文工坊 2.0`、`AI 深度提炼`、`做你所想，严谨致知` 等）。
 - **魔法图标与术语混杂**：普通科研动作泛用 `Sparkles` / `Wand2`；`Pilot / Roam`、`Low / Med / High / Max`、`Lead Mode`、`Side Chat`、`Handoff` 等中英文混排。
 
 ### 5. 冗余交互、焦点冲突与原生弹窗割裂
@@ -68,7 +68,7 @@
 - 侧栏四大语义分组、设置中心二分、14 处 `window.confirm`/`prompt` 全面替换为 `useDialog()`、清理全部营销/竞品词、`Sparkles`/`Wand2`、`backdrop-blur-*`、`hover:scale-*`、`focus:ring-sky-*` 与 6 个旧版组件深色硬编码；
 - 建立首批 `components/ui/` 原语（`ConfirmDialog`、`EmptyState`、`StatusBanner`、`PageHeader`、`ErrorBoundary`）并完成 Round 3 独立审查签核。
 
-### Phase 2（L0–L4 全层深度对标 `yetone/alma` 改造与集成收口）
+### Phase 2（L0–L4 全层现代原生桌面工作台设计参考改造与集成收口）
 
 | 层级 / 模块 | 核心文件 | Phase 2 已落地深度改造 | 预期效果 |
 | --- | --- | --- | --- |
