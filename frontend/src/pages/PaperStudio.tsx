@@ -31,7 +31,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
-import { EmptyState, PageHeader, SegmentedControl, useDialog } from '../components/ui';
+import { EmptyState, SegmentedControl, WorkspaceHeaderSlot, useDialog } from '../components/ui';
 import type {
   BibVerificationEntry,
   PaperBibSearchHit,
@@ -121,6 +121,13 @@ export const PaperStudio: React.FC<Props> = ({
   const [activePaper, setActivePaper] = useState<PaperProject | null>(null);
   const [tab, setTab] = useState<StudioTab>('setup');
   const [loadingPapers, setLoadingPapers] = useState(false);
+  const [isNarrow, setIsNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 768 : false));
+
+  useEffect(() => {
+    const onResize = () => setIsNarrow(window.innerWidth < 768);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   // ---- Create New Manuscript Form ----
   const [creatingMode, setCreatingMode] = useState(false);
@@ -811,25 +818,18 @@ export const PaperStudio: React.FC<Props> = ({
     return out;
   }, [bibDraft]);
 
+  const isCreating = creatingMode || !activePaper;
+
   return (
-    <div className="h-full flex flex-col overflow-hidden" style={{ background: 'var(--dl-bg)' }}>
-      {/* Unified Compact Workbench Header */}
-      <PageHeader
-        size="compact"
-        icon={<BookOpen className="h-4 w-4" />}
-        title="论文工坊"
-        badge={
-          <span
-            className={`text-[11.5px] font-medium px-2 py-0.5 rounded-[5px] border shrink-0 ${privacyBadge.cls}`}
-          >
-            {privacyBadge.label}
-          </span>
-        }
-        actions={
-          <div className="flex items-center gap-1.5 min-w-0">
+    <div className="h-full flex flex-col overflow-hidden min-w-0" style={{ background: 'var(--dl-bg)' }}>
+      {/* Unified Global 42px Top Bar Slot (eliminates 3 stacked headers) */}
+      <WorkspaceHeaderSlot
+        leading={<BookOpen className="h-4 w-4" style={{ color: 'var(--dl-text-secondary)' }} />}
+        title={
+          papers.length > 0 ? (
             <select
               aria-label="切换论文项目"
-              value={creatingMode ? '__new__' : activePaper?.id || '__new__'}
+              value={isCreating ? '__new__' : activePaper?.id || '__new__'}
               onChange={(e) => {
                 if (e.target.value === '__new__') {
                   setCreatingMode(true);
@@ -838,24 +838,102 @@ export const PaperStudio: React.FC<Props> = ({
                   void openPaper(e.target.value);
                 }
               }}
-              className="h-7 rounded-md border px-2.5 text-[12.5px] max-w-[190px] sm:max-w-[230px] truncate whitespace-nowrap outline-none"
-              style={{
-                background: 'var(--dl-subtle)',
-                borderColor: 'var(--dl-border)',
-                color: 'var(--dl-text)',
-              }}
+              className="dl-interactive rounded-md px-1.5 py-0.5 text-[13.5px] font-medium bg-transparent hover:bg-[var(--dl-hover)] outline-none cursor-pointer max-w-[165px] sm:max-w-[230px] truncate"
+              style={{ color: 'var(--dl-text)' }}
             >
               {papers.map((p) => {
                 const shortTitle = p.title.length > 26 ? `${p.title.slice(0, 26)}…` : p.title;
                 return (
-                  <option key={p.id} value={p.id}>
+                  <option key={p.id} value={p.id} style={{ background: 'var(--dl-card)', color: 'var(--dl-text)' }}>
                     {shortTitle} ({p.figure_count ?? p.figures?.length ?? 0} 图)
                   </option>
                 );
               })}
-              <option value="__new__">+ 新建发表级论文项目…</option>
+              <option value="__new__" style={{ background: 'var(--dl-card)', color: 'var(--dl-text)' }}>
+                + 新建论文项目…
+              </option>
             </select>
+          ) : (
+            '论文工坊'
+          )
+        }
+        badge={
+          <span
+            className={`hidden lg:inline-flex text-[11.5px] font-medium px-2 py-0.5 rounded-[5px] border shrink-0 ${privacyBadge.cls}`}
+          >
+            {privacyBadge.label}
+          </span>
+        }
+        center={
+          !isCreating && activePaper ? (
+            <SegmentedControl<StudioTab>
+              size="sm"
+              ariaLabel="论文工坊流程步骤"
+              value={tab}
+              onChange={(next) => void switchTabSafe(next)}
+              options={[
+                { value: 'setup', label: '1. 立项' },
+                { value: 'figures', label: `2. 图件 (${activeFigures.length})` },
+                { value: 'write', label: '3. 写作' },
+                { value: 'audit', label: '4. 审稿' },
+              ]}
+            />
+          ) : undefined
+        }
+        actions={
+          !isNarrow ? (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowAddVenue(true)}
+                className="dl-btn dl-btn-sm dl-btn-outline shrink-0"
+                title="添加自定义会议或期刊模板"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>自定义会议/期刊</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatingMode(true);
+                  setNewTitle('');
+                  setNewNotes('');
+                  setTab('setup');
+                }}
+                className={`dl-btn dl-btn-sm shrink-0 ${isCreating ? 'dl-btn-outline' : 'dl-btn-primary'}`}
+                title="新建论文项目"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>新建论文</span>
+              </button>
+            </div>
+          ) : undefined
+        }
+      />
 
+      {/* Narrow-Screen Compact Wrapping Toolbar (< 768px) */}
+      {isNarrow && (
+        <div
+          className="px-3.5 py-2 border-b space-y-2 shrink-0"
+          style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-bg)' }}
+        >
+          {!isCreating && activePaper && (
+            <div className="overflow-x-auto no-scrollbar">
+              <SegmentedControl<StudioTab>
+                size="sm"
+                ariaLabel="论文工坊流程步骤"
+                value={tab}
+                onChange={(next) => void switchTabSafe(next)}
+                options={[
+                  { value: 'setup', label: '1. 立项' },
+                  { value: 'figures', label: `2. 图件 (${activeFigures.length})` },
+                  { value: 'write', label: '3. 写作' },
+                  { value: 'audit', label: '4. 审稿' },
+                ]}
+              />
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => {
@@ -864,195 +942,103 @@ export const PaperStudio: React.FC<Props> = ({
                 setNewNotes('');
                 setTab('setup');
               }}
-              className="dl-btn dl-btn-sm dl-btn-outline shrink-0"
-              title="新建论文项目"
+              className={`dl-btn dl-btn-sm ${isCreating ? 'dl-btn-outline' : 'dl-btn-primary'}`}
             >
               <Plus className="h-3.5 w-3.5" />
-              新建
+              <span>新建论文</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddVenue(true)}
+              className="dl-btn dl-btn-sm dl-btn-outline"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>自定义会议/期刊</span>
             </button>
           </div>
-        }
-        tabs={
-          !creatingMode && activePaper ? (
-            <div className="max-w-full overflow-x-auto no-scrollbar pb-1">
-              <SegmentedControl<StudioTab>
-                size="sm"
-                ariaLabel="论文工坊流程步骤"
-                value={tab}
-                onChange={(next) => void switchTabSafe(next)}
-                options={[
-                  { value: 'setup', label: '1. 立项与期刊', icon: <FileText className="h-3.5 w-3.5" /> },
-                  {
-                    value: 'figures',
-                    label: `2. 科研图件库 (${activeFigures.length})`,
-                    icon: <ImageIcon className="h-3.5 w-3.5" />,
-                  },
-                  { value: 'write', label: '3. 图文联合写作', icon: <FileCode2 className="h-3.5 w-3.5" /> },
-                  { value: 'audit', label: '4. 审稿与引文校验', icon: <Shield className="h-3.5 w-3.5" /> },
-                ]}
-              />
-            </div>
-          ) : undefined
-        }
-      />
+        </div>
+      )}
 
       {/* Main Content Area */}
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+      <div
+        className={`flex-1 min-h-0 ${
+          loadingPapers && !activePaper && !creatingMode
+            ? 'flex items-center justify-center'
+            : isCreating
+              ? 'flex flex-col overflow-y-auto lg:overflow-hidden'
+              : 'overflow-y-auto overflow-x-hidden'
+        }`}
+      >
         {loadingPapers && !activePaper && !creatingMode ? (
-          <div className="h-full flex items-center justify-center gap-2 text-[14px]" style={{ color: 'var(--dl-text-muted)' }}>
+          <div className="flex items-center justify-center gap-2 text-[14px]" style={{ color: 'var(--dl-text-muted)' }}>
             <Loader2 className="h-4 w-4 animate-spin" /> 加载论文工坊…
           </div>
-        ) : creatingMode || !activePaper ? (
-          /* ===================== CREATE NEW MANUSCRIPT VIEW ===================== */
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-5">
-            <div className="flex flex-wrap items-end justify-between gap-3">
+        ) : isCreating ? (
+          /* ===================== FULL-HEIGHT 2-COLUMN SPLIT CREATE WORKSHOP ===================== */
+          <form
+            id="new-paper-form"
+            onSubmit={handleCreatePaper}
+            className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[420px_1fr] lg:overflow-hidden"
+          >
+            {/* Left Column: Manuscript Basics & CTA */}
+            <div
+              className="lg:h-full lg:overflow-y-auto lg:border-r p-5 sm:p-6 flex flex-col gap-4 border-b lg:border-b-0"
+              style={{ borderColor: 'var(--dl-border)' }}
+            >
               <div className="space-y-1">
-                <h2 className="text-[20px] font-semibold tracking-tight" style={{ color: 'var(--dl-text)' }}>
+                <h2 className="text-[16px] font-semibold tracking-[-0.015em]" style={{ color: 'var(--dl-text)' }}>
                   新建发表级论文项目
                 </h2>
-                <p className="text-[13px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                  选择目标顶会 / 顶刊模板，建立持久化图件资产库，结合视觉读图、CSV 统计真相与独立审稿核验完成图文联合创作。
+                <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--dl-text-muted)' }}>
+                  填写主题并在右侧选定目标顶会/期刊，自动配置单双栏 LaTeX 规范并建立持久化图件资产库。
                 </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowAddVenue(true)}
-                className="dl-btn dl-btn-sm dl-btn-outline"
-              >
-                <Plus className="h-3.5 w-3.5" /> 添加自定义会议 / 期刊
-              </button>
-            </div>
-
-            <form onSubmit={handleCreatePaper} className="dl-card rounded-xl p-5 space-y-5">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="md:col-span-2 space-y-1.5">
-                  <label className="text-[13px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
-                    论文题目 / 研究主题 *
-                  </label>
-                  <input
-                    required
-                    value={newTitle}
-                    onChange={(e) => setNewTitle(e.target.value)}
-                    placeholder="例如：Physics-Informed Equivariant Graph Networks for Low-Overpotential Electrocatalysis"
-                    className="w-full rounded-lg border px-3 py-2 text-[14px] outline-none"
-                    style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-[13px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
-                    作者署名（匿名投稿保持默认）
-                  </label>
-                  <input
-                    value={newAuthors}
-                    onChange={(e) => setNewAuthors(e.target.value)}
-                    className="w-full rounded-lg border px-3 py-2 text-[13.5px] outline-none"
-                    style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                  />
-                </div>
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-[13px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
-                  研究背景、核心方法与主要定量亮点（可选，供图文联合写作与核验参考）
+                <label className="text-[12.5px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                  论文题目 / 研究主题 *
                 </label>
-                <textarea
-                  rows={3}
-                  value={newNotes}
-                  onChange={(e) => setNewNotes(e.target.value)}
-                  placeholder="简要描述实验设计、基线方法或关键发现…"
-                  className="w-full rounded-lg border px-3 py-2 text-[13.5px] outline-none resize-none"
+                <input
+                  required
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder="例如：Physics-Informed Equivariant Graph Networks…"
+                  className="w-full rounded-lg border px-3 py-2 text-[13.5px] outline-none focus:border-[var(--dl-border-strong)]"
                   style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                 />
               </div>
 
-              {/* Venue Picker */}
-              <div className="space-y-3 pt-1">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                    目标学术会议 / 期刊（自动配置单栏/双栏 LaTeX 规范）
-                  </div>
-                  <div className="relative w-full sm:w-60">
-                    <Search className="h-3.5 w-3.5 absolute left-3 top-2.5" style={{ color: 'var(--dl-text-muted)' }} />
-                    <input
-                      value={venueQuery}
-                      onChange={(e) => setVenueQuery(e.target.value)}
-                      placeholder="搜索 ACL / CVPR / Nature / JACS…"
-                      className="w-full rounded-lg border pl-8 pr-3 py-1.5 text-[13px] outline-none"
-                      style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-nowrap overflow-x-auto no-scrollbar gap-1.5 pb-0.5">
-                  {disciplines.map((d) => {
-                    const active = selectedDiscipline === d;
-                    return (
-                      <button
-                        key={d}
-                        type="button"
-                        onClick={() => setSelectedDiscipline(d)}
-                        className="rounded-md px-2.5 py-1 text-[12px] whitespace-nowrap shrink-0 transition"
-                        style={{
-                          background: active ? 'var(--dl-accent-soft)' : 'var(--dl-wash-bg)',
-                          color: active ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
-                          fontWeight: active ? 600 : 400,
-                        }}
-                      >
-                        {d === 'All disciplines' ? '全部学科' : d}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div
-                  className="dl-hairline-list rounded-lg max-h-[300px] overflow-y-auto px-3"
-                  style={{ background: 'var(--dl-wash-bg)' }}
-                >
-                  {venues.map((v) => {
-                    const active = newVenueId === v.id;
-                    const countdown = formatVenueCountdown(v);
-                    return (
-                      <button
-                        key={v.id}
-                        type="button"
-                        onClick={() => setNewVenueId(v.id)}
-                        className="w-full text-left py-2.5 px-2 -mx-2 rounded-md transition flex items-center justify-between gap-3 hover:bg-[var(--dl-hover)]"
-                        style={{
-                          background: active ? 'var(--dl-accent-soft)' : 'transparent',
-                        }}
-                      >
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="font-semibold text-[13.5px] truncate" style={{ color: 'var(--dl-text)' }}>
-                              {v.short_name}
-                            </span>
-                            {active && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-accent)' }} />}
-                            <span className="dl-pill-quiet text-[11.5px] px-1.5 py-0.5 rounded-[5px] shrink-0">
-                              {(v.columns ?? 2) >= 2 ? '双栏' : '单栏'}
-                            </span>
-                          </div>
-                          <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-secondary)' }}>
-                            {v.name}
-                          </div>
-                        </div>
-                        <div className="flex flex-col items-end gap-0.5 shrink-0 text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                          <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                            <Calendar className="h-3 w-3 shrink-0" />
-                            {v.deadline_label}
-                          </span>
-                          {countdown && (
-                            <span className={countdown.expired ? 'dl-pill-quiet px-1.5 py-0.5 rounded-[5px] text-[11.5px]' : 'dl-tabular'}>
-                              {countdown.label}
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="space-y-1.5">
+                <label className="text-[12.5px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                  作者署名
+                </label>
+                <input
+                  value={newAuthors}
+                  onChange={(e) => setNewAuthors(e.target.value)}
+                  placeholder="匿名投稿保持默认"
+                  className="w-full rounded-lg border px-3 py-2 text-[13px] outline-none focus:border-[var(--dl-border-strong)]"
+                  style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                />
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t" style={{ borderColor: 'var(--dl-border)' }}>
+              <div className="space-y-1.5">
+                <label className="text-[12.5px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                  研究背景与核心亮点（可选）
+                </label>
+                <textarea
+                  rows={4}
+                  value={newNotes}
+                  onChange={(e) => setNewNotes(e.target.value)}
+                  placeholder="简要描述实验设计、基线方法或关键定量发现…"
+                  className="w-full rounded-lg border px-3 py-2 text-[13px] outline-none resize-none focus:border-[var(--dl-border-strong)]"
+                  style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[12.5px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                  创作模式
+                </div>
                 <SegmentedControl<'draft' | 'adapt'>
                   size="sm"
                   mode="radiogroup"
@@ -1064,29 +1050,176 @@ export const PaperStudio: React.FC<Props> = ({
                     { value: 'adapt', label: '跨会场改排' },
                   ]}
                 />
+              </div>
 
-                <div className="flex items-center gap-2">
-                  {activePaper && (
-                    <button
-                      type="button"
-                      onClick={() => setCreatingMode(false)}
-                      className="dl-btn dl-btn-outline"
-                    >
-                      返回当前项目
-                    </button>
-                  )}
+              {activeVenueObj && (
+                <div
+                  className="rounded-lg border px-3 py-2.5 space-y-0.5 text-[12px]"
+                  style={{ borderColor: 'var(--dl-border-soft)', background: 'var(--dl-wash-bg)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                      已选：{activeVenueObj.short_name}
+                    </span>
+                    <span className="dl-pill-quiet text-[11.5px] px-1.5 py-0.5 rounded-[5px] shrink-0">
+                      {(activeVenueObj.columns ?? 2) >= 2 ? '双栏' : '单栏'}
+                    </span>
+                  </div>
+                  <div className="truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                    {activeVenueObj.name}
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-2 lg:mt-auto flex flex-col gap-2">
+                <button
+                  type="submit"
+                  disabled={creating || !newTitle.trim()}
+                  className="dl-btn dl-btn-primary w-full h-[34px] disabled:opacity-45"
+                >
+                  {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                  <span>创建论文项目并上传图件</span>
+                </button>
+                {activePaper && (
                   <button
-                    type="submit"
-                    disabled={creating || !newTitle.trim()}
-                    className="dl-btn dl-btn-primary disabled:opacity-45"
+                    type="button"
+                    onClick={() => setCreatingMode(false)}
+                    className="dl-btn dl-btn-ghost w-full"
                   >
-                    {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-                    创建论文项目并上传图件
+                    返回当前项目
                   </button>
+                )}
+              </div>
+            </div>
+
+            {/* Right Column: Full-Height Venue Directory */}
+            <div className="flex-1 min-w-0 min-h-[360px] lg:min-h-0 flex flex-col overflow-hidden">
+              <div
+                className="px-4 sm:px-5 pt-4 pb-3 border-b space-y-2.5 shrink-0"
+                style={{ borderColor: 'var(--dl-border-soft)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-baseline gap-2 min-w-0">
+                    <span className="text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                      目标学术会议 / 期刊目录
+                    </span>
+                    <span className="text-[11.5px] dl-tabular shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+                      {venues.length} 个模板
+                    </span>
+                  </div>
+                  <div
+                    className="flex items-center gap-1.5 rounded-lg border px-2.5 h-[30px] w-full sm:w-60 focus-within:border-[var(--dl-border-strong)]"
+                    style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
+                  >
+                    <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+                    <input
+                      value={venueQuery}
+                      onChange={(e) => setVenueQuery(e.target.value)}
+                      placeholder="搜索 ACL / CVPR / Nature…"
+                      className="dl-input-bare flex-1 bg-transparent text-[12.5px] outline-none min-w-0"
+                      style={{ color: 'var(--dl-text)' }}
+                    />
+                    {venueQuery && (
+                      <button
+                        type="button"
+                        aria-label="清空搜索"
+                        onClick={() => setVenueQuery('')}
+                        className="p-0.5 rounded hover:bg-[var(--dl-hover)]"
+                        style={{ color: 'var(--dl-text-muted)' }}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Single-row discipline filter strip with soft right fade */}
+                <div className="relative">
+                  <div className="flex flex-nowrap overflow-x-auto no-scrollbar gap-1.5 pr-10 pb-0.5">
+                    {disciplines.map((d) => {
+                      const active = selectedDiscipline === d;
+                      return (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => setSelectedDiscipline(d)}
+                          className="rounded-md px-2.5 h-[26px] text-[12px] whitespace-nowrap shrink-0 transition"
+                          style={{
+                            background: active ? 'var(--dl-sel)' : 'transparent',
+                            color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                            fontWeight: active ? 500 : 400,
+                          }}
+                        >
+                          {d === 'All disciplines' ? '全部学科' : d}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute right-0 top-0 bottom-0 w-10"
+                    style={{ background: 'linear-gradient(to left, var(--dl-bg), transparent)' }}
+                  />
                 </div>
               </div>
-            </form>
-          </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-1">
+                {venues.length === 0 ? (
+                  <div className="py-12 flex items-center justify-center">
+                    <EmptyState
+                      compact
+                      title="未找到匹配的会议或期刊"
+                      description="请尝试更换关键词，或点击右上角「自定义会议/期刊」添加模板。"
+                    />
+                  </div>
+                ) : (
+                  <div className="dl-hairline-list">
+                    {venues.map((v) => {
+                      const active = newVenueId === v.id;
+                      const countdown = formatVenueCountdown(v);
+                      return (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => setNewVenueId(v.id)}
+                          className="w-full text-left py-2.5 px-2.5 rounded-md transition flex items-center justify-between gap-3 hover:bg-[var(--dl-hover)]"
+                          style={{
+                            background: active ? 'var(--dl-sel)' : 'transparent',
+                          }}
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="font-semibold text-[13px] truncate" style={{ color: 'var(--dl-text)' }}>
+                                {v.short_name}
+                              </span>
+                              {active && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-accent)' }} />}
+                              <span className="dl-pill-quiet text-[11.5px] px-1.5 py-0.5 rounded-[5px] shrink-0">
+                                {(v.columns ?? 2) >= 2 ? '双栏' : '单栏'}
+                              </span>
+                            </div>
+                            <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-secondary)' }}>
+                              {v.name}
+                            </div>
+                          </div>
+                          <div className="flex flex-col items-end gap-0.5 shrink-0 text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                              <Calendar className="h-3 w-3 shrink-0" />
+                              {v.deadline_label}
+                            </span>
+                            {countdown && (
+                              <span className={countdown.expired ? 'dl-pill-quiet px-1.5 py-0.5 rounded-[5px] text-[11.5px]' : 'dl-tabular'}>
+                                {countdown.label}
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </form>
         ) : tab === 'setup' ? (
           /* ===================== TAB 1: SETUP & VENUE ===================== */
           <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-5">

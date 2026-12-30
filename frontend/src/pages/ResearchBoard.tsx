@@ -18,7 +18,7 @@ import type {
   ReadyPreviewResponse,
   ResearchBoardItem,
 } from '../types';
-import { EmptyState, IconButton, SegmentedControl, StatusBanner } from '../components/ui';
+import { EmptyState, IconButton, SegmentedControl, StatusBanner, WorkspaceHeaderSlot } from '../components/ui';
 import { BoardCardView } from '../components/board/BoardCardView';
 import { RunReadyModal } from '../components/board/RunReadyModal';
 
@@ -572,20 +572,16 @@ export const ResearchBoard: React.FC<Props> = ({
       className="h-full flex flex-col overflow-hidden min-w-0"
       style={{ backgroundColor: 'var(--dl-bg)' }}
     >
-      {/* Single-line compact Board Header */}
-      <header
-        data-testid="board-header"
-        className="h-11 px-4 border-b flex items-center justify-between gap-2 shrink-0"
-        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-bg)' }}
-      >
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <KanbanSquare className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
-          {boards.length > 0 ? (
+      {/* Unified Global 42px Top Bar Slot (eliminates double header) */}
+      <WorkspaceHeaderSlot
+        leading={<KanbanSquare className="h-4 w-4" style={{ color: 'var(--dl-text-secondary)' }} />}
+        title={
+          boards.length > 0 ? (
             <select
               aria-label="选择科研看板"
               value={activeBoard?.id || ''}
               onChange={(e) => setActiveBoardId(e.target.value)}
-              className="dl-interactive rounded-md px-1.5 py-1 text-[13.5px] font-semibold bg-transparent hover:bg-[var(--dl-hover)] outline-none cursor-pointer max-w-[260px] min-w-0 truncate"
+              className="dl-interactive rounded-md px-1.5 py-0.5 text-[13.5px] font-medium bg-transparent hover:bg-[var(--dl-hover)] outline-none cursor-pointer max-w-[165px] sm:max-w-[260px] min-w-0 truncate"
               style={{ color: 'var(--dl-text)' }}
             >
               {boards.map((b) => (
@@ -595,140 +591,231 @@ export const ResearchBoard: React.FC<Props> = ({
               ))}
             </select>
           ) : (
-            <span className="text-[13.5px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
-              科研看板
-            </span>
-          )}
-
-          {activeBoard && (
-            <span
-              data-testid="board-concurrency-badge"
-              title="仅限当前本机单服务实例内同项目并发占位（覆盖看板与方案编排入口）"
-              className="dl-pill-quiet hidden sm:inline-flex items-center gap-1 text-[11.5px] px-2 h-5 rounded-full shrink-0 dl-tabular"
-            >
-              <span>并发 {activeCount}/{maxParallel}</span>
-            </span>
-          )}
-
-          {activeBoard?.source_plan_id && onOpenPlan && (
-            <button
-              type="button"
-              onClick={() => onOpenPlan(activeBoard.source_plan_id!)}
-              className="dl-pill-quiet dl-interactive hidden md:inline-flex items-center gap-1 text-[11.5px] px-2 h-5 rounded-full hover:bg-[var(--dl-sel)] shrink-0"
-            >
-              <FileCheck2 className="h-3 w-3 shrink-0" />
-              <span>方案 v{activeBoard.source_plan_version || 1}</span>
-            </button>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            data-testid="open-run-ready-btn"
-            disabled={!activeBoard}
-            onClick={handleOpenRunReady}
-            className="dl-btn dl-btn-sm dl-btn-primary"
-          >
-            <Play className="h-3.5 w-3.5 shrink-0" />
-            <span>运行就绪任务{readyCount > 0 ? ` (${readyCount})` : ''}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setAddingOpen((v) => !v);
-              setCreatingBoard(false);
-            }}
-            disabled={!activeBoard}
-            className="dl-btn dl-btn-sm dl-btn-outline hidden sm:inline-flex"
-          >
-            <Plus className="h-3.5 w-3.5 shrink-0" />
-            <span>新增卡片</span>
-          </button>
-
-          <div ref={moreMenuRef} className="relative">
-            <IconButton
-              icon={<MoreHorizontal className="h-4 w-4" />}
-              label="更多看板操作"
-              variant="ghost"
-              size="sm"
-              active={moreMenuOpen}
-              onClick={() => setMoreMenuOpen((v) => !v)}
-            />
-            {moreMenuOpen && (
-              <div
-                role="menu"
-                aria-label="更多看板操作"
-                className="dl-popover absolute right-0 top-full mt-1 w-44 py-1 z-30"
+            '科研看板'
+          )
+        }
+        badge={
+          activeBoard ? (
+            <div className="hidden sm:inline-flex items-center gap-1.5 shrink-0">
+              <span
+                data-testid="board-concurrency-badge"
+                title="仅限当前本机单服务实例内同项目并发占位（覆盖看板与方案编排入口）"
+                className="dl-pill-quiet inline-flex items-center gap-1 text-[11.5px] px-2 h-5 rounded-full shrink-0 dl-tabular"
               >
+                <span>并发 {activeCount}/{maxParallel}</span>
+              </span>
+              {activeBoard.source_plan_id && onOpenPlan && (
                 <button
                   type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    setCreatingBoard(true);
-                    setAddingOpen(false);
-                  }}
-                  className="dl-interactive w-full flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
-                  style={{ color: 'var(--dl-text)' }}
+                  onClick={() => onOpenPlan(activeBoard.source_plan_id!)}
+                  className="dl-pill-quiet dl-interactive hidden lg:inline-flex items-center gap-1 text-[11.5px] px-2 h-5 rounded-full hover:bg-[var(--dl-sel)] shrink-0"
                 >
-                  <Plus className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
-                  <span>新建看板</span>
+                  <FileCheck2 className="h-3 w-3 shrink-0" />
+                  <span>方案 v{activeBoard.source_plan_version || 1}</span>
                 </button>
-                {activeBoard && (
+              )}
+            </div>
+          ) : undefined
+        }
+        actions={
+          !isNarrow ? (
+            <div className="flex items-center gap-1.5 shrink-0" data-dl-popover-anchor>
+              <button
+                type="button"
+                data-testid="open-run-ready-btn"
+                disabled={!activeBoard}
+                onClick={handleOpenRunReady}
+                className="dl-btn dl-btn-sm dl-btn-primary"
+              >
+                <Play className="h-3.5 w-3.5 shrink-0" />
+                <span>运行就绪任务{readyCount > 0 ? ` (${readyCount})` : ''}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAddingOpen((v) => !v);
+                  setCreatingBoard(false);
+                }}
+                disabled={!activeBoard}
+                className="dl-btn dl-btn-sm dl-btn-outline"
+              >
+                <Plus className="h-3.5 w-3.5 shrink-0" />
+                <span>新增卡片</span>
+              </button>
+
+              <div ref={moreMenuRef} className="relative">
+                <IconButton
+                  icon={<MoreHorizontal className="h-4 w-4" />}
+                  label="更多看板操作"
+                  variant="ghost"
+                  size="sm"
+                  active={moreMenuOpen}
+                  onClick={() => setMoreMenuOpen((v) => !v)}
+                />
+                {moreMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="更多看板操作"
+                    className="dl-popover absolute right-0 top-full mt-1 w-44 py-1 z-50"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setCreatingBoard(true);
+                        setAddingOpen(false);
+                      }}
+                      className="dl-interactive w-full flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
+                      style={{ color: 'var(--dl-text)' }}
+                    >
+                      <Plus className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+                      <span>新建看板</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!activeBoard || gathering}
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void handleGather();
+                      }}
+                      className="dl-interactive w-full flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)] disabled:opacity-45"
+                      style={{ color: 'var(--dl-text)' }}
+                    >
+                      {gathering ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <FolderSync className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+                      )}
+                      <span>收拢线程</span>
+                    </button>
+                    <div className="my-1 border-t" style={{ borderColor: 'var(--dl-border-soft)' }} />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void loadBoards(false);
+                      }}
+                      className="dl-interactive w-full flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
+                      style={{ color: 'var(--dl-text)' }}
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} style={{ color: 'var(--dl-text-muted)' }} />
+                      <span>刷新看板状态</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : undefined
+        }
+      />
+
+      {/* Narrow-Screen Compact Wrapping Action Strip (< 768px) */}
+      {isNarrow && (
+        <div
+          className="px-3.5 py-2 border-b flex flex-wrap items-center justify-between gap-1.5 shrink-0"
+          style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-bg)' }}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {activeBoard && (
+              <span
+                data-testid="board-concurrency-badge"
+                className="dl-pill-quiet inline-flex items-center text-[11.5px] px-2 h-6 rounded-full dl-tabular"
+              >
+                并发 {activeCount}/{maxParallel}
+              </span>
+            )}
+            <button
+              type="button"
+              data-testid="open-run-ready-btn"
+              disabled={!activeBoard}
+              onClick={handleOpenRunReady}
+              className="dl-btn dl-btn-sm dl-btn-primary"
+            >
+              <Play className="h-3.5 w-3.5 shrink-0" />
+              <span>运行就绪{readyCount > 0 ? ` (${readyCount})` : ''}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1">
+            {activeBoard && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAddingOpen((v) => !v);
+                  setCreatingBoard(false);
+                }}
+                className="dl-btn dl-btn-sm dl-btn-outline"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>加卡片</span>
+              </button>
+            )}
+            <div ref={moreMenuRef} className="relative">
+              <IconButton
+                icon={<MoreHorizontal className="h-4 w-4" />}
+                label="更多看板操作"
+                variant="ghost"
+                size="sm"
+                active={moreMenuOpen}
+                onClick={() => setMoreMenuOpen((v) => !v)}
+              />
+              {moreMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="更多看板操作"
+                  className="dl-popover absolute right-0 top-full mt-1 w-44 py-1 z-30"
+                >
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
                       setMoreMenuOpen(false);
-                      setAddingOpen(true);
-                      setCreatingBoard(false);
+                      setCreatingBoard(true);
+                      setAddingOpen(false);
                     }}
-                    className="dl-interactive w-full sm:hidden flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
+                    className="dl-interactive w-full flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
                     style={{ color: 'var(--dl-text)' }}
                   >
                     <Plus className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
-                    <span>新增卡片</span>
+                    <span>新建看板</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={!activeBoard || gathering}
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    void handleGather();
-                  }}
-                  className="dl-interactive w-full flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)] disabled:opacity-45"
-                  style={{ color: 'var(--dl-text)' }}
-                >
-                  {gathering ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-                  ) : (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!activeBoard || gathering}
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void handleGather();
+                    }}
+                    className="dl-interactive w-full flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)] disabled:opacity-45"
+                    style={{ color: 'var(--dl-text)' }}
+                  >
                     <FolderSync className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
-                  )}
-                  <span>收拢线程</span>
-                </button>
-                <div className="my-1 border-t" style={{ borderColor: 'var(--dl-border-soft)' }} />
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    void loadBoards(false);
-                  }}
-                  className="dl-interactive w-full flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
-                  style={{ color: 'var(--dl-text)' }}
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} style={{ color: 'var(--dl-text-muted)' }} />
-                  <span>刷新看板状态</span>
-                </button>
-              </div>
-            )}
+                    <span>收拢线程</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void loadBoards(false);
+                    }}
+                    className="dl-interactive w-full flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-left hover:bg-[var(--dl-hover)]"
+                    style={{ color: 'var(--dl-text)' }}
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} style={{ color: 'var(--dl-text-muted)' }} />
+                    <span>刷新看板</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
-      </header>
+      )}
 
       {/* Inline Create Board Form */}
       {creatingBoard && (
