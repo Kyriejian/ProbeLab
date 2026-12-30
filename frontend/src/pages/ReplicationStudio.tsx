@@ -467,13 +467,15 @@ export const ReplicationStudio: React.FC<Props> = ({
                   <ChevronRight className="h-3.5 w-3.5" />
                 )}
               </button>
-              <button
-                type="button"
-                onClick={onOpenReplicationLab}
-                className="dl-btn dl-btn-sm dl-btn-ghost"
-              >
-                <span>自有 PDF/CSV</span>
-              </button>
+              {!importPanelOpen && (
+                <button
+                  type="button"
+                  onClick={onOpenReplicationLab}
+                  className="dl-btn dl-btn-sm dl-btn-ghost"
+                >
+                  <span>自有 PDF/CSV</span>
+                </button>
+              )}
             </div>
           </div>
 

@@ -444,7 +444,7 @@ def main() -> int:
             audit.check("B1", "桌面 1366x900 无水平溢出 (scrollWidth <= clientWidth + 2)", over <= 2, f"{detail}, over={over}px")
 
             # ---- C. De-AI polish checks ----
-            splash = page.locator('[aria-label*="启动过渡画面"], [aria-label*="Splash"]')
+            splash = page.locator('[aria-label*="启动过渡"], [aria-label*="Splash"]')
             audit.check("C1", "首屏默认无阻塞型 Splash 开场遮罩", splash.count() == 0 or not splash.first.is_visible(),
                         f"splashVisible={splash.count() > 0 and splash.first.is_visible()}")
 
@@ -528,13 +528,54 @@ def main() -> int:
             audit.check("D0", "侧栏提供清晰的主导航按钮 (>= 4)", nav_buttons.count() >= 4,
                         f"count={nav_buttons.count()}")
             sidebar_txt = sidebar.inner_text() or ""
-            expected_groups = ("核心工作区", "研究执行", "产出与工具", "后台与自动化")
-            missing_groups = [g for g in expected_groups if g not in sidebar_txt]
+            core_entries = ("研究对话", "项目总控", "文献复算")
+            missing_core = [g for g in core_entries if g not in sidebar_txt]
+            has_projects_section = "项目与会话" in sidebar_txt
+            has_footer_settings = "设置" in sidebar_txt
+            dispatch_toggle = sidebar.locator('[data-testid="sidebar-dispatch-toggle"]')
+            has_footer_dispatch = dispatch_toggle.count() > 0 and dispatch_toggle.first.is_visible()
+            studios_toggle = sidebar.locator('[data-testid="sidebar-studios-toggle"]')
+            studios_default_collapsed = (
+                studios_toggle.count() > 0 and studios_toggle.first.get_attribute("aria-expanded") == "false"
+            )
+            missing_studios: list[str] = []
+            if studios_toggle.count() > 0 and studios_toggle.first.is_visible():
+                if studios_default_collapsed:
+                    studios_toggle.first.click()
+                    page.wait_for_timeout(180)
+                expanded_txt = sidebar.inner_text() or ""
+                expected_studios = [
+                    "论文工坊",
+                    "方案编排",
+                    "科研看板",
+                    "科研冲刺",
+                    "头脑风暴",
+                    "科研绘图",
+                    "技能中心",
+                    "自主探索",
+                ]
+                if health.get("scheduling"):
+                    expected_studios.append("定时任务")
+                missing_studios = [s for s in expected_studios if s not in expanded_txt]
+                # Collapse back to keep initial sidebar layout clean for subsequent assertions.
+                studios_toggle.first.click()
+                page.wait_for_timeout(150)
+            else:
+                missing_studios = ["科研工坊折叠按钮缺失"]
+            d0b_ok = (
+                not missing_core
+                and has_projects_section
+                and has_footer_settings
+                and has_footer_dispatch
+                and studios_default_collapsed
+                and not missing_studios
+            )
             audit.check(
                 "D0b",
-                "侧栏包含四大语义导航分组（核心工作区/研究执行/产出与工具/后台与自动化）",
-                not missing_groups,
-                f"missing={missing_groups}",
+                "侧栏采用 3 段式原生架构（3 核心入口 + 默认折叠科研工坊 + 项目与会话 + 底栏设置/调度台）",
+                d0b_ok,
+                f"missingCore={missing_core}, projects={has_projects_section}, settings={has_footer_settings}, "
+                f"dispatch={has_footer_dispatch}, defaultCollapsed={studios_default_collapsed}, missingStudios={missing_studios}",
             )
 
             for idx, (label, selector, hints) in enumerate(CORE_VIEWS, start=1):
@@ -590,6 +631,64 @@ def main() -> int:
                         "设置" in settings_text and len(settings_text) > 80,
                         f"dialogTextLen={len(settings_text)}")
 
+            # Close settings temporarily to run D5 single-header guard across 6 studios.
+            page.keyboard.press("Escape")
+            try:
+                settings_dialog.wait_for(state="hidden", timeout=6000)
+            except Exception:
+                pass
+            single_header_targets = (
+                ("项目总控", False),
+                ("文献复算", False),
+                ("论文工坊", True),
+                ("科研看板", True),
+                ("科研绘图", True),
+                ("技能中心", True),
+            )
+            header_issues: list[str] = []
+            for st_label, in_studios in single_header_targets:
+                if in_studios and studios_toggle.count() > 0:
+                    if studios_toggle.first.get_attribute("aria-expanded") != "true":
+                        studios_toggle.first.click()
+                        page.wait_for_timeout(150)
+                nav_btn = sidebar.locator("button", has_text=st_label).first
+                if not (nav_btn.count() and nav_btn.is_visible()):
+                    header_issues.append(f"{st_label}:nav-missing")
+                    continue
+                nav_btn.click()
+                page.wait_for_timeout(350)
+                h_info = page.evaluate(
+                    """() => {
+                        const headers = [...document.querySelectorAll('header')].filter(h => {
+                            const cs = getComputedStyle(h);
+                            if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) < 0.1) return false;
+                            const r = h.getBoundingClientRect();
+                            return r.width > 0 && r.height > 0;
+                        });
+                        return {
+                            count: headers.length,
+                            heights: headers.map(h => Math.round(h.getBoundingClientRect().height)),
+                        };
+                    }"""
+                )
+                if h_info["count"] != 1 or any(hh > 46 for hh in h_info["heights"]):
+                    header_issues.append(f"{st_label}:count={h_info['count']},heights={h_info['heights']}")
+            if studios_toggle.count() > 0 and studios_toggle.first.get_attribute("aria-expanded") == "true":
+                studios_toggle.first.click()
+                page.wait_for_timeout(120)
+            chat_nav = page.locator('[data-testid="sidebar-nav-chat"]').first
+            if chat_nav.count() and chat_nav.is_visible():
+                chat_nav.click()
+                page.wait_for_timeout(220)
+            audit.check(
+                "D5",
+                "六大工作室桌面态均为单顶栏 (visible <header> == 1 且高度 <= 46px)",
+                not header_issues,
+                f"issues={header_issues}",
+            )
+            # Re-open settings so subsequent E1.light check matches previous flow cleanly.
+            settings_dialog = _open_settings(page)
+
             # ---- E. Light/dark theme + settings modal close ----
             _check_theme_readability(page, audit, "light")
             # Close settings first so the modal backdrop does not intercept header clicks.
@@ -640,14 +739,21 @@ def main() -> int:
                 page.wait_for_timeout(250)
 
             # ---- F. Interaction & focus availability ----
+            focus_results: list[str] = []
+            new_btn = sidebar.locator('[data-testid="sidebar-new-session-btn"]').first
+            if new_btn.count() and new_btn.is_visible():
+                new_btn.focus()
+                if not page.evaluate("() => document.activeElement?.getAttribute('data-testid') === 'sidebar-new-session-btn'"):
+                    focus_results.append("sidebar-new-session-btn:not-focused")
+            else:
+                focus_results.append("sidebar-new-session-btn:missing")
+
             focus_targets = [
-                ("新建会话", "新会话"),
                 ("研究对话",),
                 ("设置",),
                 ("项目总控",),
                 ("文献复算",),
             ]
-            focus_results: list[str] = []
             for label_opts in focus_targets:
                 loc = None
                 chosen_label = label_opts[0]
