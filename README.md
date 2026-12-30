@@ -2,7 +2,7 @@
 
 Local-first desktop research workbench for numerical paper replication, multi-model collaboration, project tracking, and manuscript drafting. All state, transcripts, and workspace files stay on your machine.
 
-[Releases (v1.0.0)](https://github.com/Kyriejian/ProbeLab/releases/tag/v1.0.0) · [Windows 便携预发布 (v2.1.0-rc.3)](https://github.com/Kyriejian/ProbeLab/releases/tag/v2.1.0-rc.3) · [使用指南](docs/researcher-multiagent-guide.md) · [License (Apache-2.0)](LICENSE)
+[Releases (v1.1.0)](https://github.com/Kyriejian/ProbeLab/releases/tag/v1.1.0) · [使用指南](docs/researcher-multiagent-guide.md) · [安装与构建](docs/installers.md) · [License (Apache-2.0)](LICENSE)
 
 ![ProbeLab 浅色主题：双路数值复算对话流、折叠工具步骤与对比表格](docs/images/probelab-workbench-light.png)
 
@@ -14,25 +14,31 @@ Local-first desktop research workbench for numerical paper replication, multi-mo
 
 ## 安装
 
-### 桌面安装包（v1.0.0）
+### 桌面安装包（v1.1.0）
 
-安装包自带运行环境，无需预装 Python 或 Node.js。
+**原生 Electron 桌面客户端 + 内嵌独立后端**，在独立原生窗口中运行，不依赖系统浏览器启动，也无需预装 Python 或 Node.js。
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 x64 | [ProbeLab-1.0.0-Windows-x64-Setup.exe](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-Windows-x64-Setup.exe) | NSIS 用户级安装向导，免管理员权限 |
-| macOS Apple Silicon (arm64) | [ProbeLab-1.0.0-macOS-arm64.dmg](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-macOS-arm64.dmg) | 拖入 Applications |
-| macOS Intel (x64) | [ProbeLab-1.0.0-macOS-x64.dmg](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-macOS-x64.dmg) | 拖入 Applications |
-| Linux x86_64 (Debian/Ubuntu) | [ProbeLab-1.0.0-Linux-amd64.deb](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-Linux-amd64.deb) | `sudo apt install ./ProbeLab-1.0.0-Linux-amd64.deb` |
-| Linux x86_64 (Fedora/RHEL) | [ProbeLab-1.0.0-Linux-x86_64.rpm](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/ProbeLab-1.0.0-Linux-x86_64.rpm) | `sudo dnf install ./ProbeLab-1.0.0-Linux-x86_64.rpm` |
+| Windows 10/11 x64（安装向导） | [ProbeLab-1.1.0-Windows-x64-Setup.exe](https://github.com/Kyriejian/ProbeLab/releases/download/v1.1.0/ProbeLab-1.1.0-Windows-x64-Setup.exe) | NSIS 用户级安装向导，免管理员权限 |
+| Windows 10/11 x64（便携版） | [ProbeLab-1.1.0-Windows-x64-Portable.exe](https://github.com/Kyriejian/ProbeLab/releases/download/v1.1.0/ProbeLab-1.1.0-Windows-x64-Portable.exe) | 免安装单文件便携版 |
+| macOS Apple Silicon (arm64) | [ProbeLab-1.1.0-macOS-arm64.dmg](https://github.com/Kyriejian/ProbeLab/releases/download/v1.1.0/ProbeLab-1.1.0-macOS-arm64.dmg) | 拖入 Applications |
+| macOS Intel (x64) | [ProbeLab-1.1.0-macOS-x64.dmg](https://github.com/Kyriejian/ProbeLab/releases/download/v1.1.0/ProbeLab-1.1.0-macOS-x64.dmg) | 拖入 Applications |
+| Linux x86_64 (AppImage) | [ProbeLab-1.1.0-Linux-x64.AppImage](https://github.com/Kyriejian/ProbeLab/releases/download/v1.1.0/ProbeLab-1.1.0-Linux-x64.AppImage) | `chmod +x` 后直接运行 |
+| Linux x86_64 (Debian/Ubuntu) | [ProbeLab-1.1.0-Linux-amd64.deb](https://github.com/Kyriejian/ProbeLab/releases/download/v1.1.0/ProbeLab-1.1.0-Linux-amd64.deb) | `sudo apt install ./ProbeLab-1.1.0-Linux-amd64.deb` |
+| Linux x86_64 (Fedora/RHEL) | [ProbeLab-1.1.0-Linux-x86_64.rpm](https://github.com/Kyriejian/ProbeLab/releases/download/v1.1.0/ProbeLab-1.1.0-Linux-x86_64.rpm) | `sudo dnf install ./ProbeLab-1.1.0-Linux-x86_64.rpm` |
 
-校验和：[SHA256SUMS.txt](https://github.com/Kyriejian/ProbeLab/releases/download/v1.0.0/SHA256SUMS.txt) · 路径与卸载：[docs/installers.md](docs/installers.md)
+校验与清单：[SHA256SUMS.txt](https://github.com/Kyriejian/ProbeLab/releases/download/v1.1.0/SHA256SUMS.txt) · [signing-manifest.json](https://github.com/Kyriejian/ProbeLab/releases/download/v1.1.0/signing-manifest.json) · 路径与卸载：[docs/installers.md](docs/installers.md)
 
-签名现状（如实说明）：
-- Windows 安装器**未做 Authenticode 代码签名**（首次运行可能出现 SmartScreen 提示）。
-- macOS 应用仅做 **ad-hoc 本地签名**，未经 Apple Developer ID 签名与公证（Gatekeeper 可能拦截）。
-- Linux `.deb` / `.rpm` **未做 GPG 签名**；当前 v1.0.0 未发布 `.AppImage`。
-- 升级或卸载前建议先备份用户数据目录（见 [docs/installers.md](docs/installers.md)），卸载默认保留数据。
+校验与签名现状（如实说明）：
+- 全平台安装包均附带 GitHub Actions 官方 Sigstore 构建来源证明（`actions/attest-build-provenance@v2`），可用以下命令配合 `SHA256SUMS.txt` 校验：
+
+  ```bash
+  gh attestation verify <安装包文件> --repo Kyriejian/ProbeLab
+  ```
+
+- CI 已预留 Windows Authenticode、macOS Developer ID / 公证与 GPG 校验和签名 Secrets Hook。未配置商用证书时，产物如实标注为 Windows / Linux `unsigned`（首次运行可能出现 SmartScreen 提示，属预期）、macOS `adhoc_macos`（仅本地 ad-hoc 签名，未公证）。
+- 升级或卸载默认保留用户数据目录：`%APPDATA%\ProbeLab\data`（Windows）、`~/Library/Application Support/ProbeLab/data`（macOS）、`~/.config/ProbeLab/data`（Linux），建议升级前仍先做好备份。
 
 ### 从源码运行
 
@@ -159,14 +165,17 @@ python backend/tests/browser/smoke_ui_polish.py --strict --report --frontend-dis
 ### 打包
 
 ```powershell
-# Windows 便携包（需先构建 frontend/dist 并在 venv 安装 PyInstaller）
-.\backend\.venv\Scripts\python.exe scripts\build_portable_win.py --version 2.1.0-rc.3
+# 主打包入口：原生 Electron 桌面客户端 + 内嵌后端 + 自动冒烟
+python scripts/build_desktop.py --version 1.1.0 --platform windows --arch x64 --smoke
 
 # Electron Windows NSIS / Portable
-npm --prefix desktop run build:win
+npm --prefix desktop run dist:win
+
+# 历史 Windows 独立便携包（需先构建 frontend/dist 并在 venv 安装 PyInstaller）
+.\backend\.venv\Scripts\python.exe scripts\build_portable_win.py --version 1.1.0
 ```
 
-三平台安装器 CI 工作流（GitHub Actions `Build Cross-Platform Installers`）说明见 [docs/installers.md](docs/installers.md)；Windows 便携包维护见 [docs/portable-windows-build.md](docs/portable-windows-build.md)。
+跨平台原生桌面发布 CI 工作流为 `Release Native Desktop Client`（`.github/workflows/release-desktop.yml`）；安装器与历史便携包说明分别见 [docs/installers.md](docs/installers.md) 和 [docs/portable-windows-build.md](docs/portable-windows-build.md)。
 
 ---
 
@@ -216,8 +225,7 @@ npm --prefix desktop run build:win
 
 ## 已知验证边界
 
-- [v1.0.0 安装包验证](https://github.com/Kyriejian/ProbeLab/actions/runs/52483484787) 覆盖 Windows 安装/卸载、macOS arm64/x64 DMG 启动、Ubuntu DEB 安装/卸载及 RPM 解包运行；RPM 尚未在 Fedora 实机安装。
-- 旧版便携包仅在带独立数据目录与精简 `PATH` 的开发机上做过解压/启动/离线复算检查，尚未在完全无开发工具的全新 Windows 机器上验证。
+- `v1.1.0` 原生 Electron 桌面端已完成 Windows x64 本地真实安装、运行、卸载并保留用户数据的闭环验证；macOS 与 Linux 安装包由 GitHub Actions 对应原生 Runner 构建并自动运行独立冒烟测试。
 - 一次受控小模型（本地 Qwen2.5-0.5B）缺证测试共执行 10 次调用，完成了 333 行补算与局部返工，但仍会出现列名改写和不相关引用，最终按规则受阻停止、未写入已确认知识。
 
 ## License
