@@ -22,7 +22,7 @@ import httpx
 from pypdf import PdfReader
 
 from ..config import IS_FROZEN, resolve_external_python
-from . import infra, literature, mcp_manager, table_analysis
+from . import fulltext, infra, literature, mcp_manager, table_analysis
 from ..files.workspace_fs import (
     detect_preview_kind,
     list_workspace_tree,
@@ -96,12 +96,30 @@ def tool_definitions() -> list[dict[str, Any]]:
     return [
         {"type": "function", "function": {
             "name": "search_literature",
-            "description": "Search across scholarly indexes, merge records, save JSON, Markdown and BibTeX. Use concise keywords or a DOI, never private text.",
+            "description": "Search across scholarly indexes (OpenAlex, arXiv, PubMed, Crossref, EuropePMC, optional Semantic Scholar) with full abstracts, smart deduplication, and OA PDF links. Saves JSON, Markdown and BibTeX. Use concise keywords or a DOI, never private text.",
             "parameters": {"type": "object", "properties": {
                 "query": {"type": "string"}, "from_year": {"type": "integer"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
                 "sources": {"type": "array", "items": {"type": "string", "enum": list(literature.SOURCES)}},
             }, "required": ["query"]},
+        }},
+        {"type": "function", "function": {
+            "name": "expand_citations",
+            "description": "Bidirectional citation snowballing via OpenAlex: expand a seed paper (DOI, OpenAlex ID, or title fragment) into backward references and/or forward citing works with reconstructed full abstracts.",
+            "parameters": {"type": "object", "properties": {
+                "identifier": {"type": "string", "description": "Seed paper DOI, OpenAlex ID (e.g. W2741809807), or title fragment."},
+                "direction": {"type": "string", "enum": ["both", "backward", "forward"], "description": "Citation expansion direction (default both)."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Max items per direction (default 20)."},
+            }, "required": ["identifier"]},
+        }},
+        {"type": "function", "function": {
+            "name": "fetch_paper_fulltext",
+            "description": "Safely download an open-access academic paper (PDF with magic-byte validation, or EuropePMC OA XML fallback) by DOI, arXiv ID, or direct PDF URL into the workspace for reading.",
+            "parameters": {"type": "object", "properties": {
+                "url_or_doi": {"type": "string", "description": "DOI, arXiv ID, or direct public HTTP/HTTPS PDF URL."},
+                "subdir": {"type": "string", "description": "Workspace-relative target folder (default 'papers')."},
+                "filename": {"type": "string", "description": "Optional output filename stem."},
+            }, "required": ["url_or_doi"]},
         }},
         {"type": "function", "function": {
             "name": "profile_table", "description": "Compute CSV/TSV descriptive statistics, missingness plot and report locally.",
@@ -268,12 +286,12 @@ def tool_definitions() -> list[dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "search_arxiv",
-                "description": "Search live scientific preprints and papers on arXiv by topic, title, or author.",
+                "description": "Search live scientific preprints and papers on arXiv with full abstracts and PDF links.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "query": {"type": "string", "description": "Search query (English keywords recommended)."},
-                        "max_results": {"type": "integer", "description": "1 to 20 (default 8)."},
+                        "max_results": {"type": "integer", "minimum": 1, "maximum": 50, "description": "1 to 50 (default 8)."},
                         "sort_by": {"type": "string", "enum": ["relevance", "submittedDate", "lastUpdatedDate"]},
                     },
                     "required": ["query"],
@@ -284,13 +302,13 @@ def tool_definitions() -> list[dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "search_openalex",
-                "description": "Search OpenAlex scholarly literature database with citation counts, venues, years, and open-access PDFs.",
+                "description": "Search OpenAlex scholarly literature database with reconstructed full abstracts, citation counts, referenced works, venues, years, and open-access PDFs.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "query": {"type": "string"},
                         "from_year": {"type": "integer", "description": "Optional start publication year filter."},
-                        "max_results": {"type": "integer", "description": "1 to 20 (default 10)."},
+                        "max_results": {"type": "integer", "minimum": 1, "maximum": 50, "description": "1 to 50 (default 10)."},
                     },
                     "required": ["query"],
                 },
@@ -300,12 +318,13 @@ def tool_definitions() -> list[dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "search_pubmed",
-                "description": "Search biomedical and life sciences papers in PubMed (NCBI E-utilities).",
+                "description": "Search biomedical, chemical, and life sciences papers in PubMed (NCBI esearch + efetch XML) with full structured abstracts, DOIs, and EuropePMC OA PDF candidates.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "query": {"type": "string"},
-                        "max_results": {"type": "integer", "description": "1 to 20 (default 8)."},
+                        "from_year": {"type": "integer", "description": "Optional start publication year filter."},
+                        "max_results": {"type": "integer", "minimum": 1, "maximum": 50, "description": "1 to 50 (default 8)."},
                     },
                     "required": ["query"],
                 },
@@ -443,6 +462,10 @@ class ToolExecutor:
                 out = json.dumps({**result, "papers":[
                     {**{k:v for k,v in paper.items() if k != "number"}, "search_rank":idx}
                     for idx,paper in enumerate(result["papers"],1)]}, ensure_ascii=False)
+            elif name == "expand_citations":
+                out = await self._tool_expand_citations(arguments)
+            elif name == "fetch_paper_fulltext":
+                out = await self._tool_fetch_paper_fulltext(arguments)
             elif name == "profile_table":
                 out = await self.profile_table(arguments["path"])
             elif name == "list_files":
@@ -473,6 +496,10 @@ class ToolExecutor:
                 out = await self._tool_search_openalex(arguments)
             elif name == "search_pubmed":
                 out = await self._tool_search_pubmed(arguments)
+            elif name == "search_europepmc":
+                out = await self._tool_search_europepmc(arguments)
+            elif name == "search_semantic_scholar":
+                out = await self._tool_search_semantic_scholar(arguments)
             elif name == "resolve_doi":
                 out = await self._tool_resolve_doi(arguments)
             elif name == "fetch_web_page":
@@ -491,6 +518,11 @@ class ToolExecutor:
                 return f"Unknown tool: {name}", True, []
             out = infra.redact_vault_secrets(out)
             failed = name in {"run_python", "run_shell"} and out.splitlines()[0] != "Exit code: 0"
+            if name in {"fetch_paper_fulltext", "expand_citations"}:
+                try:
+                    failed = json.loads(out).get("ok") is False
+                except ValueError:
+                    failed = True
             try:
                 await infra.run_lifecycle_hooks(
                     "post_tool",
@@ -789,16 +821,42 @@ class ToolExecutor:
             parts.append("Created/updated files: " + ", ".join(p.relative_to(self.workspace_root).as_posix() for p in changed))
         return "\n\n".join(parts)
 
+    async def _tool_expand_citations(self, args: dict[str, Any]) -> str:
+        result = await literature.expand_citations(
+            identifier=str(args.get("identifier") or ""),
+            direction=str(args.get("direction") or "both"),
+            limit=int(args.get("limit") or 20),
+        )
+        return json.dumps(result, ensure_ascii=False, indent=2)
+
+    async def _tool_fetch_paper_fulltext(self, args: dict[str, Any]) -> str:
+        subdir = str(args.get("subdir") or "papers").strip() or "papers"
+        dest_dir = resolve_safe_path(self.workspace_root, subdir)
+        res = await fulltext.download_academic_pdf(
+            url_or_doi=str(args.get("url_or_doi") or ""),
+            dest_dir=dest_dir,
+            filename=str(args.get("filename") or ""),
+        )
+        if res.get("ok") and res.get("path"):
+            saved_path = Path(res["path"]).resolve()
+            self._record_artifact(saved_path)
+            try:
+                res["path"] = saved_path.relative_to(self.workspace_root).as_posix()
+            except ValueError:
+                pass
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
     async def _tool_search_arxiv(self, args: dict[str, Any]) -> str:
         q = str(args["query"]).strip()
-        max_results = max(1, min(20, int(args.get("max_results") or 8)))
+        max_results = max(1, min(literature.MAX_LIMIT, int(args.get("max_results") or 8)))
         sort_by = str(args.get("sort_by") or "relevance")
         url = (
             f"https://export.arxiv.org/api/query?search_query=all:{quote_plus(q)}"
             f"&start=0&max_results={max_results}&sortBy={sort_by}&sortOrder=descending"
         )
+        literature.check_outbound_allowed(url)
         async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
-            resp = await client.get(url, headers={"User-Agent": "DeepLab-Research-Agent/1.0"})
+            resp = await client.get(url, headers={"User-Agent": literature.USER_AGENT})
             resp.raise_for_status()
         root = ET.fromstring(resp.text)
         ns = {"atom": "http://www.w3.org/2005/Atom"}
@@ -808,101 +866,124 @@ class ToolExecutor:
             summary = " ".join((entry.findtext("atom:summary", "", ns) or "").split())
             published = (entry.findtext("atom:published", "", ns) or "")[:10]
             aid = (entry.findtext("atom:id", "", ns) or "").strip()
-            authors = [a.findtext("atom:name", "", ns) or "" for a in entry.findall("atom:author", ns)]
-            pdf_url = aid.replace("/abs/", "/pdf/") if "/abs/" in aid else aid
+            arxiv_id = literature.extract_arxiv_id(aid)
+            authors = [a.findtext("atom:name", "", ns) or "" for a in entry.findall("atom:author", ns)][:10]
+            oa_pdf_url = f"https://arxiv.org/pdf/{arxiv_id}.pdf" if arxiv_id else (aid.replace("/abs/", "/pdf/") if "/abs/" in aid else aid)
             items.append(
                 {
                     "title": title,
-                    "authors": authors[:6],
+                    "authors": authors,
                     "published": published,
                     "url": aid,
+                    "arxiv_id": arxiv_id,
                     "doi": entry.findtext("{http://arxiv.org/schemas/atom}doi"),
-                    "pdf_url": pdf_url,
-                    "abstract": summary[:500],
+                    "pdf_url": oa_pdf_url,
+                    "oa_pdf_url": oa_pdf_url,
+                    "abstract": summary,
+                    "abstract_available": bool(summary),
                 }
             )
         return json.dumps({"source": "arXiv", "count": len(items), "papers": items}, ensure_ascii=False, indent=2)
 
     async def _tool_search_openalex(self, args: dict[str, Any]) -> str:
         q = str(args["query"]).strip()
-        max_results = max(1, min(20, int(args.get("max_results") or 10)))
+        max_results = max(1, min(literature.MAX_LIMIT, int(args.get("max_results") or 10)))
         params: dict[str, Any] = {"search": q, "per-page": max_results}
         if args.get("from_year"):
             params["filter"] = f"from_publication_date:{int(args['from_year'])}-01-01"
+        url = "https://api.openalex.org/works"
+        literature.check_outbound_allowed(url)
         async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
             resp = await client.get(
-                "https://api.openalex.org/works",
+                url,
                 params=params,
-                headers={"User-Agent": "DeepLab-Research-Agent/1.1"},
+                headers={"User-Agent": literature.USER_AGENT},
             )
             resp.raise_for_status()
             data = resp.json()
-        papers = []
-        for w in data.get("results") or []:
-            loc = w.get("primary_location") or {}
-            src = loc.get("source") or {}
-            bib = w.get("biblio") or {}
-            pages = "-".join(dict.fromkeys(str(bib[k]) for k in ("first_page","last_page") if bib.get(k)))
-            authors = [
-                (a.get("author") or {}).get("display_name", "")
-                for a in (w.get("authorships") or [])[:6]
-            ]
-            papers.append(
-                {
-                    "title": w.get("title"),
-                    "year": w.get("publication_year"),
-                    "cited_by_count": w.get("cited_by_count"),
-                    "venue": src.get("display_name"),
-                    "volume": bib.get("volume"), "issue": bib.get("issue"), "pages": pages,
-                    "retracted": w.get("is_retracted") is True,
-                    "doi": w.get("doi"),
-                    "url": w.get("id"),
-                    "oa_pdf": (w.get("open_access") or {}).get("oa_url"),
-                    "authors": authors,
-                }
-            )
+        papers = [literature.extract_openalex_work(w) for w in (data.get("results") or [])]
         return json.dumps({"source": "OpenAlex", "count": len(papers), "papers": papers}, ensure_ascii=False, indent=2)
 
     async def _tool_search_pubmed(self, args: dict[str, Any]) -> str:
         q = str(args["query"]).strip()
-        max_results = max(1, min(20, int(args.get("max_results") or 8)))
-        async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
-            sr = await client.get(
-                "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
-                params={"db": "pubmed", "term": q, "retmode": "json", "retmax": max_results, "sort": "relevance"},
-            )
+        max_results = max(1, min(literature.MAX_LIMIT, int(args.get("max_results") or 8)))
+        esearch_url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+        efetch_url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+        literature.check_outbound_allowed(esearch_url)
+        params: dict[str, Any] = {
+            "db": "pubmed",
+            "term": q,
+            "retmode": "json",
+            "retmax": max_results,
+            "sort": "relevance",
+        }
+        if args.get("from_year"):
+            params["mindate"] = str(int(args["from_year"]))
+            params["datetype"] = "pdat"
+        headers = {"User-Agent": literature.USER_AGENT}
+        async with httpx.AsyncClient(timeout=25.0, follow_redirects=True, headers=headers) as client:
+            sr = await client.get(esearch_url, params=params)
             sr.raise_for_status()
             ids = (sr.json().get("esearchresult") or {}).get("idlist") or []
             if not ids:
                 return json.dumps({"source": "PubMed", "count": 0, "papers": []}, ensure_ascii=False)
-            sm = await client.get(
-                "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
-                params={"db": "pubmed", "id": ",".join(ids), "retmode": "json"},
+            ef = await client.get(
+                efetch_url,
+                params={"db": "pubmed", "id": ",".join(ids), "retmode": "xml"},
             )
-            sm.raise_for_status()
-            res = sm.json().get("result") or {}
-        papers = []
-        for pid in ids:
-            row = res.get(pid) or {}
-            papers.append(
-                {
-                    "pmid": pid,
-                    "doi": next((a.get("value") for a in row.get("articleids", []) if a.get("idtype") == "doi"), None),
-                    "title": row.get("title"),
-                    "journal": row.get("fulljournalname") or row.get("source"),
-                    "pubdate": row.get("pubdate"),
-                    "authors": [a.get("name", "") for a in (row.get("authors") or [])[:6]],
-                    "url": f"https://pubmed.ncbi.nlm.nih.gov/{pid}/",
-                }
-            )
+            ef.raise_for_status()
+            papers = literature.parse_pubmed_efetch_xml(ef.text)
         return json.dumps({"source": "PubMed", "count": len(papers), "papers": papers}, ensure_ascii=False, indent=2)
+
+    async def _tool_search_europepmc(self, args: dict[str, Any]) -> str:
+        q = str(args["query"]).strip()
+        max_results = max(1, min(literature.MAX_LIMIT, int(args.get("max_results") or 10)))
+        if args.get("from_year"):
+            q = f"({q}) AND FIRST_PDATE:[{int(args['from_year'])}-01-01 TO 2099-12-31]"
+        url = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
+        literature.check_outbound_allowed(url)
+        async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
+            resp = await client.get(
+                url,
+                params={"query": q, "format": "json", "resultType": "core", "pageSize": max_results},
+                headers={"User-Agent": literature.USER_AGENT},
+            )
+            resp.raise_for_status()
+            rows = (resp.json().get("resultList") or {}).get("result") or []
+        papers = [literature.parse_europepmc_result(item) for item in rows]
+        return json.dumps({"source": "EuropePMC", "count": len(papers), "papers": papers}, ensure_ascii=False, indent=2)
+
+    async def _tool_search_semantic_scholar(self, args: dict[str, Any]) -> str:
+        q = str(args["query"]).strip()
+        max_results = max(1, min(literature.MAX_LIMIT, int(args.get("max_results") or 10)))
+        url = "https://api.semanticscholar.org/graph/v1/paper/search"
+        literature.check_outbound_allowed(url)
+        params: dict[str, Any] = {
+            "query": q,
+            "limit": max_results,
+            "fields": "paperId,title,abstract,year,authors,venue,citationCount,externalIds,openAccessPdf,url,publicationVenue",
+        }
+        if args.get("from_year"):
+            params["year"] = f"{int(args['from_year'])}-"
+        headers = {"User-Agent": literature.USER_AGENT}
+        api_key = (os.environ.get("S2_API_KEY") or "").strip()
+        if api_key:
+            headers["x-api-key"] = api_key
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            resp = await client.get(url, params=params, headers=headers)
+            resp.raise_for_status()
+            rows = resp.json().get("data") or []
+        papers = [literature.parse_semantic_scholar_paper(item) for item in rows if isinstance(item, dict)]
+        return json.dumps({"source": "Semantic Scholar", "count": len(papers), "papers": papers}, ensure_ascii=False, indent=2)
 
     async def _tool_resolve_doi(self, args: dict[str, Any]) -> str:
         doi = re.sub(r"^https?://(dx\.)?doi\.org/", "", str(args["doi"]).strip(), flags=re.I)
+        url = f"https://api.crossref.org/works/{quote_plus(doi)}"
+        literature.check_outbound_allowed(url)
         async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
             resp = await client.get(
-                f"https://api.crossref.org/works/{quote_plus(doi)}",
-                headers={"User-Agent": "DeepLab-Research-Agent/1.0"},
+                url,
+                headers={"User-Agent": literature.USER_AGENT},
             )
             resp.raise_for_status()
             msg = resp.json().get("message") or {}
@@ -931,7 +1012,7 @@ class ToolExecutor:
             for _ in range(5):
                 if not await asyncio.to_thread(_is_public_url, url):
                     raise ValueError("仅支持访问公开的 HTTP/HTTPS 地址。")
-                async with client.stream("GET", url, headers={"User-Agent": "DeepLab-Research-Agent/1.1"}) as resp:
+                async with client.stream("GET", url, headers={"User-Agent": literature.USER_AGENT}) as resp:
                     if resp.has_redirect_location:
                         url = str(resp.url.join(resp.headers["location"]))
                         continue
