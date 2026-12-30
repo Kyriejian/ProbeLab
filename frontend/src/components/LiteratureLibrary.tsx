@@ -128,7 +128,8 @@ function highlightParts(text: string, quote: string): Array<{ text: string; hit:
 
 function cellStatus(cell?: LibraryMatrixCell): SourceStatus {
   if (!cell) return 'unverified';
-  if (cell.quote_verified === true || cell.exact_quote) {
+  if (cell.quote_verified === false || cell.source_scope === 'unverified') return 'unverified';
+  if (cell.quote_verified === true) {
     return cell.source_scope === 'abstract' || cell.source_scope === '摘要' ? 'abstract' : 'fulltext';
   }
   return cell.source_scope === 'abstract' || cell.source_scope === '摘要' ? 'abstract' : 'unverified';

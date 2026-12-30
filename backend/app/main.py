@@ -145,6 +145,9 @@ def api_health() -> dict[str, Any]:
 @app.get("/api/meta")
 def api_meta() -> dict[str, Any]:
     return {
+        "capabilities": {
+            "literature_library": True,
+        },
         "workflow_modes": WORKFLOW_MODES,
         "case_gallery": CASE_GALLERY,
         "five_agents": NOVIX_FIVE_AGENTS,
