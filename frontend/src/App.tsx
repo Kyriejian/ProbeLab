@@ -467,7 +467,7 @@ export default function App() {
   const busy = useRef(false);
   const [streamDown, setStreamDown] = useState(false);
   const [instance, setInstance] = useState<'loading' | 'legacy' | 'research' | 'preview' | 'main' | 'offline'>('loading');
-  const [appVersion, setAppVersion] = useState('2.1.0-rc.3');
+  const [appVersion, setAppVersion] = useState('1.1.0');
 
   // Composer state
   const [workflowMode, setWorkflowMode] = useState('auto_pilot');

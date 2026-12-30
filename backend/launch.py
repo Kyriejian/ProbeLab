@@ -18,7 +18,7 @@ from typing import Any
 
 import uvicorn
 
-APP_VERSION = "2.1.0-rc.3"
+APP_VERSION = "1.1.0"
 
 
 def _is_frozen() -> bool:
@@ -73,7 +73,7 @@ def classify_port_conflict(
     """Return 'same_instance', 'other_probelab', or 'other_service'."""
     if not info or not info.get("ok"):
         return "other_service"
-    version_ok = str(info.get("version", "")).startswith(("1.8", "2."))
+    version_ok = str(info.get("version", "")).startswith(("1.", "2."))
     is_probelab = info.get("app") == "probelab" or (
         version_ok and "research_loop" in info and "replication" in info
     )

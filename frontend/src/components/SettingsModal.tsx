@@ -159,7 +159,7 @@ const textareaCls =
 export const SettingsModal: React.FC<Props> = ({
   open,
   initialTab = 'appearance',
-  appVersion = '2.1.0-rc.1',
+  appVersion = '1.1.0',
   onClose,
   config,
   themeMode,

@@ -463,7 +463,7 @@ def prepare_bridge_context(
     bridge_dir.mkdir(parents=True, exist_ok=True)
     bridge_file = bridge_dir / "bridge.json"
     payload = {
-        "probelab_version": "2.1.0-rc.1",
+        "probelab_version": "1.1.0",
         "api_base": api_base,
         "project_id": project_id,
         "conversation_id": conversation_id,

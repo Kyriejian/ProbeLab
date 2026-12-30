@@ -1,4 +1,4 @@
-"""Portable version consistency & allowlist unit tests (F3 baseline updated cleanly for 2.1.0-rc.3)."""
+"""Portable version consistency & allowlist unit tests (unified to 1.1.0)."""
 from __future__ import annotations
 
 import importlib.util
@@ -11,7 +11,7 @@ import launch as app_launch
 from app.main import app as fastapi_app
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-EXPECTED_VERSION = "2.1.0-rc.3"
+EXPECTED_VERSION = "1.1.0"
 
 
 def _load_build_script():
@@ -66,6 +66,25 @@ def test_port_conflict_handles_rc1_and_cross_version_2_0_0():
         )
         == "other_probelab"
     )
+    assert (
+        app_launch.classify_port_conflict(
+            {"ok": True, "app": "probelab", "version": "1.8.0", "data_root_fingerprint": fp_b},
+            fp_a,
+            "main",
+            True,
+        )
+        == "other_probelab"
+    )
+    for foreign_ver in ("0.1.0", "9.0.0"):
+        assert (
+            app_launch.classify_port_conflict(
+                {"ok": True, "app": "probelab", "version": foreign_ver, "data_root_fingerprint": fp_b},
+                fp_a,
+                "main",
+                True,
+            )
+            == "other_service"
+        )
 
 
 def test_portable_audit_rejects_gguf_weights_and_llama_server(tmp_path):

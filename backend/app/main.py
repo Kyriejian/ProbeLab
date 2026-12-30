@@ -79,7 +79,7 @@ async def lifespan(app: FastAPI):
         yield
 
 
-app = FastAPI(title="ProbeLab Scientific Research Agent", version="2.1.0-rc.3", lifespan=lifespan)
+app = FastAPI(title="ProbeLab Scientific Research Agent", version="1.1.0", lifespan=lifespan)
 
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 

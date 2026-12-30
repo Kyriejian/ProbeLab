@@ -131,7 +131,7 @@ async def _stdio_rpc_session(
                 "params": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": {"name": "ProbeLab", "version": "2.1.0-rc.1"},
+                    "clientInfo": {"name": "ProbeLab", "version": "1.1.0"},
                 },
             }
         )
@@ -208,7 +208,7 @@ async def _http_rpc_session(
                 "params": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": {"name": "ProbeLab", "version": "2.1.0-rc.1"},
+                    "clientInfo": {"name": "ProbeLab", "version": "1.1.0"},
                 },
             },
         )
