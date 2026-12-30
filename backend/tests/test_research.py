@@ -485,8 +485,23 @@ TREE = "/api/projects/default/exploration"
 
 
 def test_tree_approval_lifecycle(client, monkeypatch):
+    from app.agents import exploration
+
+    async def fake_model_nodes(cfg, messages, **opts):
+        return LLMResponse(text=json.dumps([
+            {"title": f"branch {i}", "task": f"evaluate scores {i}", "criteria": f"check {i}"}
+            for i in range(5)
+        ]))
+
+    enable_mock(monkeypatch, fake_model_nodes)
+    monkeypatch.setattr(exploration, "complete_chat", fake_model_nodes)
+
     assert client.get(TREE).json()["revision"] == 0
-    request = {"action":"grow", "revision":0, "profile":{"topics":["graph","graph"], "notes":"evaluate scores"}}
+    # Legacy action="grow" must honestly refuse fake template generation
+    grow_resp = client.post(TREE, json={"action": "grow", "revision": 0, "profile": {"topics": ["graph", "graph"], "notes": "evaluate scores"}}).json()
+    assert grow_resp["requires_model"] is True and grow_resp["nodes"] == []
+
+    request = {"action": "model", "revision": 0, "profile": {"topics": ["graph", "graph"], "notes": "evaluate scores"}}
     tree = client.post(TREE, json=request).json()
     assert len(tree["nodes"]) == 5 and tree["profile"]["topics"] == ["graph"]
     assert client.post(TREE, json=request).status_code == 409
@@ -494,28 +509,28 @@ def test_tree_approval_lifecycle(client, monkeypatch):
     nid = node["id"]
     route, _ = start(client, workspace_mode="auto_discovery")
     calls = scripted(monkeypatch, "prep", "plan", "work", "VERDICT: BLOCKED", "summary")
-    task = {"text":node["task"], "mode_params":{"candidate_id":nid, "candidate_revision":1}}
-    assert client.post(route + "/messages",json=task).status_code == 400
+    task = {"text": node["task"], "mode_params": {"candidate_id": nid, "candidate_revision": 1}}
+    assert client.post(route + "/messages", json=task).status_code == 400
     task["mode_params"]["candidate_approved"] = True
-    assert client.post(route + "/messages",json=task).is_success
-    assert progress(wait(client,route))["candidate_id"] == nid and len(calls) == 5
-    assert client.post(route + "/messages",json=task).status_code == 400
+    assert client.post(route + "/messages", json=task).is_success
+    assert progress(wait(client, route))["candidate_id"] == nid and len(calls) == 5
+    assert client.post(route + "/messages", json=task).status_code == 400
     tree = client.get(TREE).json()
     assert tree["nodes"][0]["run"]["status"] == "partial"
     assert tree["nodes"][0]["run"]["cid"] == route.split("/")[-1]
     assert tree["nodes"][-1]["origin"] == "review" and tree["nodes"][-1]["parent"] == nid
     assert tree["nodes"][-1]["from_run"] and "run" not in tree["nodes"][-1]
-    tree = client.post(TREE, json={"action":"grow","revision":2,"node_id":nid}).json()
-    assert len(tree["nodes"])==11 and tree["nodes"][-1]["parent"] == nid
-    assert client.post(TREE, json={"action":"dismiss", "revision":3,"node_id":nid}).status_code == 400
+    tree = client.post(TREE, json={"action": "model", "revision": 2, "node_id": nid}).json()
+    assert len(tree["nodes"]) == 11 and tree["nodes"][-1]["parent"] == nid
+    assert client.post(TREE, json={"action": "dismiss", "revision": 3, "node_id": nid}).status_code == 400
     nid = tree["nodes"][-1]["id"]
-    for action,rev in (("dismiss",3), ("restore",4)):
-        tree = client.post(TREE, json={"action":action,"revision":rev,"node_id":nid}).json()
-        assert tree["nodes"][-1]["dismissed"] is (action=="dismiss")
+    for action, rev in (("dismiss", 3), ("restore", 4)):
+        tree = client.post(TREE, json={"action": action, "revision": rev, "node_id": nid}).json()
+        assert tree["nodes"][-1]["dismissed"] is (action == "dismiss")
     storage.init_db()
     assert client.get(TREE).json()["revision"] == 5
     other = storage.create_project("other")["id"]
-    assert client.get("/api/projects/"+other+"/exploration").json()["nodes"] == []
+    assert client.get("/api/projects/" + other + "/exploration").json()["nodes"] == []
 
 
 def test_tree_model_suggestions(client, monkeypatch):
@@ -562,9 +577,18 @@ def test_loop_checklist(client,monkeypatch,reply,expected):
 
 
 @pytest.mark.parametrize("enabled", [True,False])
-def test_next_branch_opt_out_and_duplicate_delivery(client, enabled):
+def test_next_branch_opt_out_and_duplicate_delivery(client, monkeypatch, enabled):
     from app.agents import exploration
-    tree = client.post(TREE, json={"action":"grow","revision":0,
+
+    async def fake_nodes(cfg, messages, **opts):
+        return LLMResponse(text=json.dumps([
+            {"title": f"weather {i}", "task": f"study weather {i}", "criteria": f"verify {i}"}
+            for i in range(5)
+        ]))
+
+    enable_mock(monkeypatch, fake_nodes)
+    monkeypatch.setattr(exploration, "complete_chat", fake_nodes)
+    tree = client.post(TREE, json={"action":"model","revision":0,
         "profile":{"topics":["weather"],"auto_followup":enabled}}).json()
     p = {"run_id":"one", "candidate_id":tree["nodes"][0]["id"], "reviews":[{"note":"NEXT: try another sample"}],
          "activity":"复核通过", "status":"completed"}
@@ -653,31 +677,54 @@ def test_dag_skip_and_isolate(client,monkeypatch):
     assert (root/tasks[1]["folder"]/"out.txt").read_text()=="ok" and not (root/"out.txt").exists()
 
 
-def test_watch_quota_persistence_and_dedupe(client):
-    client.post(TREE,json={"revision":0,"action":"save","profile":{"topics":["rainfall"]}})
-    cfg={"enabled":True,"daily":2,"minutes":15}
-    assert client.post(WATCH,json=cfg).is_success
-    assert client.post(WATCH+"/refresh").json()["history"][0]["added"]==3
+def test_watch_quota_persistence_and_dedupe(client, monkeypatch):
+    from app.agents import exploration
+
+    async def fake_watch_model(cfg, messages, **opts):
+        return LLMResponse(text=json.dumps([
+            {"title": f"rain study {i}", "task": f"check rain {i}", "criteria": "cite data"}
+            for i in range(5)
+        ]))
+
+    enable_mock(monkeypatch, fake_watch_model)
+    monkeypatch.setattr(exploration, "complete_chat", fake_watch_model)
+    client.post(TREE, json={"revision": 0, "action": "save", "profile": {"topics": ["rainfall"]}})
+    # Offline local mode must add 0 fake template suggestions
+    assert client.post(WATCH, json={"enabled": True, "daily": 4, "minutes": 15, "mode": "local"}).is_success
+    assert client.post(WATCH + "/refresh").json()["history"][0]["added"] == 0
+    # Model mode respects daily quota, persistence, and dedupe
+    cfg = {"enabled": True, "daily": 3, "minutes": 15, "mode": "model"}
+    assert client.post(WATCH, json=cfg).is_success
+    assert client.post(WATCH + "/refresh").json()["history"][0]["added"] == 3
     storage.init_db()
-    assert client.post(WATCH+"/refresh").json()["history"][0]["added"]==2
-    assert client.post(WATCH+"/refresh").status_code==409
-    assert len(client.get(TREE).json()["nodes"])==5
-    assert client.post(WATCH,json={"enabled":False}).json()["next_at"]==0
-    assert client.post(WATCH+"/refresh").status_code==409
+    assert client.post(WATCH + "/refresh").json()["history"][0]["added"] == 2
+    assert client.post(WATCH + "/refresh").status_code == 409
+    assert len(client.get(TREE).json()["nodes"]) == 5
+    assert client.post(WATCH, json={"enabled": False}).json()["next_at"] == 0
+    assert client.post(WATCH + "/refresh").status_code == 409
 
 
-def test_watch_due_tick_and_overlap(client,monkeypatch):
-    from app.agents import background
-    client.post(TREE,json={"revision":0,"action":"save","profile":{"topics":["water"]}})
-    client.post(WATCH,json={"enabled":True})
+def test_watch_due_tick_and_overlap(client, monkeypatch):
+    from app.agents import background, exploration
+
+    async def fake_watch_model(cfg, messages, **opts):
+        return LLMResponse(text=json.dumps([
+            {"title": f"water study {i}", "task": f"check water {i}", "criteria": "cite data"}
+            for i in range(3)
+        ]))
+
+    enable_mock(monkeypatch, fake_watch_model)
+    monkeypatch.setattr(exploration, "complete_chat", fake_watch_model)
+    client.post(TREE, json={"revision": 0, "action": "save", "profile": {"topics": ["water"]}})
+    client.post(WATCH, json={"enabled": True, "mode": "model"})
     with storage.get_conn() as db:
         db.execute("UPDATE exploration_schedules SET next_at=1")
     asyncio.run(background.tick())
-    assert len(client.get(TREE).json()["nodes"])==3
-    _,lease=background.claim("default",True,time.time())
-    assert lease and client.post(WATCH+"/refresh").status_code==409
-    client.post(WATCH,json={"enabled":False})
-    assert not background.append("default",lease,background.Schedule(),[{"title":"late"}],2)[0]
+    assert len(client.get(TREE).json()["nodes"]) == 3
+    _, lease = background.claim("default", True, time.time())
+    assert lease and client.post(WATCH + "/refresh").status_code == 409
+    client.post(WATCH, json={"enabled": False})
+    assert not background.append("default", lease, background.Schedule(), [{"title": "late"}], 2)[0]
 
 
 def test_watch_source_and_autostart(client,monkeypatch):

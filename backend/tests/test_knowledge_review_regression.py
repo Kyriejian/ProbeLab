@@ -131,27 +131,24 @@ def test_four_auto_sources_default_to_candidate_and_excluded_from_verified_surfa
         )
         assert csv_resp.status_code == 200
 
-        # Verify 3 candidates exist, while method_decision / literature_evidence / failure_lesson remain active!
+        # Verify 6 auto-metabolized cards are ALL quarantined as candidates (zero auto-active pollution!)
         cand_res = client.get(f"/api/projects/{pid}/knowledge?status=candidate")
         assert cand_res.status_code == 200
         cand_cards = cand_res.json()["cards"]
-        assert len(cand_cards) == 3
+        assert len(cand_cards) == 6
         cand_sources = {c["verification_source"] for c in cand_cards}
-        assert cand_sources == {"auto_tool", "auto_brainstorm", "auto_figure"}
+        assert cand_sources == {"auto_tool", "auto_literature", "auto_brainstorm", "auto_figure"}
         assert all(c["status"] == "candidate" and c["review_state"] == "pending" for c in cand_cards)
 
         active_res = client.get(f"/api/projects/{pid}/knowledge?status=active")
         assert active_res.status_code == 200
-        active_cards = active_res.json()["cards"]
-        active_types = {c["card_type"] for c in active_cards}
-        assert "verified_finding" not in active_types
-        assert {"method_decision", "literature_evidence", "failure_lesson"}.issubset(active_types)
+        assert active_res.json()["cards"] == []
 
-        # Pipeline verified count = 0, candidate_total = 3, experiments stage MUST NOT be completed!
+        # Pipeline verified count = 0, candidate_total = 6, experiments stage MUST NOT be completed!
         pipe = client.get(f"/api/projects/{pid}/pipeline").json()["pipeline"]
         ks = pipe["knowledge_summary"]
         assert ks["verified_finding"] == 0
-        assert ks["candidate_total"] == 3
+        assert ks["candidate_total"] == 6
         assert ks["rejected_total"] == 0
         exp_stage = next(s for s in pipe["stages"] if s["id"] == "experiments")
         assert exp_stage["status"] != "completed"
@@ -178,10 +175,17 @@ def test_four_auto_sources_default_to_candidate_and_excluded_from_verified_surfa
         _, gt_floats = paper_audit._collect_ground_truth_numbers(paper_obj, [])
         assert not any(abs(n - 0.9123) < 1e-4 for n in gt_floats)
 
-        # Source 4: AI distill must NOT read candidate cards in its prompt, must emit candidate synthesis,
-        # and must NOT prematurely supersede active cards!
+        # Source 4: Seed 2 manual active cards so AI distill runs, then verify distill MUST NOT read candidate cards
+        # in its prompt, must emit candidate synthesis, and must NOT prematurely supersede active cards!
+        active_method = client.post(
+            f"/api/projects/{pid}/knowledge",
+            json={"card_type": "method_decision", "title": "Manual Method Baseline", "summary": "Approved baseline protocol."},
+        ).json()["card"]
+        client.post(
+            f"/api/projects/{pid}/knowledge",
+            json={"card_type": "literature_evidence", "title": "Manual Literature Anchor", "summary": "Verified benchmark reference."},
+        )
         seen_prompts: list[str] = []
-        active_method = next(c for c in active_cards if c["card_type"] == "method_decision")
 
         async def _fake_distill(*, messages, **kwargs):
             seen_prompts.append("\n".join(str(m.get("content") or "") for m in messages))

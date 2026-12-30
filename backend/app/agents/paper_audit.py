@@ -5,6 +5,7 @@ import asyncio
 import difflib
 import json
 import math
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -464,6 +465,13 @@ def _parse_openalex_item(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _build_audit_user_agent() -> str:
+    mailto = os.environ.get("PROBELAB_CROSSREF_MAILTO", "").strip()
+    if mailto and "@" in mailto and not mailto.lower().endswith(".local"):
+        return f"ProbeLab/1.1 (+https://github.com/Kyriejian/ProbeLab; mailto:{mailto})"
+    return "ProbeLab/1.1 (+https://github.com/Kyriejian/ProbeLab)"
+
+
 async def verify_bibtex_entries(
     bib_text: str,
     manuscript_tex: str = "",
@@ -554,7 +562,7 @@ async def verify_bibtex_entries(
             "fixed_bibtex": _format_fixed_bibtex(entry["key"], entry["entry_type"], matched) if status in {"mismatch", "verified"} else "",
         }
 
-    headers = {"User-Agent": "ProbeLab-PaperStudio/2.0 (mailto:research@probelab.local)"}
+    headers = {"User-Agent": _build_audit_user_agent()}
     async with httpx.AsyncClient(timeout=14.0, headers=headers, follow_redirects=True) as client:
         sem = asyncio.Semaphore(5)
 

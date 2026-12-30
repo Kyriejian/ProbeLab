@@ -1,4 +1,4 @@
-"""Round 4: Scientify x Novix Project-Level Research Pipeline & Continuous Knowledge Metabolism.
+"""Project-Level Research Pipeline & Knowledge Metabolism.
 
 Unifies Brainstorm Studio, Literature Reviews, Experimental/CLI Runs, Figure Assets,
 Paper Studio 2.0, and Submission Checklists into a single project lifecycle engine
@@ -124,12 +124,30 @@ class KnowledgeStateConflictError(ValueError):
     """Raised when a knowledge card review or mutation conflicts with its current state or revision."""
 
 
+_AUTO_UNREVIEWED_SOURCE_TYPES = {
+    "brainstorm",
+    "roundtable",
+    "ai_metabolism",
+    "literature_search",
+    "paper_bib",
+    "paper_review",
+}
+
+
 def is_confirmed_active_card(card: dict[str, Any]) -> bool:
-    """Only confirmed verified_findings and active regular categories count as verified/active memory."""
+    """Only explicitly confirmed/approved active cards count as verified/active memory."""
     if card.get("status") != "active":
         return False
+    rstate = str(card.get("review_state") or "").strip().lower()
+    if rstate in {"confirmed", "approved"}:
+        return True
+    if rstate in {"pending", "rejected"}:
+        return False
+    vsrc = str(card.get("verification_source") or "").strip()
     if card.get("card_type") == "verified_finding":
-        return card.get("review_state") == "confirmed"
+        return False
+    if vsrc.startswith("auto_") or str(card.get("source_type") or "") in _AUTO_UNREVIEWED_SOURCE_TYPES:
+        return False
     return True
 
 
@@ -161,8 +179,12 @@ def _verification_source_label(card: dict[str, Any]) -> str:
         return f"模型盲审通过 ({model})" if model else "模型盲审通过"
     labels = {
         "auto_tool": "脚本输出候选（待复核）",
+        "auto_literature": "自动检索文献候选（待复核）",
         "auto_brainstorm": "头脑风暴候选（待复核）",
+        "auto_roundtable": "圆桌共识候选（待复核）",
         "auto_figure": "图件推断候选（待复核）",
+        "auto_paper_bib": "论文校验引文候选（待复核）",
+        "auto_paper_review": "审稿问题候选（待复核）",
         "auto_distill": "AI 提炼候选（待复核）",
         "legacy_auto_unreviewed": "旧库自动来源（待复核）",
     }
@@ -276,7 +298,6 @@ def create_manual_knowledge_card(
     if card_type not in VALID_CARD_TYPES:
         raise ValueError(f"不支持的知识卡类型：{card_type}")
     resolved_metrics = list(metrics or []) or _extract_metrics_from_text(f"{title} {summary} {evidence}")
-    is_finding = card_type == "verified_finding"
     now = time.time()
     card, _ = storage.upsert_knowledge_card(
         project_id=pid,
@@ -295,10 +316,10 @@ def create_manual_knowledge_card(
         tags=tags or [],
         metrics=resolved_metrics,
         verification_source="manual_create",
-        review_state="confirmed" if is_finding else "not_required",
-        reviewed_by="researcher" if is_finding else "",
-        reviewed_at=now if is_finding else 0.0,
-        review_note="研究员手动沉淀" if is_finding else "",
+        review_state="confirmed",
+        reviewed_by="researcher",
+        reviewed_at=now,
+        review_note="研究员手动沉淀",
     )
     sync_project_knowledge_ledger(pid)
     return {"card": enrich_knowledge_card(card), "pipeline": compute_project_pipeline(pid)}
@@ -495,26 +516,33 @@ def metabolize_conversation_turn(
 
     for part in parts or []:
         ptype = part.get("type")
-        # 1. Failed Python/Shell/CLI execution -> First-class Failure Lesson card!
+        # 1. Failed Python/Shell/CLI execution -> Candidate Failure Lesson (requires human approval before prompt injection)
         if ptype == "tool" and part.get("name") in {"run_python", "run_shell"} and part.get("error"):
+            raw_out = str(part.get("output") or "").strip()
+            if not raw_out:
+                continue
             title, ev, rule = _extract_failure_lesson_from_output(
                 str(part.get("name")),
                 part.get("input") if isinstance(part.get("input"), dict) else {},
-                str(part.get("output") or ""),
+                raw_out,
             )
             card, is_new = storage.upsert_knowledge_card(
                 project_id=pid,
                 card_type="failure_lesson",
                 title=title,
                 summary=ev,
-                evidence=str(part.get("output") or "")[:600],
+                evidence=raw_out[:600],
                 avoid_rule=rule,
                 source_type="conversation",
                 source_id=conversation_id,
                 source_label=f"会话 · {conversation_title[:40]}",
                 confidence=0.88,
-                tags=["auto-metabolized", str(part.get("name")), "negative-result"],
+                status="candidate",
+                pinned=False,
+                tags=["auto-metabolized", "candidate", str(part.get("name")), "negative-result"],
                 fingerprint=_fingerprint("failure_lesson", title, ev),
+                verification_source="auto_tool",
+                review_state="pending",
             )
             if is_new:
                 created_ids.append(card["id"])
@@ -522,24 +550,31 @@ def metabolize_conversation_turn(
                 updated_count += 1
 
         elif ptype == "cli_run" and part.get("exit_code") not in (None, 0):
+            raw_out = str(part.get("output") or "").strip()
+            if not raw_out:
+                continue
             title, ev, rule = _extract_failure_lesson_from_output(
                 "cli_run",
                 {"agent": part.get("agent"), "command": part.get("command")},
-                str(part.get("output") or ""),
+                raw_out,
             )
             card, is_new = storage.upsert_knowledge_card(
                 project_id=pid,
                 card_type="failure_lesson",
                 title=title,
                 summary=ev,
-                evidence=str(part.get("output") or "")[:600],
+                evidence=raw_out[:600],
                 avoid_rule=rule,
                 source_type="cli_agent",
                 source_id=conversation_id,
                 source_label=f"CLI ({part.get('agent') or 'Agent'}) · {conversation_title[:36]}",
                 confidence=0.86,
-                tags=["auto-metabolized", "cli", "negative-result"],
+                status="candidate",
+                pinned=False,
+                tags=["auto-metabolized", "candidate", "cli", "negative-result"],
                 fingerprint=_fingerprint("failure_lesson", title, ev),
+                verification_source="auto_tool",
+                review_state="pending",
             )
             if is_new:
                 created_ids.append(card["id"])
@@ -564,6 +599,7 @@ def metabolize_conversation_turn(
                     source_label=f"脚本输出候选 · {conversation_title[:36]}",
                     confidence=0.78,
                     status="candidate",
+                    pinned=False,
                     tags=["auto-metabolized", "candidate", str(part.get("name"))],
                     metrics=metrics,
                     fingerprint=_fingerprint("verified_finding", title, snippet),
@@ -575,30 +611,34 @@ def metabolize_conversation_turn(
                 else:
                     updated_count += 1
 
-        # 3. Literature search sources -> Literature Evidence Cards (top 3 per search to avoid bloat)
+        # 3. Literature search sources -> Candidate Literature Cards (skip empty abstracts; require review before injection)
         elif ptype == "sources" and isinstance(part.get("result"), dict):
             papers = (part["result"].get("papers") or [])[:3]
             for p in papers:
                 ptitle = str(p.get("title") or "").strip()
-                if not ptitle:
+                abstract = str(p.get("abstract") or "").strip()[:360]
+                if not ptitle or not abstract:
                     continue
                 doi = str(p.get("doi") or p.get("url") or "").strip()
                 yr = str(p.get("year") or "")
                 venue = str(p.get("venue") or "")
-                abstract = str(p.get("abstract") or "")[:360]
                 card, is_new = storage.upsert_knowledge_card(
                     project_id=pid,
                     card_type="literature_evidence",
                     title=ptitle[:140],
-                    summary=abstract or f"检索自公开文献库（{venue} {yr}）。",
+                    summary=abstract,
                     evidence=f"Authors: {', '.join((p.get('authors') or [])[:4])} | Venue: {venue} ({yr})",
                     doi_or_ref=doi,
                     source_type="literature_search",
                     source_id=conversation_id,
-                    source_label=f"文献检索 · {conversation_title[:32]}",
+                    source_label=f"文献检索候选 · {conversation_title[:32]}",
                     confidence=0.82 if doi else 0.72,
-                    tags=["auto-metabolized", "literature"] + ([yr] if yr else []),
+                    status="candidate",
+                    pinned=False,
+                    tags=["auto-metabolized", "candidate", "literature"] + ([yr] if yr else []),
                     fingerprint=_fingerprint("literature_evidence", ptitle, doi),
+                    verification_source="auto_literature",
+                    review_state="pending",
                 )
                 if is_new:
                     created_ids.append(card["id"])
@@ -618,13 +658,27 @@ def metabolize_roundtable_result(
     title: str,
     result: dict[str, Any],
 ) -> dict[str, Any]:
-    """Capture high-signal multi-model roundtable consensus into a method_decision knowledge card."""
+    """Capture high-signal real multi-model roundtable consensus as a pending candidate card."""
     pid = resolve_project_id(project_id)
-    synthesis = str((result or {}).get("synthesis") or "").strip()
+    if not isinstance(result, dict) or result.get("requires_model"):
+        return {"created": 0, "updated": 0}
+    synthesis = str(result.get("synthesis") or result.get("consensus") or "").strip()
     if len(synthesis) < 24:
         return {"created": 0, "updated": 0}
+    offline_or_err_markers = ("未产生有效回复", "调用失败", "被纯本地隐私模式拦截", "本机离线推演", "综合跳过")
+    if any(m in synthesis for m in offline_or_err_markers):
+        return {"created": 0, "updated": 0}
+    live_entries = [
+        e for e in (result.get("entries") or [])
+        if e.get("status") == "done" and e.get("source") in {"live_model", "live_cli"}
+    ]
+    raw_entries = [e for e in (result.get("entries") or []) if e.get("status") == "done"]
+    if int(result.get("live_count") or 0) <= 0:
+        return {"created": 0, "updated": 0}
+    if raw_entries and not live_entries:
+        return {"created": 0, "updated": 0}
+    entries = live_entries or raw_entries
     clean = re.sub(r"[#*_`>]+", "", " ".join(synthesis.split())).strip()
-    entries = [e for e in (result.get("entries") or []) if e.get("status") == "done"]
     panel = ", ".join(str(e.get("name") or e.get("model") or "")[:24] for e in entries[:4]) or "多模型圆桌"
     card_title = f"圆桌共识：{title[:56]}"
     _, is_new = storage.upsert_knowledge_card(
@@ -635,11 +689,15 @@ def metabolize_roundtable_result(
         evidence=f"参与视角 ({len(entries)}): {panel}",
         source_type="roundtable",
         source_id=conversation_id,
-        source_label=f"多模型圆桌 · {title[:30]}",
-        confidence=0.86 if int(result.get("live_count") or 0) > 0 else 0.72,
-        tags=["auto-metabolized", "roundtable-consensus"],
+        source_label=f"多模型圆桌候选 · {title[:30]}",
+        confidence=0.86 if int(result.get("live_count") or 0) >= 2 else 0.72,
+        status="candidate",
+        pinned=False,
+        tags=["auto-metabolized", "candidate", "roundtable-consensus"],
         metrics=_extract_metrics_from_text(clean),
         fingerprint=_fingerprint("method_decision", card_title, clean[:120]),
+        verification_source="auto_roundtable",
+        review_state="pending",
     )
     storage.update_project_pipeline_record(pid, last_metabolized_at=time.time())
     sync_project_knowledge_ledger(pid)
@@ -649,9 +707,11 @@ def metabolize_roundtable_result(
 def metabolize_brainstorm_session(sess: dict[str, Any], *, sync_ledger: bool = True) -> dict[str, Any]:
     """High-SNR harvester for a single Brainstorm Studio session.
 
-    Only promotes the locked direction (and top high-Elo candidate) plus the focused critique
-    of the selected/leading direction so unselected noise never floods failure_lesson cards.
+    All harvested directions, critiques, and literature items land strictly as pending candidates
+    requiring explicit human approval before entering active context injection.
     """
+    if not isinstance(sess, dict) or sess.get("requires_model") or sess.get("stage") == "requires_model":
+        return {"created": 0, "updated": 0}
     pid = resolve_project_id(str(sess.get("project_id") or "default"))
     created = 0
     updated = 0
@@ -664,6 +724,8 @@ def metabolize_brainstorm_session(sess: dict[str, Any], *, sync_ledger: bool = T
             updated += 1
 
     dirs = list(sess.get("directions") or [])
+    if not dirs:
+        return {"created": 0, "updated": 0}
     sel_id = str(sess.get("selected_direction_id") or "")
     chosen = next((d for d in dirs if d.get("id") == sel_id), None)
     sorted_dirs = sorted(dirs, key=lambda x: int(x.get("elo") or 0), reverse=True)
@@ -682,22 +744,22 @@ def metabolize_brainstorm_session(sess: dict[str, Any], *, sync_ledger: bool = T
                     evidence=f"Elo={d.get('elo', 1200)} | Novelty={d.get('novelty', 0)} | Feasibility={d.get('feasibility', 0)} | Gap: {d.get('literature_gap') or ''}",
                     source_type="brainstorm",
                     source_id=sess["id"],
-                    source_label=f"头脑风暴 · {sess['title'][:36]}",
+                    source_label=f"头脑风暴候选 · {sess['title'][:36]}",
                     confidence=0.92 if is_sel else 0.76,
-                    status="active" if is_sel else "candidate",
-                    pinned=is_sel,
-                    tags=["brainstorm", "locked-hypothesis" if is_sel else "top-candidate"],
+                    status="candidate",
+                    pinned=False,
+                    tags=["brainstorm", "candidate", "locked-hypothesis" if is_sel else "top-candidate"],
                     fingerprint=_fingerprint(
                         "method_decision" if is_sel else "verified_finding",
                         str(d.get("title") or ""),
                         str(d.get("hypothesis") or ""),
                     ),
-                    verification_source="brainstorm" if is_sel else "auto_brainstorm",
-                    review_state="not_required" if is_sel else "pending",
+                    verification_source="auto_brainstorm",
+                    review_state="pending",
                 )
             )
 
-    # Harvest critique ONLY for the locked (or top-ranked) direction to keep negative-constraint SNR crisp
+    # Harvest critique ONLY for the locked (or top-ranked) direction as a pending candidate
     if focus_dir:
         critique = str(focus_dir.get("critique") or "").strip()
         if critique and len(critique) >= 16:
@@ -711,16 +773,21 @@ def metabolize_brainstorm_session(sess: dict[str, Any], *, sync_ledger: bool = T
                     avoid_rule=f"设计实验与撰写论文时须正面回应或规避：{critique[:180]}",
                     source_type="brainstorm",
                     source_id=sess["id"],
-                    source_label=f"头脑风暴审稿 · {sess['title'][:32]}",
+                    source_label=f"头脑风暴审稿候选 · {sess['title'][:32]}",
                     confidence=0.82 if chosen else 0.75,
-                    tags=["brainstorm", "reviewer-risk"],
+                    status="candidate",
+                    pinned=False,
+                    tags=["brainstorm", "candidate", "reviewer-risk"],
                     fingerprint=_fingerprint("failure_lesson", str(focus_dir.get("title") or ""), critique[:120]),
+                    verification_source="auto_brainstorm",
+                    review_state="pending",
                 )
             )
 
     for lit in (sess.get("literature") or [])[:5]:
         ltitle = str(lit.get("title") or "").strip()
-        if not ltitle:
+        labstract = str(lit.get("abstract") or "").strip()[:360]
+        if not ltitle or not labstract:
             continue
         doi = str(lit.get("doi") or lit.get("url") or "").strip()
         _record(
@@ -728,15 +795,19 @@ def metabolize_brainstorm_session(sess: dict[str, Any], *, sync_ledger: bool = T
                 project_id=pid,
                 card_type="literature_evidence",
                 title=ltitle[:140],
-                summary=str(lit.get("abstract") or f"关联头脑风暴「{sess['title']}」的锚定文献。")[:360],
+                summary=labstract,
                 evidence=f"{', '.join((lit.get('authors') or [])[:3])} ({lit.get('year') or ''}) · {lit.get('venue') or ''}",
                 doi_or_ref=doi,
                 source_type="brainstorm",
                 source_id=sess["id"],
-                source_label=f"头脑风暴文献 · {sess['title'][:30]}",
+                source_label=f"头脑风暴文献候选 · {sess['title'][:30]}",
                 confidence=0.84 if doi else 0.72,
-                tags=["brainstorm", "literature"],
+                status="candidate",
+                pinned=False,
+                tags=["brainstorm", "candidate", "literature"],
                 fingerprint=_fingerprint("literature_evidence", ltitle, doi),
+                verification_source="auto_brainstorm",
+                review_state="pending",
             )
         )
 
@@ -807,10 +878,14 @@ def metabolize_paper_project(paper: dict[str, Any], *, sync_ledger: bool = True)
                     doi_or_ref=str(entry.get("doi") or entry["key"]),
                     source_type="paper_bib",
                     source_id=paper["id"],
-                    source_label=f"已校验引文 · {entry['key']}",
+                    source_label=f"校验引文候选 · {entry['key']}",
                     confidence=0.96,
-                    tags=["verified-bibtex", entry["key"]],
+                    status="candidate",
+                    pinned=False,
+                    tags=["verified-bibtex", "candidate", entry["key"]],
                     fingerprint=_fingerprint("literature_evidence", str(entry["title"]), str(entry.get("doi") or "")),
+                    verification_source="auto_paper_bib",
+                    review_state="pending",
                 )
             )
 
@@ -827,10 +902,14 @@ def metabolize_paper_project(paper: dict[str, Any], *, sync_ledger: bool = True)
                     avoid_rule=f"投稿前必须闭环修复：{iss_s[:180]}",
                     source_type="paper_review",
                     source_id=paper["id"],
-                    source_label=f"独立审稿 · {paper['title'][:28]}",
+                    source_label=f"独立审稿候选 · {paper['title'][:28]}",
                     confidence=0.9,
-                    tags=["peer-review", "must-fix"],
+                    status="candidate",
+                    pinned=False,
+                    tags=["peer-review", "candidate", "must-fix"],
                     fingerprint=_fingerprint("failure_lesson", paper["id"], iss_s[:120]),
+                    verification_source="auto_paper_review",
+                    review_state="pending",
                 )
             )
 
@@ -986,9 +1065,7 @@ async def distill_project_knowledge(project_id: str, model_profile_id: str = "",
             continue
         raw_ctype = str(item.get("card_type") or "verified_finding")
         ctype = raw_ctype if raw_ctype in VALID_CARD_TYPES else "verified_finding"
-        is_finding = ctype == "verified_finding"
-        if is_finding:
-            created_pending_candidate = True
+        created_pending_candidate = True
         ev_bits = [f"基于 {len(active_cards)} 条已确认活跃卡片提炼（模型：{chat_cfg.model}）"]
         if suggested_superseded:
             ev_bits.append(f"建议人工复核确认后再归档旧卡：{', '.join(suggested_superseded)}")
@@ -1001,13 +1078,14 @@ async def distill_project_knowledge(project_id: str, model_profile_id: str = "",
             avoid_rule=str(item.get("avoid_rule") or ""),
             source_type="ai_metabolism",
             source_id="",
-            source_label="AI 自动提炼候选" if is_finding else "AI 知识代谢提炼",
+            source_label="AI 自动提炼候选",
             confidence=float(item.get("confidence") or 0.8),
-            status="candidate" if is_finding else "active",
-            tags=[str(t) for t in (item.get("tags") or ["ai-synthesis"])][:6],
+            status="candidate",
+            pinned=False,
+            tags=[str(t) for t in (item.get("tags") or ["ai-synthesis"])][:6] + ["candidate"],
             fingerprint=_fingerprint(ctype, str(item["title"]), str(item.get("summary") or "")[:100]),
             verification_source="auto_distill",
-            review_state="pending" if is_finding else "not_required",
+            review_state="pending",
         )
         if is_new:
             new_syn += 1
@@ -1147,7 +1225,7 @@ def sync_project_knowledge_ledger(project_id: str) -> Path | None:
 
 
 def compute_project_pipeline(project_id: str, *, strict: bool = False) -> dict[str, Any]:
-    """Assemble live 6-stage Scientify x Novix Project Pipeline + Submission Checklist + Knowledge Summary."""
+    """Assemble live 6-stage Project Pipeline + Submission Checklist + Knowledge Summary."""
     from . import brainstorm as bs_mod
     from . import paper_studio
 

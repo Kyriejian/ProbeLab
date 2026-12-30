@@ -14,7 +14,14 @@ from .. import storage
 from ..config import load_config
 from ..files.workspace_fs import resolve_safe_path
 from .llm_client import complete_chat
+from .privacy import PrivacyBlockedError, is_local_url
 from .tools import ToolExecutor
+
+class ModelRequiredError(ValueError):
+    """Raised when automated exploration suggestions require a working model."""
+
+
+EXPLORATION_MODEL_REQUIRED_MSG = "自动生成研究建议需要配置可用真实模型，请在「设置 → 模型配置」中补充后重试（你仍可手动新建研究节点）。"
 
 
 class Profile(BaseModel):
@@ -125,24 +132,8 @@ def propose_followup(project_id, progress):
 
 
 def local_suggestions(profile, parent, files):
-    topics = profile["topics"]
-    focus = "、".join(topics[:3]) or profile["notes"][:90] or "、".join(files)[:100]
-    if parent:
-        focus = parent["title"]
-    context = (f"围绕「{focus}」" + ("，结合上轮遗留问题" if parent else ""))
-    if files:
-        context += "，参考附件 " + "、".join(files)[:220]
-    if profile["notes"]:
-        context += "。研究背景摘录：" + profile["notes"][:280]
-    actions = [
-        ("证据缺口", "对照已有证据和相反结果，列出尚不能确定的关键问题。", "提供可核对的来源和逐项证据缺口，区分摘要与全文。"),
-        ("基线比较", "定义至少两种合理基线，比较评价指标和数据覆盖范围。", "列明可复现的基线、样本规模、假设和不确定性。"),
-        ("稳健性检查", "挑选影响结论的关键假设，在不同取值或分组下重新验证。", "呈现敏感性结果与失败条件，缺少数据时列出所需输入。"),
-        ("反例检验", "提出与主要解释竞争的假设，寻找能区分它们的反例。", "每个解释对应至少一个可证伪的预期和证据来源。"),
-        ("复现审计", "追踪结论到原始材料，检查数据处理和结果可否独立复现。", "逐项记录材料、复现步骤和无法复核的部分。"),
-    ]
-    return [{"title": f"{title} · {focus[:48]}", "task": f"{context}。{task}", "criteria": criteria}
-            for title, task, criteria in actions]
+    """Disabled fake template suggestions: never fabricate research recommendations without a real model."""
+    return []
 
 
 def excerpts(conv, files):
@@ -167,8 +158,8 @@ async def model_suggestions(profile, parent, req, conv):
     from . import pacing
     from .llm_client import ProviderBusy
     cfg = load_config().chat
-    if not cfg.api_key.strip():
-        raise ValueError("请先配置模型，或选择本地生成。")
+    if not (cfg.api_key.strip() or is_local_url(cfg.base_url)):
+        raise ModelRequiredError(EXPLORATION_MODEL_REQUIRED_MSG)
     if req.model.strip():
         cfg.model = req.model.strip()
     data = {"profile": profile, "parent": parent,
@@ -185,7 +176,7 @@ async def model_suggestions(profile, parent, req, conv):
         gate.defer(max(60, exc.retry_after), True)
         raise
     except httpx.HTTPError as exc:
-        raise ValueError("模型接口暂不可用，请稍后再试。") from exc
+        raise ModelRequiredError("模型接口暂不可用，请稍后再试。") from exc
     raw = re.sub(r"^\x60{3}(?:json)?\s*|\x60{3}$", "", response.text.strip(), flags=re.I)
     try:
         items = json.loads(raw)
@@ -199,7 +190,7 @@ async def model_suggestions(profile, parent, req, conv):
             clean.append({k: item[k].strip()[:limit] for k, limit in (("title", 100), ("task", 1600), ("criteria", 800))})
         return clean
     except ValueError as exc:
-        raise ValueError("模型返回的候选任务格式无效，未保存或执行。") from exc
+        raise ModelRequiredError("模型返回的候选任务格式无效，未保存或执行。") from exc
 
 
 async def update(project_id, req):
@@ -226,10 +217,25 @@ async def update(project_id, req):
                 raise ValueError("只能选择当前项目的附件。")
             if len(nodes) > 495:
                 raise ValueError("项目已达 500 个节点，请新建项目。")
+            if req.action == "grow":
+                return {
+                    **read(project_id),
+                    "requires_model": True,
+                    "model_error": EXPLORATION_MODEL_REQUIRED_MSG,
+                    "suggestions": [],
+                }
             if req.action == "model":
-                suggestions = await model_suggestions(profile, node, req, conv)
+                try:
+                    suggestions = await model_suggestions(profile, node, req, conv)
+                except (ModelRequiredError, PrivacyBlockedError) as exc:
+                    return {
+                        **read(project_id),
+                        "requires_model": True,
+                        "model_error": str(exc),
+                        "suggestions": [],
+                    }
             else:
-                suggestions = local_suggestions(profile, node, req.files)
+                suggestions = []
             for item in suggestions:
                 nodes.append({**item, "id": uuid.uuid4().hex, "parent": req.node_id,
                               "origin": req.action, "created": time.time(), "dismissed": False,

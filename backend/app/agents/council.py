@@ -21,7 +21,7 @@ from ..config import (
 )
 from . import cli_agents
 from .llm_client import complete_chat
-from .privacy import PrivacyBlockedError, is_local_url
+from .privacy import PrivacyBlockedError, check_endpoint_allowed, is_local_url
 
 
 class RoundtableParticipantReq(BaseModel):
@@ -38,11 +38,7 @@ class BrainstormRoundtableReq(BaseModel):
     promote_as_direction: bool = False
 
 
-_DEFAULT_OFFLINE_ROLES: list[tuple[str, str, str, str]] = [
-    ("sim_deepseek", "DeepSeek 推演视角", "deepseek", "第一性原理推导、数学形式化与逻辑严谨性检验"),
-    ("sim_gpt", "GPT 跨界综合视角", "openai", "跨学科类比迁移、实验基准对照与工程可执行性"),
-    ("sim_claude", "Claude 严苛审稿视角", "anthropic", "顶会审稿人挑刺、统计显著性漏洞与反例质疑"),
-]
+MIN_LIVE_MODELS_ERROR = "多模型交叉盲审至少需要配置 2 个可用真实模型，请在「设置 → 模型配置」中补充后重试。"
 
 
 class _Participant:
@@ -130,20 +126,6 @@ def _resolve_participants(
                 )
             )
 
-    if not resolved:
-        for sid, name, vendor, role_hint in _DEFAULT_OFFLINE_ROLES:
-            resolved.append(
-                _Participant(
-                    participant_id=sid,
-                    engine="api",
-                    name=name,
-                    vendor=vendor,
-                    model="offline-rubric",
-                    role_hint=role_hint,
-                    is_local=True,
-                    chat_cfg=None,
-                )
-            )
     return resolved
 
 
@@ -159,28 +141,32 @@ def _participant_can_run_live(p: _Participant) -> bool:
     return _can_call_live(p.chat_cfg)
 
 
-def _offline_turn(name: str, vendor: str, role_hint: str, prompt: str, context_hint: str = "") -> str:
-    topic_snip = " ".join((prompt or "").split())[:90]
-    if "审稿" in role_hint or vendor in {"anthropic", "claude"}:
-        return (
-            f"【{name} · 本机离线推演】针对「{topic_snip}」，从严苛同行评议角度提出 3 点核心检验：\n"
-            "1. **基线公平性**：须保证新方法与最强开源基线在完全一致的数据划分、特征预处理和算力预算下对比；\n"
-            "2. **消融归因**：核心增益必须拆解到单个机制模块，并提供多随机种子均值 ± 方差与显著性 p 值；\n"
-            "3. **失败边界**：主动报告 2–3 类失效条件，避免审稿人质疑过度包装。"
-        )
-    if "数学" in role_hint or "推演" in role_hint or vendor in {"deepseek", "codex"}:
-        return (
-            f"【{name} · 本机离线推演】围绕「{topic_snip}」，建议先建立可形式化的第一性原理假设：\n"
-            "1. **变量解耦**：显式区分可控设计变量、环境扰动项与目标可观测量，避免端到端黑箱相关性误导；\n"
-            "2. **守恒/约束先验**：将领域物理或统计先验写成可微正则项或结构约束，降低低样本过拟合风险；\n"
-            "3. **理论界估计**：先用小规模合成数据验证样本复杂度与误差收敛阶数，再扩大实验规模。"
-        )
-    return (
-        f"【{name} · 本机离线推演】围绕「{topic_snip}」，从跨学科方案与实验落地视角建议：\n"
-        "1. **最小可行闭环（48h MVP）**：优先在公开基准集跑通基线与核心模块原型，验证信号方向；\n"
-        "2. **多维评测矩阵**：除主指标外，补充分布外泛化、计算耗时/显存开销与不确定性校准指标；\n"
-        f"3. **后续衔接**：{context_hint or '建议将该方案直接转入自主探索树或实验复现工作台固化代码与数据表。'}"
-    )
+def _requires_model_state(
+    *,
+    council_id: str,
+    topic: str,
+    enable_critique: bool,
+    privacy_mode: str,
+    started_at: float,
+    error_message: str = MIN_LIVE_MODELS_ERROR,
+    blocked: int = 0,
+) -> dict[str, Any]:
+    return {
+        "id": council_id,
+        "topic": topic,
+        "phase": "requires_model",
+        "enable_critique": enable_critique,
+        "requires_model": True,
+        "model_error": error_message,
+        "entries": [],
+        "turns": [],
+        "synthesis": "",
+        "consensus": "",
+        "synthesizer_name": "",
+        "live_count": 0,
+        "privacy_summary": {"mode": privacy_mode, "total_masked": 0, "blocked": blocked},
+        "ts": started_at,
+    }
 
 
 async def run_roundtable(
@@ -196,10 +182,22 @@ async def run_roundtable(
 ) -> dict[str, Any]:
     """Run a full hybrid multi-model + multi-CLI-agent roundtable."""
     app_cfg = cfg or load_config()
-    participants = _resolve_participants(app_cfg, profile_ids)
+    participants = [p for p in _resolve_participants(app_cfg, profile_ids) if _participant_can_run_live(p)]
     council_id = f"council_{uuid.uuid4().hex[:8]}"
     started_at = time.time()
     work_cwd = cwd or str(WORKSPACES_DIR / "default")
+
+    if len(participants) < 2:
+        state = _requires_model_state(
+            council_id=council_id,
+            topic=topic,
+            enable_critique=enable_critique,
+            privacy_mode=app_cfg.privacy.mode,
+            started_at=started_at,
+        )
+        if on_progress:
+            await on_progress(state)
+        return state
 
     entries: list[dict[str, Any]] = [
         {
@@ -211,7 +209,7 @@ async def run_roundtable(
             "role": p.role_hint,
             "is_local": p.is_local,
             "status": "thinking",
-            "source": "live_cli" if (p.engine == "cli" and p.cli_detected) else ("live_model" if _participant_can_run_live(p) else "offline_role"),
+            "source": "live_cli" if p.engine == "cli" else "live_model",
             "statement": "",
             "critique": "",
             "reasoning": "",
@@ -227,8 +225,12 @@ async def run_roundtable(
         "topic": topic,
         "phase": "propose",
         "enable_critique": enable_critique,
+        "requires_model": False,
+        "model_error": "",
         "entries": entries,
+        "turns": entries,
         "synthesis": "",
+        "consensus": "",
         "synthesizer_name": "",
         "live_count": 0,
         "privacy_summary": {"mode": app_cfg.privacy.mode, "total_masked": 0, "blocked": 0},
@@ -294,9 +296,8 @@ async def run_roundtable(
             return
 
         if not _can_call_live(part.chat_cfg):
-            entry["statement"] = _offline_turn(part.name, part.vendor, part.role_hint, topic)
-            entry["status"] = "done"
-            entry["source"] = "offline_role"
+            entry["error"] = MIN_LIVE_MODELS_ERROR
+            entry["status"] = "error"
             entry["elapsed_ms"] = int((time.monotonic() - t0) * 1000)
             await emit()
             return
@@ -312,6 +313,7 @@ async def run_roundtable(
         )
         user_msg = f"【研讨议题】\n{topic}\n\n" + (f"【已有背景上下文】\n{context}\n" if context else "")
         try:
+            check_endpoint_allowed(part.chat_cfg.base_url, app_cfg.privacy, model_name=part.model)
             res = await complete_chat(
                 part.chat_cfg,
                 [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}],
@@ -344,6 +346,19 @@ async def run_roundtable(
         i for i, e in enumerate(entries) if e["status"] == "done" and e["source"] in {"live_model", "live_cli"}
     ]
     state["live_count"] = len(live_indices)
+
+    if len(live_indices) < 2:
+        state = _requires_model_state(
+            council_id=council_id,
+            topic=topic,
+            enable_critique=enable_critique,
+            privacy_mode=app_cfg.privacy.mode,
+            started_at=started_at,
+            error_message=MIN_LIVE_MODELS_ERROR,
+            blocked=int(state["privacy_summary"].get("blocked") or 0),
+        )
+        await emit()
+        return state
 
     # ---- Phase 2: Optional Cross-Critique (when >= 2 live models/CLIs succeeded) ----
     if enable_critique and len(live_indices) >= 2:
@@ -382,6 +397,7 @@ async def run_roundtable(
                     if cli_res.privacy_report.get("total_masked"):
                         state["privacy_summary"]["total_masked"] += int(cli_res.privacy_report["total_masked"])
                 elif part.chat_cfg is not None:
+                    check_endpoint_allowed(part.chat_cfg.base_url, app_cfg.privacy, model_name=part.model)
                     res = await complete_chat(
                         part.chat_cfg,
                         [{"role": "user", "content": prompt}],
@@ -434,10 +450,11 @@ async def run_roundtable(
         f"【原始议题】\n{topic}\n\n【圆桌记录】\n{transcript}"
     )
 
-    if synth_api and _can_call_live(synth_api[0]) and succeeded and any(e["source"] != "offline_role" for e in succeeded):
+    if synth_api and _can_call_live(synth_api[0]) and succeeded:
         s_cfg, s_prof = synth_api
         state["synthesizer_name"] = f"{s_prof.name} ({s_prof.model})"
         try:
+            check_endpoint_allowed(s_cfg.base_url, app_cfg.privacy, model_name=s_prof.model)
             res = await complete_chat(
                 s_cfg,
                 [{"role": "user", "content": synth_prompt}],
@@ -450,9 +467,11 @@ async def run_roundtable(
             if res.privacy_report.get("total_masked"):
                 state["privacy_summary"]["total_masked"] += int(res.privacy_report["total_masked"])
         except PrivacyBlockedError as exc:
-            state["synthesis"] = f"（综合裁决被纯本地隐私模式拦截：{exc}）"
+            state["model_error"] = f"综合裁决被纯本地隐私模式拦截：{exc}"
+            state["synthesis"] = ""
         except Exception as exc:
-            state["synthesis"] = f"（综合裁决调用失败，已保留各专家独立发言：{str(exc)[:180]}）"
+            state["model_error"] = f"综合裁决调用失败，已保留各专家独立发言：{str(exc)[:180]}"
+            state["synthesis"] = ""
     elif succeeded and any(e["source"] == "live_cli" for e in succeeded):
         # Use first live CLI participant to synthesize when no live API model is available
         cli_live = next(participants[i] for i in live_indices if participants[i].engine == "cli" and participants[i].cli_agent)
@@ -469,27 +488,27 @@ async def run_roundtable(
                 privacy=app_cfg.privacy,
                 timeout_sec=min(120, cli_live.cli_agent.timeout_sec),
             )
-            state["synthesis"] = cli_res.text.strip() or "（已完成多 CLI 智能体并发研讨，请查阅上方各专家卡片。）"
+            state["synthesis"] = cli_res.text.strip()
+            if not state["synthesis"]:
+                state["model_error"] = cli_res.error[:180] if cli_res.error else "CLI 主席未返回综合裁决正文。"
         except Exception as exc:
-            state["synthesis"] = f"（CLI 主席综合跳过，已保留各专家独立发言：{str(exc)[:160]}）"
+            state["model_error"] = f"CLI 主席综合失败，已保留各专家独立发言：{str(exc)[:160]}"
+            state["synthesis"] = ""
     else:
-        state["synthesizer_name"] = "ProbeLab 本地结构综合器"
-        if not succeeded:
-            blocked_note = (
-                "所有云端请求均已被「纯本地硬隔离 (Local-Only)」隐私防火墙拦截。请在「设置 → 多模型池 / CLI 智能体」中启用本机模型，或切换为「双向可逆脱敏伪装」模式。"
-                if state["privacy_summary"]["blocked"] > 0
-                else "参与圆桌的模型或 CLI 智能体均未能成功响应，请检查各模型 API Key、CLI 登录状态与网络设置。"
-            )
-            state["synthesis"] = f"**圆桌未产生有效回复**：{blocked_note}"
-        else:
-            names = "、".join(e["name"] for e in succeeded)
-            state["synthesis"] = (
-                f"### 圆桌综合裁决（{names} · 本机离线推演）\n"
-                "- **核心共识**：围绕当前议题，优先构建小规模可复现基线与显式变量对照，以统计显著性检验和失败边界分析作为核心验收门槛。\n"
-                "- **关键权衡**：在机理可解释性与模型拟合上限之间建议采用分步消融（先基线后叠加物理/先验约束），量化每一模块的边际收益。\n"
-                "- **下一步建议**：在「设置 → 多模型池」或「CLI 智能体」中配置 DeepSeek、GPT、Claude、Codex、AGY、Pi 或本机 Ollama 后，即可激活真实跨模型/跨 Agent 并发辩论。"
-            )
+        state = _requires_model_state(
+            council_id=council_id,
+            topic=topic,
+            enable_critique=enable_critique,
+            privacy_mode=app_cfg.privacy.mode,
+            started_at=started_at,
+            error_message=MIN_LIVE_MODELS_ERROR,
+            blocked=int(state["privacy_summary"].get("blocked") or 0),
+        )
+        await emit()
+        return state
 
+    state["turns"] = state["entries"]
+    state["consensus"] = state["synthesis"]
     state["phase"] = "done"
     await emit()
     return state

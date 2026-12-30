@@ -1,5 +1,5 @@
-"""ProbeLab Scientific Brainstorm Studio: TapNow-inspired direction cards & living brainstorm.md
-fused with Google AI Co-Scientist literature grounding, peer-review critique, and hypothesis evolution."""
+"""ProbeLab Scientific Brainstorm Studio: direction cards & living brainstorm.md
+with literature grounding, peer-review critique, and hypothesis evolution."""
 from __future__ import annotations
 
 import json
@@ -15,7 +15,10 @@ from .. import storage
 from ..config import WORKSPACES_DIR, load_config
 from . import council, literature
 from .llm_client import complete_chat
+from .privacy import PrivacyBlockedError, is_local_url
 from .tools import ToolExecutor
+
+MODEL_REQUIRED_MSG = "头脑风暴需要配置可用真实模型，请在「设置 → 模型配置」中填写 API Key 或本地模型地址后重试。"
 
 BrainstormLens = Literal["multi_angle", "cross_domain", "first_principles", "contrarian", "bottleneck"]
 
@@ -42,7 +45,7 @@ class SelectDirectionReq(BaseModel):
 
 class CritiqueReq(BaseModel):
     direction_ids: list[str] = Field(default_factory=list, max_length=12)
-    ground_literature: bool = False
+    ground_literature: bool = True
 
 
 class EvolveReq(BaseModel):
@@ -257,18 +260,24 @@ def _extract_query_terms(topic: str) -> str:
     return " ".join(topic.split())[:180]
 
 
-async def _fetch_grounding_papers(topic: str, limit: int = 6) -> list[dict[str, Any]]:
+def _can_call_model(cfg: Any) -> bool:
+    return bool(str(getattr(cfg, "api_key", "") or "").strip()) or is_local_url(str(getattr(cfg, "base_url", "") or ""))
+
+
+async def _fetch_grounding_papers(topic: str, limit: int = 6) -> tuple[list[dict[str, Any]], str, str]:
     query = _extract_query_terms(topic)
     if not query:
-        return []
+        return [], "empty", "未提取到有效检索关键词，未能执行文献查新。"
     try:
         executor = ToolExecutor(WORKSPACES_DIR / "default")
         res = await literature.search(
             executor,
             {"query": query, "sources": ["OpenAlex", "arXiv"], "limit": limit},
         )
-        papers = res.get("papers") or []
-        return [
+        papers_raw = res.get("papers") or []
+        errors = res.get("errors") or {}
+        counts = res.get("counts") or {}
+        papers = [
             {
                 "number": p.get("number", i + 1),
                 "title": p.get("title", ""),
@@ -280,106 +289,28 @@ async def _fetch_grounding_papers(topic: str, limit: int = 6) -> list[dict[str, 
                 "sources": p.get("sources") or [],
                 "abstract": (p.get("abstract") or "")[:360],
             }
-            for i, p in enumerate(papers[:limit])
+            for i, p in enumerate(papers_raw[:limit])
         ]
-    except Exception:
-        return []
-
-
-def _fallback_directions(topic: str, discipline: str, lens: str, papers: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    cleaned_topic = re.sub(r"^(如何|怎样|请问|探索|研究|分析|基于|针对)", "", " ".join(topic.split())).strip("？?。，, ")
-    short = (cleaned_topic or " ".join(topic.split()))[:16].rstrip("的与和及，,：: ")
-    anchor = (
-        f"结合检索到的 {len(papers)} 篇公开文献（如「{papers[0]['title'][:48]}」），现有方法在泛化边界与机制可解释性上仍存在明显缺口。"
-        if papers
-        else "尚未联网匹配到足够相近题录，建议进一步以英文核心术语补充 OpenAlex / arXiv 查新。"
-    )
-    templates: list[tuple[str, str, str, str, str, str, str, int, int, int, int]] = [
-        (
-            "A",
-            f"机理重构：{short} 的可解释因果建模",
-            "第一性原理 / 机理创新",
-            f"针对「{short}」，现有端到端方法混淆了相关特征与关键因果变量；引入显式结构约束与反事实扰动后，可在分布外场景下显著降低误差。",
-            "构建「基线模型 vs 结构约束模型」严格同划分对照实验，设计至少 2 组分布外/扰动压力测试并输出消融表与误差分解图。",
-            anchor,
-            "审稿风险：结构约束过强可能牺牲分布内拟合上限，必须用消融实验量化精度与泛化的帕累托前沿。",
-            "先在小规模公开基准集上验证关键变量的反事实敏感度（1–2 天内可得初步结论）。",
-            8, 8, 8, 1220,
-        ),
-        (
-            "B",
-            f"跨学科迁移：面向 {discipline} 的多尺度表征框架",
-            "跨学科类比迁移",
-            f"将物理学/信息论中的多尺度守恒或不确定性校准思想引入「{short}」，有望在低样本条件下同时提升预测准确度与置信区间可靠性。",
-            "在低样本（10%/25%/50% 数据比例）梯度下对比传统方法与多尺度校准框架，报告主指标、ECE 校准误差与跨随机种子方差。",
-            anchor,
-            "审稿风险：跨学科类比容易停留在概念包装层面，需要给出清晰的数学等价或归纳偏置证明。",
-            "完成核心损失函数/正则项的最小 PyTorch/Python 原型，并与强基线跑通 3 组随机种子。",
-            9, 7, 9, 1235,
-        ),
-        (
-            "C",
-            f"反向假设：挑战「{short}」主流范式的极简高效基线",
-            "反向质疑 / 瓶颈突破",
-            f"主流方案在「{short}」上可能存在过度参数化或冗余计算；通过系统剥离复杂模块并重构数据质量与特征工程，极简架构即可逼近甚至超越 SOTA。",
-            "按模块逐一剥离主流 SOTA 组件，绘制「参数量/算力耗时 vs 核心性能」缩放曲线，定位真正产生增益的核心因子。",
-            anchor,
-            "审稿风险：负结果或极简方案需要极高的数据覆盖面和严谨统计显著性检验（如 Bootstrap/配对检验），避免被质疑调参不足。",
-            "复现 1–2 个主流公开基线并建立标准化评测脚本与耗时/显存统计基线。",
-            7, 9, 8, 1210,
-        ),
-        (
-            "D",
-            f"闭环验证：面向「{short}」的新评测基准与失效诊断集",
-            "数据与评测范式",
-            f"当前针对「{short}」的评测过度依赖单一静态指标，掩盖了真实场景下的长尾失效模式；建立多维压力诊断套件将揭示现有模型的共性盲区。",
-            "按失效成因构造分层诊断子集，评测 4+ 代表性基线模型，产出失效归因热力图与可复跑评测协议。",
-            anchor,
-            "审稿风险：纯基准类工作若缺少可操作的改进方法，容易被审稿人要求补充「如何修复盲区」的验证实验。",
-            "收集并标注首批 50–100 个典型边界失败样例，统计主流方法的错误分布。",
-            8, 8, 9, 1215,
-        ),
-    ]
-    if lens == "contrarian":
-        templates[0], templates[2] = templates[2], templates[0]
-    elif lens == "cross_domain":
-        templates[0], templates[1] = templates[1], templates[0]
-    elif lens == "bottleneck":
-        templates[0], templates[3] = templates[3], templates[0]
-
-    result: list[dict[str, Any]] = []
-    for idx, tpl in enumerate(templates):
-        letter = chr(ord("A") + idx)
-        _, title, angle, hyp, method, gap, critique, next_step, nov, feas, imp, elo = tpl
-        result.append(
-            {
-                "id": f"dir_{uuid.uuid4().hex[:8]}",
-                "letter": letter,
-                "title": title,
-                "angle": angle,
-                "hypothesis": hyp,
-                "method": method,
-                "literature_gap": gap,
-                "critique": critique,
-                "next_step": next_step,
-                "novelty": nov,
-                "feasibility": feas,
-                "impact": imp,
-                "elo": elo,
-                "evolved_from": [],
-            }
-        )
-    return result
+        err_summary = "；".join(f"{src}: {msg}" for src, msg in errors.items())
+        if not counts and errors:
+            return [], "error", f"文献查新失败（{err_summary}），当前结论未经过外部文献核验。"
+        if errors and papers:
+            return papers, "partial", f"部分文献来源检索失败（{err_summary}），已保留其余来源结果。"
+        if not papers:
+            return [], "empty", f"公开文献库未匹配到「{query[:40]}」相关题录，请尝试换用英文关键词。"
+        return papers, "ok", ""
+    except Exception as exc:
+        return [], "error", f"文献查新异常（{type(exc).__name__}: {str(exc)[:160]}），当前结论未经过外部文献核验。"
 
 
 async def _llm_generate_directions(
     topic: str, discipline: str, lens: str, papers: list[dict[str, Any]], project_id: str = "default"
-) -> list[dict[str, Any]] | None:
+) -> tuple[list[dict[str, Any]] | None, str]:
     from . import project_hub
 
     cfg = load_config().chat
-    if not cfg.api_key.strip():
-        return None
+    if not _can_call_model(cfg):
+        return None, MODEL_REQUIRED_MSG
     lens_name, lens_desc = LENS_LABELS.get(lens, LENS_LABELS["multi_angle"])
     lit_context = "\n".join(
         f"[{p['number']}] {p['title']} ({p.get('year') or ''}, {p.get('venue') or ''}) {p.get('abstract', '')[:220]}"
@@ -388,7 +319,7 @@ async def _llm_generate_directions(
     kb_ctx = project_hub.build_knowledge_context(project_id, target="brainstorm", max_chars=1600)
 
     prompt = (
-        "你是 ProbeLab 科研头脑风暴主理人（融合 TapNow 方向卡片架构与 Google AI Co-Scientist 假说生成与审稿机制）。\n"
+        "你是 ProbeLab 科研头脑风暴主理人（融合方向卡片架构与假说生成及审稿机制）。\n"
         f"请围绕研究议题生成 4 个**彼此显著区分、具体可执行、可证伪**的科研方向。\n\n"
         f"研究议题：{topic}\n"
         f"学科领域：{discipline}\n"
@@ -409,38 +340,45 @@ async def _llm_generate_directions(
             max_tokens=2800,
             stream=False,
         )
+    except PrivacyBlockedError as exc:
+        return None, str(exc)
+    except Exception as exc:
+        return None, f"模型调用失败（{str(exc)[:200]}），请在「设置 → 模型配置」中检查接口与密钥后重试。"
+    try:
         raw_list = _extract_json_block(resp.text)
-        if not isinstance(raw_list, list) or not raw_list:
-            return None
-        out: list[dict[str, Any]] = []
-        for idx, item in enumerate(raw_list[:4]):
-            if not isinstance(item, dict):
-                continue
-            nov = _clamp_score(item.get("novelty"), 8)
-            feas = _clamp_score(item.get("feasibility"), 7)
-            imp = _clamp_score(item.get("impact"), 8)
-            elo = 1150 + nov * 3 + feas * 3 + imp * 3
-            out.append(
-                {
-                    "id": f"dir_{uuid.uuid4().hex[:8]}",
-                    "letter": chr(ord("A") + idx),
-                    "title": str(item.get("title") or f"科研方向 {chr(ord('A') + idx)}")[:60],
-                    "angle": str(item.get("angle") or lens_name)[:24],
-                    "hypothesis": str(item.get("hypothesis") or "").strip(),
-                    "method": str(item.get("method") or "").strip(),
-                    "literature_gap": str(item.get("literature_gap") or "").strip(),
-                    "critique": str(item.get("critique") or "").strip(),
-                    "next_step": str(item.get("next_step") or "").strip(),
-                    "novelty": nov,
-                    "feasibility": feas,
-                    "impact": imp,
-                    "elo": elo,
-                    "evolved_from": [],
-                }
-            )
-        return out or None
     except Exception:
-        return None
+        return None, "模型返回的方向内容不是有效 JSON，未写入任何伪方向，请重试或切换模型。"
+    if not isinstance(raw_list, list) or not raw_list:
+        return None, "模型未返回有效的候选方向数组，未写入任何伪方向，请重试或切换模型。"
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_list[:4]):
+        if not isinstance(item, dict) or not str(item.get("title") or "").strip():
+            continue
+        nov = _clamp_score(item.get("novelty"), 7)
+        feas = _clamp_score(item.get("feasibility"), 7)
+        imp = _clamp_score(item.get("impact"), 7)
+        elo = 1150 + nov * 3 + feas * 3 + imp * 3
+        out.append(
+            {
+                "id": f"dir_{uuid.uuid4().hex[:8]}",
+                "letter": chr(ord("A") + len(out)),
+                "title": str(item["title"]).strip()[:60],
+                "angle": str(item.get("angle") or lens_name)[:24],
+                "hypothesis": str(item.get("hypothesis") or "").strip(),
+                "method": str(item.get("method") or "").strip(),
+                "literature_gap": str(item.get("literature_gap") or "").strip(),
+                "critique": str(item.get("critique") or "").strip(),
+                "next_step": str(item.get("next_step") or "").strip(),
+                "novelty": nov,
+                "feasibility": feas,
+                "impact": imp,
+                "elo": elo,
+                "evolved_from": [],
+            }
+        )
+    if not out:
+        return None, "模型返回的方向缺少有效标题或结构，未写入任何伪方向，请重试。"
+    return out, ""
 
 
 async def create_session(req: CreateBrainstormReq) -> tuple[dict[str, Any], bool]:
@@ -450,16 +388,43 @@ async def create_session(req: CreateBrainstormReq) -> tuple[dict[str, Any], bool
     if not storage.get_project(req.project_id):
         raise ValueError("找不到指定的科研项目。")
 
-    papers = await _fetch_grounding_papers(topic, limit=6) if req.ground_literature else []
-    llm_dirs = await _llm_generate_directions(topic, req.discipline, req.lens, papers, project_id=req.project_id)
-    used_model = llm_dirs is not None
-    directions = llm_dirs or _fallback_directions(topic, req.discipline, req.lens, papers)
+    if req.ground_literature:
+        papers, g_status, g_warning = await _fetch_grounding_papers(topic, limit=6)
+    else:
+        papers, g_status, g_warning = [], "disabled", ""
+    llm_dirs, llm_err = await _llm_generate_directions(topic, req.discipline, req.lens, papers, project_id=req.project_id)
 
     title = (topic[:34] + "…") if len(topic) > 36 else topic
     now = _now()
+    if not llm_dirs:
+        err_sess: dict[str, Any] = {
+            "id": "",
+            "project_id": req.project_id,
+            "title": title,
+            "topic": topic,
+            "discipline": req.discipline.strip() or "通用交叉学科",
+            "lens": req.lens,
+            "stage": "requires_model",
+            "selected_direction_id": "",
+            "directions": [],
+            "literature": papers,
+            "messages": [
+                {"id": uuid.uuid4().hex[:8], "role": "user", "content": topic, "ts": now},
+            ],
+            "document_md": "",
+            "requires_model": True,
+            "model_error": llm_err or MODEL_REQUIRED_MSG,
+            "grounding_status": g_status,
+            "grounding_warning": g_warning,
+            "created_at": now,
+            "updated_at": now,
+        }
+        return err_sess, False
+
     intro_msg = (
-        f"已围绕「{title}」生成 {len(directions)} 个互补科研方向"
+        f"已围绕「{title}」生成 {len(llm_dirs)} 个互补科研方向"
         + (f"，并挂载了 {len(papers)} 篇公开文献作为查新锚点。" if papers else "。")
+        + (f"（查新提示：{g_warning}）" if g_warning else "")
         + "你可以点击任意卡片上的「选定此方向 ↗」锁定主攻路线，或勾选 2 个以上方向进行「交叉融合演化」。"
     )
     sess: dict[str, Any] = {
@@ -471,7 +436,7 @@ async def create_session(req: CreateBrainstormReq) -> tuple[dict[str, Any], bool
         "lens": req.lens,
         "stage": "diverge",
         "selected_direction_id": "",
-        "directions": directions,
+        "directions": llm_dirs,
         "literature": papers,
         "messages": [
             {"id": uuid.uuid4().hex[:8], "role": "user", "content": topic, "ts": now},
@@ -482,7 +447,14 @@ async def create_session(req: CreateBrainstormReq) -> tuple[dict[str, Any], bool
         "updated_at": now,
     }
     sess["document_md"] = render_brainstorm_document(sess)
-    return _save_session(sess), used_model
+    saved = _save_session(sess)
+    return {
+        **saved,
+        "requires_model": False,
+        "model_error": "",
+        "grounding_status": g_status,
+        "grounding_warning": g_warning,
+    }, True
 
 
 def select_direction(session_id: str, direction_id: str) -> dict[str, Any]:
@@ -536,73 +508,138 @@ async def critique_session(session_id: str, req: CritiqueReq) -> tuple[dict[str,
 
     target_ids = set(req.direction_ids) if req.direction_ids else {d["id"] for d in dirs}
     if req.ground_literature:
-        fresh = await _fetch_grounding_papers(sess["topic"], limit=6)
-        if fresh:
-            sess["literature"] = fresh
+        fresh, g_status, g_warning = await _fetch_grounding_papers(sess["topic"], limit=6)
+    else:
+        fresh, g_status, g_warning = [], "disabled", ""
 
-    used_model = False
     cfg = load_config().chat
-    if cfg.api_key.strip():
-        brief = [
+    if not _can_call_model(cfg):
+        return (
             {
-                "id": d["id"],
-                "letter": d["letter"],
-                "title": d["title"],
-                "hypothesis": d["hypothesis"],
-                "method": d["method"],
-            }
-            for d in dirs
-            if d["id"] in target_ids
-        ]
-        kb_block = ""
-        try:
-            from . import project_hub
-
-            kb_block = project_hub.build_knowledge_context(sess.get("project_id") or "default", target="brainstorm", max_chars=1200)
-        except Exception:
-            kb_block = ""
-        prompt = (
-            "你是顶会/顶刊虚拟审稿人（参考 Google AI Co-Scientist Reflection & Tournament Elo 评审机制）。\n"
-            f"研究议题：{sess['topic']}\n"
-            + (f"{kb_block}\n\n" if kb_block else "")
-            + f"待评审方向列表：{json.dumps(brief, ensure_ascii=False)}\n\n"
-            "请严格输出 JSON 数组，为每个方向给出独立客观评分与最尖锐的审稿质疑，并给出相对 Elo 分数（1150-1350 之间，拉开强弱梯度）：\n"
-            '[{"id":"dir_xxx","novelty":8,"feasibility":7,"impact":9,"elo":1265,"critique":"尖锐但具建设性的审稿质疑与改进建议(50-110字)"}]'
+                **sess,
+                "literature": fresh if fresh else sess["literature"],
+                "requires_model": True,
+                "model_error": MODEL_REQUIRED_MSG,
+                "grounding_status": g_status,
+                "grounding_warning": g_warning,
+            },
+            False,
         )
-        try:
-            resp = await complete_chat(cfg, [{"role": "user", "content": prompt}], tools=None, max_tokens=2000, stream=False)
-            parsed = _extract_json_block(resp.text)
-            if isinstance(parsed, list):
-                by_id = {str(x.get("id")): x for x in parsed if isinstance(x, dict) and x.get("id")}
-                for d in dirs:
-                    rev = by_id.get(d["id"])
-                    if rev:
-                        d["novelty"] = _clamp_score(rev.get("novelty"), d.get("novelty", 7))
-                        d["feasibility"] = _clamp_score(rev.get("feasibility"), d.get("feasibility", 7))
-                        d["impact"] = _clamp_score(rev.get("impact"), d.get("impact", 7))
-                        try:
-                            d["elo"] = max(1000, min(1500, int(round(float(rev.get("elo", d.get("elo", 1200)))))))
-                        except Exception:
-                            pass
-                        if rev.get("critique"):
-                            d["critique"] = str(rev["critique"]).strip()
-                used_model = True
-        except Exception:
-            used_model = False
 
-    if not used_model:
-        # Deterministic scientific rigor tournament rubric when offline / no API key
-        for d in dirs:
-            if d["id"] not in target_ids:
-                continue
-            has_ctrl = any(k in (d.get("method") or "") for k in ("对照", "消融", "基线", "验证", "统计", "基准"))
-            has_gap = len(d.get("literature_gap") or "") > 20
-            bonus = (18 if has_ctrl else 0) + (12 if has_gap else 0)
-            score_sum = d.get("novelty", 7) * 4 + d.get("feasibility", 7) * 4 + d.get("impact", 7) * 4
-            d["elo"] = max(1120, min(1360, 1130 + score_sum + bonus))
-            if not d.get("critique"):
-                d["critique"] = "需进一步明确统计显著性检验标准与强基线对比口径，并核查是否已有相近预印本。"
+    brief = [
+        {
+            "id": d["id"],
+            "letter": d["letter"],
+            "title": d["title"],
+            "hypothesis": d["hypothesis"],
+            "method": d["method"],
+        }
+        for d in dirs
+        if d["id"] in target_ids
+    ]
+    kb_block = ""
+    try:
+        from . import project_hub
 
+        kb_block = project_hub.build_knowledge_context(sess.get("project_id") or "default", target="brainstorm", max_chars=1200)
+    except Exception:
+        kb_block = ""
+    lit_context = "\n".join(
+        f"[{p['number']}] {p['title']} ({p.get('year') or ''}, {p.get('venue') or ''})"
+        for p in (fresh or sess["literature"])[:6]
+    ) or "（无外部检索题录）"
+    prompt = (
+        "你是顶会/顶刊虚拟审稿人（参考 Reflection & Tournament Elo 评审机制）。\n"
+        f"研究议题：{sess['topic']}\n"
+        + (f"{kb_block}\n\n" if kb_block else "")
+        + f"已检索文献参考：\n{lit_context}\n\n"
+        + f"待评审方向列表：{json.dumps(brief, ensure_ascii=False)}\n\n"
+        "请严格输出 JSON 数组，为每个方向给出独立客观评分与最尖锐的审稿质疑，并给出相对 Elo 分数（1150-1350 之间，拉开强弱梯度）：\n"
+        '[{"id":"dir_xxx","novelty":8,"feasibility":7,"impact":9,"elo":1265,"critique":"尖锐但具建设性的审稿质疑与改进建议(50-110字)"}]'
+    )
+    try:
+        resp = await complete_chat(cfg, [{"role": "user", "content": prompt}], tools=None, max_tokens=2000, stream=False)
+    except PrivacyBlockedError as exc:
+        return (
+            {
+                **sess,
+                "literature": fresh if fresh else sess["literature"],
+                "requires_model": True,
+                "model_error": str(exc),
+                "grounding_status": g_status,
+                "grounding_warning": g_warning,
+            },
+            False,
+        )
+    except Exception as exc:
+        return (
+            {
+                **sess,
+                "literature": fresh if fresh else sess["literature"],
+                "requires_model": True,
+                "model_error": f"审稿对抗模型调用失败（{str(exc)[:200]}），未修改任何方向评分。",
+                "grounding_status": g_status,
+                "grounding_warning": g_warning,
+            },
+            False,
+        )
+    try:
+        parsed = _extract_json_block(resp.text)
+    except Exception:
+        return (
+            {
+                **sess,
+                "literature": fresh if fresh else sess["literature"],
+                "requires_model": True,
+                "model_error": "模型返回的评审结果不是有效 JSON，未修改任何方向评分。",
+                "grounding_status": g_status,
+                "grounding_warning": g_warning,
+            },
+            False,
+        )
+    if not isinstance(parsed, list):
+        return (
+            {
+                **sess,
+                "literature": fresh if fresh else sess["literature"],
+                "requires_model": True,
+                "model_error": "模型返回的评审结果不是有效 JSON 数组，未修改任何方向评分。",
+                "grounding_status": g_status,
+                "grounding_warning": g_warning,
+            },
+            False,
+        )
+    by_id = {str(x.get("id")): x for x in parsed if isinstance(x, dict) and x.get("id")}
+    updated_any = False
+    for d in dirs:
+        rev = by_id.get(d["id"])
+        if rev:
+            d["novelty"] = _clamp_score(rev.get("novelty"), d.get("novelty", 7))
+            d["feasibility"] = _clamp_score(rev.get("feasibility"), d.get("feasibility", 7))
+            d["impact"] = _clamp_score(rev.get("impact"), d.get("impact", 7))
+            if rev.get("elo") is not None:
+                try:
+                    d["elo"] = max(1000, min(1500, int(round(float(rev["elo"])))))
+                except Exception:
+                    pass
+            if rev.get("critique"):
+                d["critique"] = str(rev["critique"]).strip()
+            updated_any = True
+    if not updated_any:
+        return (
+            {
+                **sess,
+                "literature": fresh if fresh else sess["literature"],
+                "requires_model": True,
+                "model_error": "模型评审结果未能匹配到任何候选方向 ID，未修改任何方向评分。",
+                "grounding_status": g_status,
+                "grounding_warning": g_warning,
+            },
+            False,
+        )
+
+    if fresh:
+        sess["literature"] = fresh
     dirs.sort(key=lambda x: x.get("elo", 1200), reverse=True)
     sess["stage"] = "critique" if not sess["selected_direction_id"] else "commit"
     top = dirs[0]
@@ -611,8 +648,9 @@ async def critique_session(session_id: str, req: CritiqueReq) -> tuple[dict[str,
             "id": uuid.uuid4().hex[:8],
             "role": "assistant",
             "content": (
-                f"已完成虚拟审稿对抗与 Elo 排位（{'大模型深度评审' if used_model else '本机科学严谨度评估'}）。"
+                f"已完成虚拟审稿对抗与 Elo 排位（大模型深度评审）。"
                 f"当前综合领跑：**方向 {top['letter']} · {top['title']}**（Elo {top['elo']}）。"
+                + (f"（查新提示：{g_warning}）" if g_warning else "")
             ),
             "ts": _now(),
         }
@@ -625,7 +663,13 @@ async def critique_session(session_id: str, req: CritiqueReq) -> tuple[dict[str,
         project_hub.metabolize_brainstorm_session(saved)
     except Exception:
         pass
-    return saved, used_model
+    return {
+        **saved,
+        "requires_model": False,
+        "model_error": "",
+        "grounding_status": g_status,
+        "grounding_warning": g_warning,
+    }, True
 
 
 async def evolve_directions(session_id: str, req: EvolveReq) -> tuple[dict[str, Any], dict[str, Any], bool]:
@@ -638,67 +682,65 @@ async def evolve_directions(session_id: str, req: EvolveReq) -> tuple[dict[str, 
 
     next_letter = chr(ord("A") + min(25, len(sess["directions"])))
     parent_letters = "+".join(p["letter"] for p in parents)
-    used_model = False
-    new_dir: dict[str, Any] | None = None
     cfg = load_config().chat
+    if not _can_call_model(cfg):
+        return ({**sess, "requires_model": True, "model_error": MODEL_REQUIRED_MSG}, None, False)
 
-    if cfg.api_key.strip():
-        prompt = (
-            "你是 Google AI Co-Scientist 风格的「假说演化智能体 (Evolution Agent)」。\n"
-            f"原始科研议题：{sess['topic']}\n"
-            f"待融合的父方向：{json.dumps(parents, ensure_ascii=False)}\n"
-            f"用户额外融合偏好：{req.focus or '取长补短，重点化解各方向的审稿人质疑，提升可证伪性与顶会发表潜力'}\n\n"
-            "请严格输出一个 JSON 对象（无额外文本），代表演化融合后的全新高阶科研方向：\n"
-            '{"title":"融合后的精炼中文标题(<=28字)","angle":"融合演化","hypothesis":"融合后的可证伪核心假说(70-140字)",'
-            '"method":"整合双方优势且弥补审稿漏洞的实验设计(70-140字)","literature_gap":"更清晰的创新定位与研究缺口(40-90字)",'
-            '"critique":"融合方案仍需警惕的残留风险(40-90字)","next_step":"首个最小可验证实验步骤(30-70字)",'
-            '"novelty":9,"feasibility":8,"impact":9}'
+    prompt = (
+        "你是科研「假说演化智能体 (Evolution Agent)」。\n"
+        f"原始科研议题：{sess['topic']}\n"
+        f"待融合的父方向：{json.dumps(parents, ensure_ascii=False)}\n"
+        f"用户额外融合偏好：{req.focus or '取长补短，重点化解各方向的审稿人质疑，提升可证伪性与顶会发表潜力'}\n\n"
+        "请严格输出一个 JSON 对象（无额外文本），代表演化融合后的全新高阶科研方向：\n"
+        '{"title":"融合后的精炼中文标题(<=28字)","angle":"融合演化","hypothesis":"融合后的可证伪核心假说(70-140字)",'
+        '"method":"整合双方优势且弥补审稿漏洞的实验设计(70-140字)","literature_gap":"更清晰的创新定位与研究缺口(40-90字)",'
+        '"critique":"融合方案仍需警惕的残留风险(40-90字)","next_step":"首个最小可验证实验步骤(30-70字)",'
+        '"novelty":8,"feasibility":8,"impact":8}'
+    )
+    try:
+        resp = await complete_chat(cfg, [{"role": "user", "content": prompt}], tools=None, max_tokens=1600, stream=False)
+    except PrivacyBlockedError as exc:
+        return ({**sess, "requires_model": True, "model_error": str(exc)}, None, False)
+    except Exception as exc:
+        return (
+            {**sess, "requires_model": True, "model_error": f"融合演化模型调用失败（{str(exc)[:200]}），未写入任何伪方向。"},
+            None,
+            False,
         )
-        try:
-            resp = await complete_chat(cfg, [{"role": "user", "content": prompt}], tools=None, max_tokens=1600, stream=False)
-            obj = _extract_json_block(resp.text)
-            if isinstance(obj, dict) and obj.get("title"):
-                max_elo = max(p.get("elo", 1200) for p in parents)
-                new_dir = {
-                    "id": f"dir_{uuid.uuid4().hex[:8]}",
-                    "letter": next_letter,
-                    "title": str(obj["title"])[:64],
-                    "angle": f"融合演化 ({parent_letters})",
-                    "hypothesis": str(obj.get("hypothesis") or "").strip(),
-                    "method": str(obj.get("method") or "").strip(),
-                    "literature_gap": str(obj.get("literature_gap") or "").strip(),
-                    "critique": str(obj.get("critique") or "").strip(),
-                    "next_step": str(obj.get("next_step") or "").strip(),
-                    "novelty": _clamp_score(obj.get("novelty"), 9),
-                    "feasibility": _clamp_score(obj.get("feasibility"), 8),
-                    "impact": _clamp_score(obj.get("impact"), 9),
-                    "elo": min(1450, max_elo + 35),
-                    "evolved_from": [p["id"] for p in parents],
-                }
-                used_model = True
-        except Exception:
-            used_model = False
+    try:
+        obj = _extract_json_block(resp.text)
+    except Exception:
+        return (
+            {**sess, "requires_model": True, "model_error": "模型返回的融合方向不是有效 JSON，未写入任何伪方向。"},
+            None,
+            False,
+        )
+    if not isinstance(obj, dict) or not str(obj.get("title") or "").strip():
+        return (
+            {**sess, "requires_model": True, "model_error": "模型未返回有效的融合方向对象，未写入任何伪方向。"},
+            None,
+            False,
+        )
 
-    if new_dir is None:
-        max_elo = max(p.get("elo", 1200) for p in parents)
-        p0_head = str(parents[0]["title"]).split("：")[0].strip()[:10]
-        p1_head = str(parents[1]["angle"]).split("/")[0].strip()[:10]
-        new_dir = {
-            "id": f"dir_{uuid.uuid4().hex[:8]}",
-            "letter": next_letter,
-            "title": f"融合假说（{parent_letters}）：{p0_head} × {p1_head}",
-            "angle": f"融合演化 ({parent_letters})",
-            "hypothesis": f"结合方向 {parents[0]['letter']} 的核心机理与方向 {parents[1]['letter']} 的方法优势，在保持可解释性与低资源开销的前提下，同步化解单一路线的泛化与审稿风险。{(' 补充聚焦：' + req.focus) if req.focus else ''}",
-            "method": f"第一阶段执行方向 {parents[0]['letter']} 的核心对照实验，第二阶段叠加入方向 {parents[1]['letter']} 的消融与压力测试基准，输出统一统计检验表。",
-            "literature_gap": parents[0].get("literature_gap") or "整合两条互补路线的文献空白，形成更难被单一基线替代的复合贡献。",
-            "critique": "融合双路线可能增加实验复杂度，必须明确每一模块的独立边际收益（分步消融证明缺一不可）。",
-            "next_step": f"先用最小公开数据集同时跑通 {parent_letters} 的核心模块联合消融实验。",
-            "novelty": min(10, max(p.get("novelty", 7) for p in parents) + 1),
-            "feasibility": max(6, min(p.get("feasibility", 7) for p in parents)),
-            "impact": min(10, max(p.get("impact", 7) for p in parents) + 1),
-            "elo": min(1450, max_elo + 28),
-            "evolved_from": [p["id"] for p in parents],
-        }
+    nov = _clamp_score(obj.get("novelty"), 7)
+    feas = _clamp_score(obj.get("feasibility"), 7)
+    imp = _clamp_score(obj.get("impact"), 7)
+    new_dir: dict[str, Any] = {
+        "id": f"dir_{uuid.uuid4().hex[:8]}",
+        "letter": next_letter,
+        "title": str(obj["title"]).strip()[:64],
+        "angle": f"融合演化 ({parent_letters})",
+        "hypothesis": str(obj.get("hypothesis") or "").strip(),
+        "method": str(obj.get("method") or "").strip(),
+        "literature_gap": str(obj.get("literature_gap") or "").strip(),
+        "critique": str(obj.get("critique") or "").strip(),
+        "next_step": str(obj.get("next_step") or "").strip(),
+        "novelty": nov,
+        "feasibility": feas,
+        "impact": imp,
+        "elo": 1150 + nov * 3 + feas * 3 + imp * 3,
+        "evolved_from": [p["id"] for p in parents],
+    }
 
     sess["directions"].insert(0, new_dir)
     sess["stage"] = "evolve" if not sess["selected_direction_id"] else "commit"
@@ -711,7 +753,8 @@ async def evolve_directions(session_id: str, req: EvolveReq) -> tuple[dict[str, 
         }
     )
     sess["document_md"] = render_brainstorm_document(sess)
-    return _save_session(sess), new_dir, used_model
+    saved = _save_session(sess)
+    return {**saved, "requires_model": False, "model_error": ""}, new_dir, True
 
 
 async def discuss_session(session_id: str, req: DiscussReq) -> tuple[dict[str, Any], bool]:
@@ -731,40 +774,39 @@ async def discuss_session(session_id: str, req: DiscussReq) -> tuple[dict[str, A
         }
     )
 
-    used_model = False
-    reply_text = ""
     cfg = load_config().chat
-    if cfg.api_key.strip():
+    if not _can_call_model(cfg):
+        return ({**sess, "requires_model": True, "model_error": MODEL_REQUIRED_MSG}, False)
+
+    kb_block = ""
+    try:
+        from . import project_hub
+
+        kb_block = project_hub.build_knowledge_context(sess.get("project_id") or "default", target="brainstorm", max_chars=1400)
+    except Exception:
         kb_block = ""
-        try:
-            from . import project_hub
-
-            kb_block = project_hub.build_knowledge_context(sess.get("project_id") or "default", target="brainstorm", max_chars=1400)
-        except Exception:
-            kb_block = ""
-        sys_prompt = (
-            "你是 ProbeLab 科研头脑风暴协作者。请紧扣当前 `brainstorm.md` 活文档、项目持续知识代谢与候选方向，用精炼、严谨、可操作的中文回应用户讨论，"
-            "避免空泛套话，直接给出可写入实验设计或论文立项的具体建议。"
-            + (f"\n\n{kb_block}" if kb_block else "")
+    sys_prompt = (
+        "你是 ProbeLab 科研头脑风暴协作者。请紧扣当前 `brainstorm.md` 活文档、项目持续知识代谢与候选方向，用精炼、严谨、可操作的中文回应用户讨论，"
+        "避免空泛套话，直接给出可写入实验设计或论文立项的具体建议。"
+        + (f"\n\n{kb_block}" if kb_block else "")
+    )
+    history = [{"role": "system", "content": sys_prompt}, {"role": "user", "content": f"当前 brainstorm.md：\n{sess['document_md'][:6000]}"}]
+    for m in sess["messages"][-8:]:
+        history.append({"role": m["role"], "content": m["content"]})
+    try:
+        resp = await complete_chat(cfg, history, tools=None, max_tokens=1600, stream=False)
+        reply_text = (resp.text or "").strip()
+    except PrivacyBlockedError as exc:
+        return ({**sess, "requires_model": True, "model_error": str(exc)}, False)
+    except Exception as exc:
+        return (
+            {**sess, "requires_model": True, "model_error": f"模型调用失败（{str(exc)[:200]}），未生成回复。"},
+            False,
         )
-        history = [{"role": "system", "content": sys_prompt}, {"role": "user", "content": f"当前 brainstorm.md：\n{sess['document_md'][:6000]}"}]
-        for m in sess["messages"][-8:]:
-            history.append({"role": m["role"], "content": m["content"]})
-        try:
-            resp = await complete_chat(cfg, history, tools=None, max_tokens=1600, stream=False)
-            reply_text = (resp.text or "").strip()
-            used_model = bool(reply_text)
-        except Exception:
-            used_model = False
-
     if not reply_text:
-        focus_label = f"「{section}」" if section else "当前科研构想"
-        reply_text = (
-            f"已记录你关于{focus_label}的补充思考：「{user_text[:140]}」。\n"
-            "建议从三个具体维度继续收敛：\n"
-            "1. **明确对照基线**：锁定 1–2 个强公开基线与同一评估划分；\n"
-            "2. **定义可证伪指标**：明确提升多少或出现何种反例即判定假说成立/推翻；\n"
-            "3. **配置对话模型 API 后**，可对本节内容进行深度学术推演并自动改写 `brainstorm.md`。"
+        return (
+            {**sess, "requires_model": True, "model_error": "模型未返回有效回复，请重试。"},
+            False,
         )
 
     sess["messages"].append(
@@ -777,7 +819,7 @@ async def discuss_session(session_id: str, req: DiscussReq) -> tuple[dict[str, A
         }
     )
     sess["document_md"] = render_brainstorm_document(sess)
-    return _save_session(sess), used_model
+    return {**_save_session(sess), "requires_model": False, "model_error": ""}, True
 
 
 def update_document(session_id: str, req: UpdateDocumentReq) -> dict[str, Any]:
@@ -892,6 +934,16 @@ async def roundtable_session(session_id: str, req: council.BrainstormRoundtableR
         synthesizer_id=req.synthesizer_id,
     )
 
+    if result.get("requires_model") or not result.get("entries") or not result.get("synthesis"):
+        return (
+            {
+                **sess,
+                "requires_model": bool(result.get("requires_model")),
+                "model_error": str(result.get("model_error") or council.MIN_LIVE_MODELS_ERROR),
+            },
+            result,
+        )
+
     label = f"多模型圆桌 · {req.section}" if req.section else "多模型圆桌"
     now = _now()
     sess["messages"].append(
@@ -914,7 +966,7 @@ async def roundtable_session(session_id: str, req: council.BrainstormRoundtableR
         }
     )
 
-    if req.promote_as_direction and result.get("synthesis") and any(e.get("status") == "done" for e in result.get("entries") or []):
+    if req.promote_as_direction and int(result.get("live_count") or 0) >= 2 and result.get("synthesis"):
         next_letter = chr(ord("A") + min(25, len(sess["directions"])))
         max_elo = max((d.get("elo", 1200) for d in sess["directions"]), default=1200)
         models_label = "+".join(e["name"].split("·")[-1].strip()[:8] for e in result["entries"][:3])
@@ -929,10 +981,10 @@ async def roundtable_session(session_id: str, req: council.BrainstormRoundtableR
             "literature_gap": "整合多模型交叉质询后的共识盲区与方法差异点。",
             "critique": "需逐条回应圆桌交叉质询阶段提出的统计显著性与边界失效风险。",
             "next_step": "按圆桌行动清单执行第一阶段基线与关键模块验证。",
-            "novelty": 9,
+            "novelty": 8,
             "feasibility": 8,
-            "impact": 9,
-            "elo": min(1460, max_elo + 30),
+            "impact": 8,
+            "elo": max_elo,
             "evolved_from": [e["profile_id"] for e in result["entries"]],
         }
         sess["directions"].insert(0, new_dir)
@@ -951,4 +1003,4 @@ async def roundtable_session(session_id: str, req: council.BrainstormRoundtableR
         project_hub.metabolize_brainstorm_session(saved)
     except Exception:
         pass
-    return saved, result
+    return {**saved, "requires_model": False, "model_error": ""}, result

@@ -14,13 +14,16 @@ _pools=WeakKeyDictionary()
 
 
 def math_python():
-    try:
-        path=Path.home()/"AppData/Roaming/uv/python/cpython-3.12-windows-x86_64-none/python.exe"
+    override = os.environ.get("PROBELAB_MATH_PYTHON", "").strip()
+    if override:
+        path = Path(override).expanduser()
         if path.is_file():
             return str(path)
-    except RuntimeError:
-        pass
-    return shutil.which("python3.12")
+    for candidate in ("python3.12", "python3.11", "python3"):
+        found = shutil.which(candidate)
+        if found:
+            return found
+    return resolve_external_python()
 
 
 def installed(kind):

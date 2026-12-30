@@ -229,100 +229,189 @@ def test_api_contract_alignment_and_config_validation() -> None:
         client.post("/api/conversations/batch-delete", json={"ids": [cid]})
 
 
-def test_brainstorm_studio_full_lifecycle() -> None:
-    with TestClient(app) as client:
-        # Use an isolated temporary project so we do not pollute the default exploration tree
-        p_resp = client.post("/api/projects", json={"name": "Brainstorm Test Lab"})
-        assert p_resp.status_code == 200
-        pid = p_resp.json()["project"]["id"]
+def test_brainstorm_studio_full_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    from app import config
+    from app.agents import brainstorm
+    from app.agents.llm_client import LLMResponse
 
-        # 1. Create brainstorm session (offline deterministic mode)
-        created = client.post(
-            "/api/brainstorm",
-            json={
-                "project_id": pid,
-                "topic": "低样本固态电解质界面枝晶抑制机制建模",
-                "discipline": "物理与材料科学",
-                "lens": "cross_domain",
-                "ground_literature": False,
-            },
-        )
-        assert created.status_code == 200
-        sess = created.json()["session"]
-        sid = sess["id"]
-        assert sess["stage"] == "diverge"
-        assert len(sess["directions"]) == 4
-        assert "## 1. 研究议题与核心痛点" in sess["document_md"]
-        assert "## 3. 候选科研方向对比" in sess["document_md"]
+    async def _fake_brainstorm_llm(cfg, messages, **kwargs):
+        prompt_text = "\n".join(str(m.get("content") or "") for m in messages)
+        if "假说演化智能体" in prompt_text:
+            return LLMResponse(
+                text=json.dumps(
+                    {
+                        "title": "融合界面抑制假说",
+                        "angle": "融合演化",
+                        "hypothesis": "梯度氟化与低样本主动学习联合优化抑制枝晶生长。",
+                        "method": "对照对称电池与多随机种子消融。",
+                        "literature_gap": "现有工作少见协同验证。",
+                        "critique": "需控变量拆分双模块贡献。",
+                        "next_step": "构建最小基准集。",
+                        "novelty": 8,
+                        "feasibility": 8,
+                        "impact": 9,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        if "科研头脑风暴主理人" in prompt_text:
+            return LLMResponse(
+                text=json.dumps(
+                    [
+                        {
+                            "title": f"固态界面假说 {ch}",
+                            "angle": "机理建模",
+                            "hypothesis": f"围绕方向 {ch} 的可证伪科学假说。",
+                            "method": "对称电池对照实验与误差分析。",
+                            "literature_gap": "缺少低样本定量基准。",
+                            "critique": "需要验证循环稳定性。",
+                            "next_step": "48 小时完成基线实验。",
+                            "novelty": 8,
+                            "feasibility": 7,
+                            "impact": 8,
+                        }
+                        for ch in ("A", "B", "C", "D")
+                    ],
+                    ensure_ascii=False,
+                )
+            )
+        if "待评审方向列表" in prompt_text:
+            return LLMResponse(
+                text=json.dumps(
+                    [
+                        {"id": f"dir_{i}", "novelty": 8, "feasibility": 8, "impact": 8, "elo": 1240 + i, "critique": "需补充强基线对照。"}
+                        for i in range(10)
+                    ],
+                    ensure_ascii=False,
+                )
+            )
+        return LLMResponse(text="建议固定随机种子与同一数据划分，先完成强基线对照与分步消融。")
 
-        # 2. List & Get
-        listed = client.get(f"/api/brainstorm?project_id={pid}")
-        assert listed.status_code == 200
-        assert any(s["id"] == sid for s in listed.json()["sessions"])
-        fetched = client.get(f"/api/brainstorm/{sid}")
-        assert fetched.status_code == 200 and fetched.json()["session"]["id"] == sid
+    orig_cfg = config.load_config()
+    cfg_live = orig_cfg.model_copy(deep=True)
+    cfg_live.chat.base_url = "https://api.openai.com/v1"
+    cfg_live.chat.api_key = "sk-test-brainstorm"
+    config.save_config(cfg_live)
+    monkeypatch.setattr(brainstorm, "complete_chat", _fake_brainstorm_llm)
 
-        # 3. Peer-review critique & Elo ranking
-        critiqued = client.post(f"/api/brainstorm/{sid}/critique", json={"ground_literature": False})
-        assert critiqued.status_code == 200
-        sess = critiqued.json()["session"]
-        assert sess["stage"] == "critique"
-        elos = [d["elo"] for d in sess["directions"]]
-        assert elos == sorted(elos, reverse=True)
+    try:
+        with TestClient(app) as client:
+            # Use an isolated temporary project so we do not pollute the default exploration tree
+            p_resp = client.post("/api/projects", json={"name": "Brainstorm Test Lab"})
+            assert p_resp.status_code == 200
+            pid = p_resp.json()["project"]["id"]
 
-        # 4. Multi-direction evolution fusion (2 directions -> adds direction E)
-        d0, d1 = sess["directions"][0]["id"], sess["directions"][1]["id"]
-        evolved = client.post(
-            f"/api/brainstorm/{sid}/evolve",
-            json={"direction_ids": [d0, d1], "focus": "兼顾低样本效率与物理可解释性"},
-        )
-        assert evolved.status_code == 200
-        new_dir = evolved.json()["new_direction"]
-        assert new_dir["letter"] == "E"
-        assert len(evolved.json()["session"]["directions"]) == 5
+            # 1. Create brainstorm session (mocked real model mode)
+            created = client.post(
+                "/api/brainstorm",
+                json={
+                    "project_id": pid,
+                    "topic": "低样本固态电解质界面枝晶抑制机制建模",
+                    "discipline": "物理与材料科学",
+                    "lens": "cross_domain",
+                    "ground_literature": False,
+                },
+            )
+            assert created.status_code == 200
+            sess = created.json()["session"]
+            sid = sess["id"]
+            assert created.json()["used_model"] is True
+            assert sess["stage"] == "diverge"
+            assert len(sess["directions"]) == 4
+            assert "## 1. 研究议题与核心痛点" in sess["document_md"]
+            assert "## 3. 候选科研方向对比" in sess["document_md"]
 
-        # 5. Select & lock direction
-        selected = client.post(f"/api/brainstorm/{sid}/select", json={"direction_id": new_dir["id"]})
-        assert selected.status_code == 200
-        sess = selected.json()["session"]
-        assert sess["selected_direction_id"] == new_dir["id"]
-        assert sess["stage"] == "commit"
-        assert "已锁定主攻方向" in sess["document_md"]
+            # 2. List & Get
+            listed = client.get(f"/api/brainstorm?project_id={pid}")
+            assert listed.status_code == 200
+            assert any(s["id"] == sid for s in listed.json()["sessions"])
+            fetched = client.get(f"/api/brainstorm/{sid}")
+            assert fetched.status_code == 200 and fetched.json()["session"]["id"] == sid
 
-        # 6. Section-level discussion ("讨论")
-        before_msgs = len(sess["messages"])
-        discussed = client.post(
-            f"/api/brainstorm/{sid}/discuss",
-            json={"section": "4. 选定主攻假说与验证路径", "message": "如何设计最具说服力的消融对照组？"},
-        )
-        assert discussed.status_code == 200
-        sess = discussed.json()["session"]
-        assert len(sess["messages"]) == before_msgs + 2
-        assert sess["messages"][-1]["section"] == "4. 选定主攻假说与验证路径"
-        assert "分节讨论" in sess["document_md"]
+            # 3. Peer-review critique & Elo ranking (match real generated IDs)
+            real_ids = [d["id"] for d in sess["directions"]]
 
-        # 7. Living document manual edit + resync
-        edited = client.put(f"/api/brainstorm/{sid}/document", json={"document_md": "# 手工修订版\n\n测试内容\n"})
-        assert edited.status_code == 200
-        assert edited.json()["session"]["document_md"].startswith("# 手工修订版")
+            async def _crit_aware_llm(cfg, messages, **kwargs):
+                prompt_text = "\n".join(str(m.get("content") or "") for m in messages)
+                if "虚拟审稿人" in prompt_text:
+                    return LLMResponse(
+                        text=json.dumps(
+                            [
+                                {"id": did, "novelty": 8, "feasibility": 8, "impact": 8, "elo": 1220 + idx * 15, "critique": "需补充强基线对照与统计检验。"}
+                                for idx, did in enumerate(real_ids)
+                            ],
+                            ensure_ascii=False,
+                        )
+                    )
+                return await _fake_brainstorm_llm(cfg, messages, **kwargs)
 
-        resynced = client.put(f"/api/brainstorm/{sid}/document", json={"resync": True})
-        assert resynced.status_code == 200
-        assert "## 1. 研究议题与核心痛点" in resynced.json()["session"]["document_md"]
+            monkeypatch.setattr(brainstorm, "complete_chat", _crit_aware_llm)
+            critiqued = client.post(f"/api/brainstorm/{sid}/critique", json={"ground_literature": False})
+            assert critiqued.status_code == 200
+            sess = critiqued.json()["session"]
+            assert critiqued.json()["used_model"] is True
+            assert sess["stage"] == "critique"
+            elos = [d["elo"] for d in sess["directions"]]
+            assert elos == sorted(elos, reverse=True)
 
-        # 8. Promote locked direction directly into Exploration Tree
-        promoted = client.post(f"/api/brainstorm/{sid}/promote-exploration")
-        assert promoted.status_code == 200
-        pnode = promoted.json()["node"]
-        assert pnode["origin"] == "brainstorm"
-        space = client.get(f"/api/projects/{pid}/exploration")
-        assert space.status_code == 200
-        assert any(n["id"] == pnode["id"] for n in space.json()["nodes"])
+            # 4. Multi-direction evolution fusion (2 directions -> adds direction E)
+            d0, d1 = sess["directions"][0]["id"], sess["directions"][1]["id"]
+            evolved = client.post(
+                f"/api/brainstorm/{sid}/evolve",
+                json={"direction_ids": [d0, d1], "focus": "兼顾低样本效率与物理可解释性"},
+            )
+            assert evolved.status_code == 200
+            assert evolved.json()["used_model"] is True
+            new_dir = evolved.json()["new_direction"]
+            assert new_dir["letter"] == "E"
+            assert len(evolved.json()["session"]["directions"]) == 5
 
-        # 9. Delete brainstorm session
-        deleted = client.delete(f"/api/brainstorm/{sid}")
-        assert deleted.status_code == 200 and deleted.json()["deleted"] is True
-        assert client.get(f"/api/brainstorm/{sid}").status_code == 404
+            # 5. Select & lock direction
+            selected = client.post(f"/api/brainstorm/{sid}/select", json={"direction_id": new_dir["id"]})
+            assert selected.status_code == 200
+            sess = selected.json()["session"]
+            assert sess["selected_direction_id"] == new_dir["id"]
+            assert sess["stage"] == "commit"
+            assert "已锁定主攻方向" in sess["document_md"]
+
+            # 6. Section-level discussion ("讨论")
+            before_msgs = len(sess["messages"])
+            discussed = client.post(
+                f"/api/brainstorm/{sid}/discuss",
+                json={"section": "4. 选定主攻假说与验证路径", "message": "如何设计最具说服力的消融对照组？"},
+            )
+            assert discussed.status_code == 200
+            assert discussed.json()["used_model"] is True
+            sess = discussed.json()["session"]
+            assert len(sess["messages"]) == before_msgs + 2
+            assert sess["messages"][-1]["section"] == "4. 选定主攻假说与验证路径"
+            assert "分节讨论" in sess["document_md"]
+
+            # 7. Living document manual edit + resync
+            edited = client.put(f"/api/brainstorm/{sid}/document", json={"document_md": "# 手工修订版\n\n测试内容\n"})
+            assert edited.status_code == 200
+            assert edited.json()["session"]["document_md"].startswith("# 手工修订版")
+
+            resynced = client.put(f"/api/brainstorm/{sid}/document", json={"resync": True})
+            assert resynced.status_code == 200
+            assert "## 1. 研究议题与核心痛点" in resynced.json()["session"]["document_md"]
+
+            # 8. Promote locked direction directly into Exploration Tree
+            promoted = client.post(f"/api/brainstorm/{sid}/promote-exploration")
+            assert promoted.status_code == 200
+            pnode = promoted.json()["node"]
+            assert pnode["origin"] == "brainstorm"
+            space = client.get(f"/api/projects/{pid}/exploration")
+            assert space.status_code == 200
+            assert any(n["id"] == pnode["id"] for n in space.json()["nodes"])
+
+            # 9. Delete brainstorm session
+            deleted = client.delete(f"/api/brainstorm/{sid}")
+            assert deleted.status_code == 200 and deleted.json()["deleted"] is True
+            assert client.get(f"/api/brainstorm/{sid}").status_code == 404
+    finally:
+        config.save_config(orig_cfg)
 
 
 def test_round1_model_pool_privacy_shield_and_roundtable() -> None:
@@ -455,7 +544,7 @@ def test_round1_model_pool_privacy_shield_and_roundtable() -> None:
         audits = client.get("/api/privacy/audits")
         assert audits.status_code == 200 and "audits" in audits.json()
 
-        # Restore empty pool before running deterministic offline roundtable tests
+        # Restore empty pool and verify honest requires_model behavior (no fake offline roundtable!)
         client.put(
             "/api/config",
             json={
@@ -464,27 +553,42 @@ def test_round1_model_pool_privacy_shield_and_roundtable() -> None:
             },
         )
 
-        # 4. Brainstorm Multi-Model Roundtable + Consensus Promotion to Direction Card
-        b_create = client.post(
-            "/api/brainstorm",
-            json={"topic": "固态电池界面枝晶多尺度建模", "discipline": "物理与材料科学", "ground_literature": False},
+        # 4. Brainstorm requires real model & roundtable requires >=2 live models (no offline fake roles)
+        from app.agents import brainstorm as _bs
+        seeded_bs = _bs._save_session(
+            {
+                "id": "bs_council_r1",
+                "project_id": "default",
+                "title": "固态电池界面枝晶多尺度建模",
+                "topic": "固态电池界面枝晶多尺度建模",
+                "discipline": "物理与材料科学",
+                "lens": "multi_angle",
+                "stage": "diverge",
+                "selected_direction_id": "",
+                "directions": [
+                    {"id": "d_c1", "letter": "A", "title": "约束建模", "hypothesis": "物理正则降方差。", "method": "对称电池对照。", "elo": 1200, "novelty": 7, "feasibility": 7, "impact": 7}
+                ],
+                "literature": [],
+                "messages": [],
+                "document_md": "# Seeded\n",
+                "created_at": _time.time(),
+                "updated_at": _time.time(),
+            }
         )
-        assert b_create.status_code == 200
-        sid = b_create.json()["session"]["id"]
-
+        sid = seeded_bs["id"]
         rt = client.post(
             f"/api/brainstorm/{sid}/roundtable",
             json={"profile_ids": [], "question": "哪种物理约束最能提升低样本泛化？", "promote_as_direction": True},
         )
         assert rt.status_code == 200
         rt_data = rt.json()
-        assert len(rt_data["roundtable"]["entries"]) >= 3
-        assert rt_data["roundtable"]["phase"] == "done"
-        assert len(rt_data["session"]["directions"]) == 5
-        assert "多模型圆桌" in rt_data["session"]["document_md"]
+        assert rt_data["roundtable"]["requires_model"] is True
+        assert rt_data["roundtable"]["turns"] == []
+        assert rt_data["roundtable"]["consensus"] == ""
+        assert len(rt_data["session"]["directions"]) == 1
         client.delete(f"/api/brainstorm/{sid}")
 
-        # 5. Focused Chat Multi-Model Roundtable via SSE runtime
+        # 5. Focused Chat Multi-Model Roundtable via SSE runtime honestly reports requires_model when <2 models
         c_resp = client.post("/api/conversations", json={"title": "Council Chat Test"})
         cid = c_resp.json()["conversation"]["id"]
         send_resp = client.post(
@@ -502,8 +606,10 @@ def test_round1_model_pool_privacy_shield_and_roundtable() -> None:
             _time.sleep(0.1)
         msgs = conv_state["messages"]
         assistant_msg = next(m for m in msgs if m["role"] == "assistant")
-        assert any(p.get("type") == "council" for p in assistant_msg["parts"])
-        assert assistant_msg["content"]
+        council_part = next(p for p in assistant_msg["parts"] if p.get("type") == "council")
+        assert council_part["council"]["requires_model"] is True
+        assert council_part["council"]["turns"] == []
+        assert council_part["council"]["consensus"] == ""
         client.post("/api/conversations/batch-delete", json={"ids": [cid]})
 
 
@@ -610,21 +716,45 @@ def test_round2_cli_agents_bridge_and_hybrid_council(tmp_path: Path) -> None:
             bsan = client.post("/api/bridge/privacy/sanitize", json={"text": r"分析 C:\Users\Lab\dft_energy.csv，联系 a@b.edu"})
             assert bsan.status_code == 200 and bsan.json()["total_masked"] >= 2
 
-            # 3. Hybrid Multi-Agent Roundtable in Brainstorm Studio with live CLI participant
-            bs = client.post(
-                "/api/brainstorm",
-                json={"topic": "高通量 DFT 预测界面能垒", "discipline": "物理与材料科学", "ground_literature": False},
-            ).json()["session"]
-            rt = client.post(
+            # 3. Hybrid Multi-Agent Roundtable in Brainstorm Studio with >=2 live CLI participants (and <2 guard)
+            from app.agents import brainstorm as _bs
+            bs = _bs._save_session(
+                {
+                    "id": "bs_hybrid_cli_r1",
+                    "project_id": "default",
+                    "title": "高通量 DFT 预测界面能垒",
+                    "topic": "高通量 DFT 预测界面能垒",
+                    "discipline": "物理与材料科学",
+                    "lens": "multi_angle",
+                    "stage": "diverge",
+                    "selected_direction_id": "",
+                    "directions": [],
+                    "literature": [],
+                    "messages": [],
+                    "document_md": "# Hybrid\n",
+                    "created_at": _time.time(),
+                    "updated_at": _time.time(),
+                }
+            )
+            rt_single = client.post(
                 f"/api/brainstorm/{bs['id']}/roundtable",
                 json={"profile_ids": ["cli:mock_sci_cli"], "question": "如何降低 DFT 计算开销？", "enable_critique": False},
             )
+            assert rt_single.status_code == 200
+            assert rt_single.json()["roundtable"]["requires_model"] is True
+            assert rt_single.json()["roundtable"]["turns"] == []
+
+            second_cli = {**custom_entry, "id": "mock_sci_cli_2", "name": "Mock Science CLI 2"}
+            client.put("/api/config", json={"cli_agents": orig_cli + [custom_entry, second_cli]})
+            rt = client.post(
+                f"/api/brainstorm/{bs['id']}/roundtable",
+                json={"profile_ids": ["cli:mock_sci_cli", "cli:mock_sci_cli_2"], "question": "如何降低 DFT 计算开销？", "enable_critique": False},
+            )
             assert rt.status_code == 200
             entries = rt.json()["roundtable"]["entries"]
-            assert len(entries) == 1
-            assert entries[0]["engine"] == "cli"
-            assert entries[0]["source"] == "live_cli"
-            assert "CLI_BRIDGE_OK" in entries[0]["statement"]
+            assert len(entries) == 2
+            assert all(e["engine"] == "cli" and e["source"] == "live_cli" for e in entries)
+            assert any("CLI_BRIDGE_OK" in e["statement"] for e in entries)
 
             client.delete(f"/api/brainstorm/{bs['id']}")
             client.post("/api/conversations/batch-delete", json={"ids": [cid]})
@@ -1125,13 +1255,43 @@ def test_round4_project_pipeline_and_knowledge_metabolism(monkeypatch):
             pid = proj["id"]
             proj_cwd = Path(proj["cwd"])
 
-            # 2. Seed Brainstorm (locked hypothesis + critique), Conversation (failed + succeeded tool + literature), and Paper Figure+CSV
-            bs_res = client.post(
-                "/api/brainstorm",
-                json={"project_id": pid, "topic": "Catalyst equivariance scaling", "discipline": "Chemistry", "ground_literature": False},
+            # 2. Seed Brainstorm (real saved session), Conversation (failed + succeeded tool + literature), and Paper Figure+CSV
+            from app.agents import brainstorm as _bs
+            bs = _bs._save_session(
+                {
+                    "id": f"bs_r4_{pid}",
+                    "project_id": pid,
+                    "title": "Catalyst equivariance scaling",
+                    "topic": "Catalyst equivariance scaling",
+                    "discipline": "Chemistry",
+                    "lens": "multi_angle",
+                    "stage": "diverge",
+                    "selected_direction_id": "",
+                    "directions": [
+                        {
+                            "id": "d_r4_1",
+                            "letter": "A",
+                            "title": "Equivariant Scaling Hypothesis",
+                            "angle": "Mechanism",
+                            "hypothesis": "Spherical harmonics reduce sample complexity.",
+                            "method": "Controlled benchmark across 4 catalyst families.",
+                            "literature_gap": "Limited OOD tests.",
+                            "critique": "Need matched parameter budget baseline comparison.",
+                            "next_step": "Run baseline benchmark.",
+                            "novelty": 8,
+                            "feasibility": 8,
+                            "impact": 8,
+                            "elo": 1240,
+                            "evolved_from": [],
+                        }
+                    ],
+                    "literature": [],
+                    "messages": [],
+                    "document_md": "# R4 Seed\n",
+                    "created_at": 1.0,
+                    "updated_at": 1.0,
+                }
             )
-            assert bs_res.status_code == 200
-            bs = bs_res.json()["session"]
             bs_id = bs["id"]
             first_dir_id = bs["directions"][0]["id"]
             sel_res = client.post(f"/api/brainstorm/{bs_id}/select", json={"direction_id": first_dir_id})
@@ -1208,22 +1368,30 @@ def test_round4_project_pipeline_and_knowledge_metabolism(monkeypatch):
             assert csv_up.status_code == 200
 
             # 3. Full deterministic metabolism across all project artifacts + idempotent dedup check
+            #    ALL auto-harvested items MUST land in candidate/pending until explicitly approved!
             met1 = client.post(f"/api/projects/{pid}/knowledge/metabolize")
             assert met1.status_code == 200
             s1 = met1.json()["stats"]
-            assert s1["total_active"] >= 3
-            assert s1["total_candidates"] >= 2
+            assert s1["total_active"] == 0
+            assert s1["total_candidates"] >= 5
             assert (proj_cwd / "knowledge_metabolism.md").is_file()
 
             met2 = client.post(f"/api/projects/{pid}/knowledge/metabolize")
             assert met2.status_code == 200
             assert met2.json()["stats"]["created"] == 0, "Repeat metabolism must deduplicate via SHA-256 fingerprint"
 
-            # Regular categories stay active, while auto-extracted quantitative/figure findings enter candidate queue
-            k_all = client.get(f"/api/projects/{pid}/knowledge").json()["cards"]
             k_cands = client.get(f"/api/projects/{pid}/knowledge?status=candidate").json()["cards"]
+            assert {"method_decision", "failure_lesson", "literature_evidence", "verified_finding"}.issubset({c["card_type"] for c in k_cands})
+            # Explicitly approve the method_decision, literature_evidence, and tool failure_lesson cards
+            for ctype in ("method_decision", "literature_evidence", "failure_lesson"):
+                cand = next(c for c in k_cands if c["card_type"] == ctype)
+                appr = client.post(
+                    f"/api/projects/{pid}/knowledge/{cand['id']}/review",
+                    json={"decision": "confirm", "reason": "人工复核确认纳入活跃记忆"},
+                )
+                assert appr.status_code == 200
+            k_all = client.get(f"/api/projects/{pid}/knowledge").json()["cards"]
             assert {"method_decision", "failure_lesson", "literature_evidence"}.issubset({c["card_type"] for c in k_all})
-            assert any(c["card_type"] == "verified_finding" for c in k_cands)
             fail_card = next(c for c in k_all if c["card_type"] == "failure_lesson")
             assert fail_card["avoid_rule"], "Failure lesson must carry a negative constraint avoid_rule"
 
@@ -1410,9 +1578,9 @@ def test_round4_project_pipeline_and_knowledge_metabolism(monkeypatch):
             priv_after = next(c for c in p_rst["checklist"] if c["id"] == "privacy_sanitized")
             assert priv_after["manual_override"] is False and priv_after["checked"] is False
 
-            # 8e. High-SNR Brainstorm critique cap (<=1 brainstorm failure_lesson per session) + Roundtable metabolism
+            # 8e. High-SNR Brainstorm critique cap (<=1 brainstorm failure_lesson candidate per session) + Roundtable metabolism
             bs_fail_cards = [
-                c for c in storage.list_knowledge_cards(pid, card_type="failure_lesson", status="active")
+                c for c in storage.list_knowledge_cards(pid, card_type="failure_lesson", status="all")
                 if c.get("source_type") == "brainstorm"
             ]
             assert len(bs_fail_cards) <= 1, f"Brainstorm critique should stay focused on selected/top direction: {bs_fail_cards}"
@@ -1422,11 +1590,16 @@ def test_round4_project_pipeline_and_knowledge_metabolism(monkeypatch):
                 title="Equivariance Scaling Council",
                 result={
                     "live_count": 2,
-                    "entries": [{"name": "DeepSeek", "status": "done"}, {"name": "Claude", "status": "done"}],
+                    "entries": [{"name": "DeepSeek", "status": "done", "source": "live_model"}, {"name": "Claude", "status": "done", "source": "live_model"}],
                     "synthesis": "Both models agree that L=2 spherical harmonics cut error to 0.028 eV with 2.1x lower latency.",
                 },
             )
             assert rt_stats["created"] == 1
+            rt_cand = next(
+                c for c in storage.list_knowledge_cards(pid, status="candidate")
+                if c["title"].startswith("圆桌共识：Equivariance Scaling Council")
+            )
+            assert rt_cand["review_state"] == "pending"
         finally:
             if paper_id:
                 client.delete(f"/api/papers/{paper_id}")
