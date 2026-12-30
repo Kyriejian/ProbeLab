@@ -4057,7 +4057,7 @@ def _decode_json(value: str, fallback: Any) -> Any:
         return fallback
 
 
-def _paper_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+def _literature_paper_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if not row:
         return None
     item = dict(row)
@@ -4236,12 +4236,12 @@ def upsert_project_paper(project_id: str, paper: dict[str, Any]) -> dict[str, An
                     values["bibtex_key"], values["tags_json"], now, values["updated_at"],
                 ),
             )
-        return _paper_dict(conn.execute("SELECT * FROM project_papers WHERE id = ?", (paper_id,)).fetchone())
+        return _literature_paper_dict(conn.execute("SELECT * FROM project_papers WHERE id = ?", (paper_id,)).fetchone())
 
 
 def get_project_paper(project_id: str, paper_id: str) -> dict[str, Any] | None:
     with get_conn() as conn:
-        return _paper_dict(conn.execute(
+        return _literature_paper_dict(conn.execute(
             "SELECT * FROM project_papers WHERE project_id = ? AND id = ?", (project_id, paper_id)
         ).fetchone())
 
@@ -4264,7 +4264,7 @@ def list_project_papers(project_id: str, query: str = "", limit: int = 100) -> l
                 "SELECT * FROM project_papers WHERE project_id = ? ORDER BY updated_at DESC LIMIT ?",
                 (project_id, safe_limit),
             ).fetchall()
-        return [_paper_dict(row) for row in rows]
+        return [_literature_paper_dict(row) for row in rows]
 
 
 def update_project_paper(project_id: str, paper_id: str, **fields: Any) -> dict[str, Any] | None:
@@ -4290,7 +4290,7 @@ def update_project_paper(project_id: str, paper_id: str, **fields: Any) -> dict[
             f"UPDATE project_papers SET {assignments} WHERE project_id = ? AND id = ?",
             (*updates.values(), project_id, paper_id),
         )
-        return _paper_dict(conn.execute(
+        return _literature_paper_dict(conn.execute(
             "SELECT * FROM project_papers WHERE project_id = ? AND id = ?", (project_id, paper_id)
         ).fetchone())
 
