@@ -8,7 +8,6 @@ import {
   FolderOpen,
   Image as ImageIcon,
   KeyRound,
-  Keyboard,
   Loader2,
   Monitor,
   Moon,
@@ -131,6 +130,46 @@ const PRIVACY_MODE_DESC: Record<PrivacyMode, string> = {
 
 const SAVABLE_TABS = new Set<SettingsTab>(['chat', 'pool', 'cli', 'privacy', 'image']);
 
+// Round 1: default settings surface is 4 core tabs; the rest stay behind the labs toggle.
+function normalizeSettingsTab(tab: SettingsTab, labsEnabled: boolean): SettingsTab {
+  if (tab === 'shortcuts') return 'workspace';
+  if (labsEnabled) return tab;
+  if (tab === 'pool' || tab === 'cli' || tab === 'chat') return 'chat';
+  if (tab === 'workspace') return 'workspace';
+  if (tab === 'privacy' || tab === 'secrets') return 'privacy';
+  return 'appearance';
+}
+
+const SHORTCUT_GROUPS: Array<{ title: string; rows: [string, string][] }> = [
+  {
+    title: '全局导航与搜索',
+    rows: [
+      ['Ctrl + K', '打开全局命令面板（跳转会话、工作区、切换主题与设置）'],
+      ['Ctrl + ,', '快速打开 / 关闭设置中心'],
+      ['Ctrl + B', '收起 / 展开左侧导航栏'],
+      ['Ctrl + Shift + A', '切换侧边栏模式：科研工作台 ↔ 多智能体调度台（需开启实验室功能）'],
+    ],
+  },
+  {
+    title: '并发与上下文',
+    rows: [
+      ['@', '在输入框中唤起科研对象引用'],
+      ['/', '在输入框中唤起快捷科研命令'],
+      ['Ctrl + S', '在输入框聚焦时暂存 / 取回草稿'],
+      ['Ctrl + Alt + S', '打开 / 关闭右侧旁白追问抽屉'],
+    ],
+  },
+  {
+    title: '分屏产物、变更与终端',
+    rows: [
+      ['Ctrl + Alt + B', '切换右侧科学分屏与 3D 预览工作台'],
+      ['Ctrl + D', '快速查看工作区文件变更与 Git Diff'],
+      ['Ctrl + J', '快速打开 / 隐藏内置终端'],
+      ['Ctrl + Shift + S', '标记当前空闲会话为完成并切换下一条'],
+    ],
+  },
+];
+
 interface EditableModelProfile extends ModelProfileInput {
   has_api_key?: boolean;
   api_key_preview?: string;
@@ -139,6 +178,8 @@ interface EditableModelProfile extends ModelProfileInput {
 interface Props {
   open: boolean;
   initialTab?: SettingsTab;
+  labsEnabled?: boolean;
+  onLabsChange?: (enabled: boolean) => void;
   appVersion?: string;
   onClose: () => void;
   config: PublicConfig | null;
@@ -159,6 +200,8 @@ const textareaCls =
 export const SettingsModal: React.FC<Props> = ({
   open,
   initialTab = 'appearance',
+  labsEnabled = false,
+  onLabsChange,
   appVersion = '1.1.0',
   onClose,
   config,
@@ -170,6 +213,8 @@ export const SettingsModal: React.FC<Props> = ({
   onSaved,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  // Sub-section inside the unified "模型配置" tab when the labs toggle is off
+  const [modelSection, setModelSection] = useState<'primary' | 'pool' | 'cli'>('primary');
   const [providerType, setProviderType] = useState<'openai' | 'anthropic'>('openai');
   const [baseUrl, setBaseUrl] = useState('https://api.openai.com/v1');
   const [apiKey, setApiKey] = useState('');
@@ -242,11 +287,20 @@ export const SettingsModal: React.FC<Props> = ({
     }
   }, [tab]);
 
+  // If the labs toggle is switched off while on an advanced tab, fall back to its core home tab
+  useEffect(() => {
+    if (labsEnabled) return;
+    if (tab === 'pool' || tab === 'cli') setModelSection(tab);
+    const normalized = normalizeSettingsTab(tab, false);
+    if (normalized !== tab) setTab(normalized);
+  }, [labsEnabled, tab]);
+
   const [loadWarning, setLoadWarning] = useState('');
 
   useEffect(() => {
     if (open) {
-      setTab(initialTab);
+      setTab(normalizeSettingsTab(initialTab, labsEnabled));
+      setModelSection(initialTab === 'pool' ? 'pool' : initialTab === 'cli' ? 'cli' : 'primary');
       setFeedback(null);
       setLoadWarning('');
       api
@@ -360,141 +414,144 @@ export const SettingsModal: React.FC<Props> = ({
   const showSaveButton =
     SAVABLE_TABS.has(tab) || (tab === 'workspace' && workspaceDirty) || (tab === 'usage' && usageDirty);
 
-  const navGroups = useMemo(
-    () => [
+  const navGroups = useMemo(() => {
+    const coreItems = [
       {
-        group: '常用设置',
-        items: [
-          {
-            id: 'appearance' as SettingsTab,
-            label: '外观与界面',
-            subtitle: '明暗模式、主题配色、强调色、字号与启动过渡',
-            keywords: 'theme light dark color accent font splash 主题 配色 浅色 深色 字体 启动 品牌',
-            searchItems: ['明暗外观', '主题预设', '自定义强调色', '画布背景底色', '界面文字大小', '启动过渡画面', '工作台标题', '首页欢迎语'],
-            icon: <Palette className="h-4 w-4" />,
-            statusDot: false,
-            kbd: '',
-          },
-          {
-            id: 'chat' as SettingsTab,
-            label: '主对话模型',
-            subtitle: 'OpenAI / Anthropic 兼容协议、上下文窗口与最大轮次',
-            keywords: 'openai anthropic api key base url model token ollama llama.cpp 主模型 密钥 接口',
-            searchItems: ['接口协议', 'API Base URL', 'API Key', '模型 ID', '上下文窗口', '最大推理轮次', '连通性测试', 'llama.cpp', 'Ollama'],
-            icon: <Plug className="h-4 w-4" />,
-            statusDot: !config?.chat.has_api_key,
-            kbd: '',
-          },
-          {
-            id: 'workspace' as SettingsTab,
-            label: '工作区与环境',
-            subtitle: '默认沙箱目录、硬件算力与运行环境诊断',
-            keywords: 'workspace path folder gpu cpu python hardware 工作区 目录 算力 硬件 环境',
-            searchItems: ['默认沙箱目录', '操作系统', 'Python 版本', '处理器', 'GPU 加速'],
-            icon: <Cpu className="h-4 w-4" />,
-            statusDot: false,
-            kbd: '',
-          },
-          {
-            id: 'shortcuts' as SettingsTab,
-            label: '快捷键',
-            subtitle: '全局导航、工作台分屏与常用操作快捷键',
-            keywords: 'shortcut hotkey keybind ctrl cmd 快捷键 键盘 面板 终端 旁白 设置',
-            searchItems: ['命令面板 Ctrl+K', '设置中心 Ctrl+,', '侧边栏 Ctrl+B', '调度台切换', '旁白抽屉', '科学分屏', 'Git Diff', '内置终端'],
-            icon: <Keyboard className="h-4 w-4" />,
-            statusDot: false,
-            kbd: 'Ctrl+,',
-          },
+        id: 'chat' as SettingsTab,
+        label: '模型配置',
+        subtitle: '主对话模型、多模型池与本机 CLI 工具',
+        keywords:
+          'openai anthropic api key base url model token ollama llama.cpp 主模型 密钥 接口 多模型池 圆桌 CLI claude codex opencode pi',
+        searchItems: [
+          '接口协议',
+          'API Base URL',
+          'API Key',
+          '模型 ID',
+          '上下文窗口',
+          '最大推理轮次',
+          '连通性测试',
+          'llama.cpp',
+          'Ollama',
+          '多模型池',
+          'CLI 工具',
         ],
+        icon: <Plug className="h-4 w-4" />,
+        statusDot: !config?.chat.has_api_key,
+        kbd: '',
       },
       {
-        group: '高级与集成',
-        items: [
-          {
-            id: 'pool' as SettingsTab,
-            label: '多模型池',
-            subtitle: 'DeepSeek / GPT / Claude / Gemini / Ollama 多模型圆桌讨论',
-            keywords: 'pool roundtable deepseek claude gpt gemini ollama 多模型 圆桌 头脑风暴',
-            searchItems: ['厂商预设', 'DeepSeek', 'Claude', 'Gemini', 'Ollama', '圆桌研讨角色'],
-            icon: <Users className="h-4 w-4" />,
-            statusDot: false,
-            kbd: '',
-          },
-          {
-            id: 'cli' as SettingsTab,
-            label: 'CLI 工具',
-            subtitle: '本机 Claude Code / Codex / OpenCode / Pi 等 CLI 引擎',
-            keywords: 'cli claude code codex opencode pi agy bridge worktree 终端 代理 智能体',
-            searchItems: ['Claude Code', 'Codex', 'OpenCode', 'Pi Agent', 'Bridge 注入', '执行权限', '自定义 CLI'],
-            icon: <Terminal className="h-4 w-4" />,
-            statusDot: false,
-            kbd: '',
-          },
-          {
-            id: 'mcp' as SettingsTab,
-            label: 'MCP 服务',
-            subtitle: '标准 stdio / HTTP·SSE MCP 接入与工具发现',
-            keywords: 'mcp server stdio sse jsonrpc tools 工具 协议 扩展',
-            searchItems: ['stdio 传输', 'HTTP / SSE', '探测工具', '快捷预设'],
-            icon: <Server className="h-4 w-4" />,
-            statusDot: false,
-            kbd: '',
-          },
-          {
-            id: 'privacy' as SettingsTab,
-            label: '密钥与隐私',
-            subtitle: '零训练请求头、路径/序列/化合物脱敏与纯本地隔离',
-            keywords: 'privacy shield mask local pii smiles fasta 隐私 脱敏 防泄露 本地 隔离 审计',
-            searchItems: ['外发隐私策略', '零存储请求头', '自定义保密词库', '脱敏文件路径', '生物序列脱敏', 'SMILES 脱敏', '实时脱敏演练箱', '外发审计'],
-            icon: <ShieldCheck className="h-4 w-4" />,
-            statusDot: false,
-            kbd: '',
-          },
-          {
-            id: 'secrets' as SettingsTab,
-            label: '凭据保险箱',
-            subtitle: '只写不回显本机加密凭据库，安全注入并防输出泄露',
-            keywords: 'secret vault key token password 密钥 保险箱 凭据 加密 脱敏',
-            searchItems: ['加密写入', '环境变量注入', '只写不回显', 'SECRET 引用'],
-            icon: <KeyRound className="h-4 w-4" />,
-            statusDot: false,
-            kbd: '',
-          },
-          {
-            id: 'hooks' as SettingsTab,
-            label: '生命周期 Hooks',
-            subtitle: '任务与工具执行前后自动触发本机脚本或合规门控',
-            keywords: 'hook lifecycle pre_tool post_turn script gate 钩子 脚本 校验 拦截',
-            searchItems: ['触发事件', '正则过滤', '门控拦截模式', '钩子试跑'],
-            icon: <Webhook className="h-4 w-4" />,
-            statusDot: false,
-            kbd: '',
-          },
-          {
-            id: 'usage' as SettingsTab,
-            label: '分流与用量',
-            subtitle: '轻量 Tool Model 成本分流与本机 Token / 费用仪表盘',
-            keywords: 'usage token cost tool model budget 费用 用量 分流 统计 成本',
-            searchItems: ['轻量成本分流', '专用模型', 'Token 统计', '估算费用', '模型分布'],
-            icon: <Activity className="h-4 w-4" />,
-            statusDot: false,
-            kbd: '',
-          },
-          {
-            id: 'image' as SettingsTab,
-            label: '科研生图',
-            subtitle: '学术机制图与配图生成模型参数配置',
-            keywords: 'image figure flux gpt-image 生图 绘图 机制图 svg',
-            searchItems: ['复用对话凭证', '生图 Base URL', '图像模型 ID', '默认出图比例'],
-            icon: <ImageIcon className="h-4 w-4" />,
-            statusDot: false,
-            kbd: '',
-          },
-        ],
+        id: 'workspace' as SettingsTab,
+        label: '工作区与环境',
+        subtitle: '默认沙箱目录、硬件算力、运行环境与快捷键',
+        keywords: 'workspace path folder gpu cpu python hardware shortcut hotkey 工作区 目录 算力 硬件 环境 快捷键',
+        searchItems: ['默认沙箱目录', '操作系统', 'Python 版本', '处理器', 'GPU 加速', '命令面板 Ctrl+K', '设置中心 Ctrl+,', '侧边栏 Ctrl+B'],
+        icon: <Cpu className="h-4 w-4" />,
+        statusDot: false,
+        kbd: '',
       },
-    ],
-    [config?.chat.has_api_key],
-  );
+      {
+        id: 'privacy' as SettingsTab,
+        label: '隐私与安全',
+        subtitle: '纯本地硬隔离、脱敏护盾、零训练请求头与密钥状态',
+        keywords: 'privacy shield mask local pii smiles fasta 隐私 脱敏 防泄露 本地 隔离 审计 密钥 安全',
+        searchItems: ['外发隐私策略', '零存储请求头', '自定义保密词库', '脱敏文件路径', '生物序列脱敏', 'SMILES 脱敏', '实时脱敏演练箱', '外发审计', '密钥状态'],
+        icon: <ShieldCheck className="h-4 w-4" />,
+        statusDot: false,
+        kbd: '',
+      },
+      {
+        id: 'appearance' as SettingsTab,
+        label: '外观与偏好',
+        subtitle: '明暗模式、主题配色、字号、启动过渡与实验室开关',
+        keywords: 'theme light dark color accent font splash labs experimental 主题 配色 浅色 深色 字体 启动 品牌 实验室 高级',
+        searchItems: ['明暗外观', '主题预设', '自定义强调色', '画布背景底色', '界面文字大小', '启动过渡画面', '工作台标题', '首页欢迎语', '实验室与高级功能'],
+        icon: <Palette className="h-4 w-4" />,
+        statusDot: false,
+        kbd: '',
+      },
+    ];
+
+    const advancedItems = [
+      {
+        id: 'pool' as SettingsTab,
+        label: '多模型池',
+        subtitle: 'DeepSeek / GPT / Claude / Gemini / Ollama 多模型圆桌讨论',
+        keywords: 'pool roundtable deepseek claude gpt gemini ollama 多模型 圆桌 头脑风暴',
+        searchItems: ['厂商预设', 'DeepSeek', 'Claude', 'Gemini', 'Ollama', '圆桌研讨角色'],
+        icon: <Users className="h-4 w-4" />,
+        statusDot: false,
+        kbd: '',
+      },
+      {
+        id: 'cli' as SettingsTab,
+        label: 'CLI 工具',
+        subtitle: '本机 Claude Code / Codex / OpenCode / Pi 等 CLI 引擎',
+        keywords: 'cli claude code codex opencode pi agy bridge worktree 终端 代理 智能体',
+        searchItems: ['Claude Code', 'Codex', 'OpenCode', 'Pi Agent', 'Bridge 注入', '执行权限', '自定义 CLI'],
+        icon: <Terminal className="h-4 w-4" />,
+        statusDot: false,
+        kbd: '',
+      },
+      {
+        id: 'mcp' as SettingsTab,
+        label: 'MCP 服务',
+        subtitle: '标准 stdio / HTTP·SSE MCP 接入与工具发现',
+        keywords: 'mcp server stdio sse jsonrpc tools 工具 协议 扩展',
+        searchItems: ['stdio 传输', 'HTTP / SSE', '探测工具', '快捷预设'],
+        icon: <Server className="h-4 w-4" />,
+        statusDot: false,
+        kbd: '',
+      },
+      {
+        id: 'secrets' as SettingsTab,
+        label: '凭据保险箱',
+        subtitle: '只写不回显本机加密凭据库，安全注入并防输出泄露',
+        keywords: 'secret vault key token password 密钥 保险箱 凭据 加密 脱敏',
+        searchItems: ['加密写入', '环境变量注入', '只写不回显', 'SECRET 引用'],
+        icon: <KeyRound className="h-4 w-4" />,
+        statusDot: false,
+        kbd: '',
+      },
+      {
+        id: 'hooks' as SettingsTab,
+        label: '生命周期 Hooks',
+        subtitle: '任务与工具执行前后自动触发本机脚本或合规门控',
+        keywords: 'hook lifecycle pre_tool post_turn script gate 钩子 脚本 校验 拦截',
+        searchItems: ['触发事件', '正则过滤', '门控拦截模式', '钩子试跑'],
+        icon: <Webhook className="h-4 w-4" />,
+        statusDot: false,
+        kbd: '',
+      },
+      {
+        id: 'usage' as SettingsTab,
+        label: '分流与用量',
+        subtitle: '轻量 Tool Model 成本分流与本机 Token / 费用仪表盘',
+        keywords: 'usage token cost tool model budget 费用 用量 分流 统计 成本',
+        searchItems: ['轻量成本分流', '专用模型', 'Token 统计', '估算费用', '模型分布'],
+        icon: <Activity className="h-4 w-4" />,
+        statusDot: false,
+        kbd: '',
+      },
+      {
+        id: 'image' as SettingsTab,
+        label: '科研生图',
+        subtitle: '学术机制图与配图生成模型参数配置',
+        keywords: 'image figure flux gpt-image 生图 绘图 机制图 svg',
+        searchItems: ['复用对话凭证', '生图 Base URL', '图像模型 ID', '默认出图比例'],
+        icon: <ImageIcon className="h-4 w-4" />,
+        statusDot: false,
+        kbd: '',
+      },
+    ];
+
+    const groups: Array<{ group: string; items: typeof coreItems }> = [
+      { group: '常用设置', items: coreItems },
+    ];
+    if (labsEnabled) {
+      groups.push({ group: '高级与集成', items: advancedItems });
+    }
+    return groups;
+  }, [config?.chat.has_api_key, labsEnabled]);
 
   const filteredNavGroups = useMemo(() => {
     const q = navSearch.trim().toLowerCase();
@@ -863,6 +920,22 @@ export const SettingsModal: React.FC<Props> = ({
     );
   };
 
+  const renderShortcuts = () => (
+    <>
+      {SHORTCUT_GROUPS.map((grp) => (
+        <SettingsGroup key={grp.title} title={grp.title}>
+          {grp.rows.map(([keys, desc]) => (
+            <SettingsRow
+              key={keys}
+              title={<span className="font-normal text-[13px]">{desc}</span>}
+              control={renderKeyCombo(keys)}
+            />
+          ))}
+        </SettingsGroup>
+      ))}
+    </>
+  );
+
   return (
     <div
       className={`fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-3 sm:p-5 ${
@@ -950,6 +1023,7 @@ export const SettingsModal: React.FC<Props> = ({
                         <button
                           key={item.id}
                           type="button"
+                          data-testid={`settings-tab-${item.id}`}
                           onClick={() => setTab(item.id)}
                           className={`dl-interactive w-full flex flex-col justify-center px-2.5 rounded-lg text-[13px] text-left hover:bg-[var(--dl-hover)] ${
                             showHints ? 'py-1.5' : 'h-[32px] whitespace-nowrap'
@@ -1270,10 +1344,44 @@ export const SettingsModal: React.FC<Props> = ({
                         }
                       />
                     </SettingsGroup>
+
+                    <SettingsGroup
+                      title="实验室与高级功能"
+                      description="默认关闭，界面只保留核心科研流程；开启后可无损恢复高级编排工作台与开发者配置。"
+                    >
+                      <SettingsRow
+                        title="实验室 / 高级编排功能"
+                        description="显示科研看板、科研冲刺、方案编排、头脑风暴、科研绘图、技能中心、自主探索、定时任务与多 Agent 调度台，以及高级设置项。"
+                        control={
+                          <ToggleSwitch
+                            checked={labsEnabled}
+                            onChange={(checked) => onLabsChange?.(checked)}
+                            ariaLabel="实验室 / 高级编排功能"
+                          />
+                        }
+                      />
+                    </SettingsGroup>
                   </div>
                 )}
 
-                {tab === 'chat' && (
+                {tab === 'chat' && !labsEnabled && (
+                  <div data-testid="settings-model-sections" className="pb-1">
+                    <SegmentedControl
+                      mode="radiogroup"
+                      size="sm"
+                      ariaLabel="模型配置分区"
+                      value={modelSection}
+                      onChange={(v) => setModelSection(v as 'primary' | 'pool' | 'cli')}
+                      options={[
+                        { value: 'primary', label: '主对话模型' },
+                        { value: 'pool', label: '多模型池' },
+                        { value: 'cli', label: 'CLI 工具' },
+                      ]}
+                    />
+                  </div>
+                )}
+
+                {tab === 'chat' && (labsEnabled || modelSection === 'primary') && (
                   <div className="space-y-5 pb-6">
                     <p
                       data-testid="local-openai-hint"
@@ -1563,8 +1671,8 @@ export const SettingsModal: React.FC<Props> = ({
                   </div>
                 )}
 
-                {tab === 'pool' && (
-                  <div className="space-y-5 pb-6">
+                {(tab === 'pool' || (tab === 'chat' && !labsEnabled && modelSection === 'pool')) && (
+                  <div className="space-y-5 pb-6" data-testid="settings-model-pool-section">
                     <SettingsGroup
                       title="快速添加主流预设"
                       description="支持 DeepSeek、GPT、Claude、Gemini、通义千问及本机 Ollama，保存后可用于圆桌讨论。"
@@ -1719,8 +1827,8 @@ export const SettingsModal: React.FC<Props> = ({
                   </div>
                 )}
 
-                {tab === 'cli' && (
-                  <div className="space-y-5 pb-6">
+                {(tab === 'cli' || (tab === 'chat' && !labsEnabled && modelSection === 'cli')) && (
+                  <div className="space-y-5 pb-6" data-testid="settings-model-cli-section">
                     <p className="px-[15px] text-[12px] leading-relaxed" style={{ color: 'var(--dl-text-muted)' }}>
                       Bridge 自动注入 <span className="font-mono">.probelab/bridge.json</span>（文献检索、产物推送与隐私脱敏端点）。可留空复用本机登录，或展开条目覆盖模型与密钥。
                     </p>
@@ -1962,6 +2070,42 @@ export const SettingsModal: React.FC<Props> = ({
 
                 {tab === 'privacy' && (
                   <div className="space-y-5 pb-6">
+                    <SettingsGroup title="密钥状态">
+                      <SettingsRow
+                        title="对话模型密钥"
+                        description={
+                          config?.chat.has_api_key
+                            ? '已保存在本机配置中，仅用于所配置的模型接口。'
+                            : '尚未配置，研究对话中的模型推理不可用。'
+                        }
+                        control={
+                          <div className="flex items-center gap-2">
+                            <Badge variant={config?.chat.has_api_key ? 'ok' : 'warn'} size="sm" mono>
+                              {config?.chat.has_api_key
+                                ? `已保存 ${config.chat.api_key_preview || ''}`.trim()
+                                : '未配置'}
+                            </Badge>
+                            <button
+                              type="button"
+                              onClick={() => setTab('chat')}
+                              className="dl-btn dl-btn-sm dl-btn-outline"
+                            >
+                              前往配置
+                            </button>
+                          </div>
+                        }
+                      />
+                      <SettingsRow
+                        title="本机 CLI 智能体"
+                        description="CLI 引擎默认复用本机登录态，独立密钥在模型配置中管理。"
+                        control={
+                          <Badge variant={readyCliCount > 0 ? 'ok' : 'neutral'} size="sm">
+                            {readyCliCount > 0 ? `${readyCliCount} 个 CLI 就绪` : '未检测到 CLI'}
+                          </Badge>
+                        }
+                      />
+                    </SettingsGroup>
+
                     <SettingsGroup title="防护模式">
                       <SettingsRow
                         title="外发隐私策略"
@@ -2253,6 +2397,13 @@ export const SettingsModal: React.FC<Props> = ({
                         />
                       </SettingsGroup>
                     )}
+
+                    <div className="space-y-5 pt-1" data-testid="settings-shortcuts-section">
+                      <div className="text-[12.5px] font-medium px-0.5" style={{ color: 'var(--dl-text-muted)' }}>
+                        快捷键
+                      </div>
+                      {renderShortcuts()}
+                    </div>
                   </div>
                 )}
 
@@ -2272,49 +2423,7 @@ export const SettingsModal: React.FC<Props> = ({
 
                 {tab === 'hooks' && <LifecycleHooksPanel onFeedback={setFeedback} />}
 
-                {tab === 'shortcuts' && (
-                  <div className="space-y-5 pb-6">
-                    {[
-                      {
-                        title: '全局导航与搜索',
-                        rows: [
-                          ['Ctrl + K', '打开全局命令面板（跳转会话、看板、切换主题与设置）'],
-                          ['Ctrl + ,', '快速打开 / 关闭设置中心'],
-                          ['Ctrl + B', '收起 / 展开左侧导航栏'],
-                          ['Ctrl + Shift + A', '切换侧边栏模式：科研工作台 ↔ 多智能体调度台'],
-                        ],
-                      },
-                      {
-                        title: '并发与上下文',
-                        rows: [
-                          ['@', '在输入框中唤起科研对象引用'],
-                          ['/', '在输入框中唤起快捷科研命令'],
-                          ['Ctrl + S', '在输入框聚焦时暂存 / 取回草稿'],
-                          ['Ctrl + Alt + S', '打开 / 关闭右侧旁白追问抽屉'],
-                        ],
-                      },
-                      {
-                        title: '分屏产物、变更与终端',
-                        rows: [
-                          ['Ctrl + Alt + B', '切换右侧科学分屏与 3D 预览工作台'],
-                          ['Ctrl + D', '快速查看工作区文件变更与 Git Diff'],
-                          ['Ctrl + J', '快速打开 / 隐藏内置终端'],
-                          ['Ctrl + Shift + S', '标记当前空闲会话为完成并切换下一条'],
-                        ],
-                      },
-                    ].map((grp) => (
-                      <SettingsGroup key={grp.title} title={grp.title}>
-                        {grp.rows.map(([keys, desc]) => (
-                          <SettingsRow
-                            key={keys}
-                            title={<span className="font-normal text-[13px]">{desc}</span>}
-                            control={renderKeyCombo(keys)}
-                          />
-                        ))}
-                      </SettingsGroup>
-                    ))}
-                  </div>
-                )}
+                {tab === 'shortcuts' && <div className="space-y-5 pb-6">{renderShortcuts()}</div>}
               </div>
             </div>
 

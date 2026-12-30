@@ -821,7 +821,7 @@ export const PaperStudio: React.FC<Props> = ({
   const isCreating = creatingMode || !activePaper;
 
   return (
-    <div className="h-full flex flex-col overflow-hidden min-w-0" style={{ background: 'var(--dl-bg)' }}>
+    <div data-testid="paper-studio" className="h-full flex flex-col overflow-hidden min-w-0" style={{ background: 'var(--dl-bg)' }}>
       {/* Unified Global 42px Top Bar Slot (eliminates 3 stacked headers) */}
       <WorkspaceHeaderSlot
         leading={<BookOpen className="h-4 w-4" style={{ color: 'var(--dl-text-secondary)' }} />}

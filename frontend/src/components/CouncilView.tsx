@@ -20,6 +20,7 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 interface CouncilViewProps {
   council: CouncilState;
   showSynthesis?: boolean;
+  onOpenSettings?: () => void;
 }
 
 const PHASE_LABELS: Record<CouncilState['phase'], string> = {
@@ -27,12 +28,48 @@ const PHASE_LABELS: Record<CouncilState['phase'], string> = {
   critique: '模型交叉质询中…',
   synthesize: '主席综合裁决中…',
   done: '圆桌研讨完成',
+  requires_model: '需要配置模型',
 };
 
-export const CouncilView: React.FC<CouncilViewProps> = ({ council, showSynthesis = true }) => {
+export const CouncilView: React.FC<CouncilViewProps> = ({ council, showSynthesis = true, onOpenSettings }) => {
   const [activeIdx, setActiveIdx] = useState<number>(0);
   const [viewAll, setViewAll] = useState<boolean>(council.entries.length <= 3);
   const [expandedReason, setExpandedReason] = useState<Record<string, boolean>>({});
+
+  const hasRealEntry = council.entries.some((e) => e.source !== 'offline_role');
+  const requiresModel =
+    Boolean(council.requires_model) ||
+    council.phase === 'requires_model' ||
+    (council.entries.length > 0 && !hasRealEntry);
+
+  if (requiresModel) {
+    return (
+      <div
+        data-testid="council-requires-model"
+        className="my-2 rounded-2xl border overflow-hidden"
+        style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)' }}
+      >
+        <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" style={{ color: 'var(--dl-status-warn)' }} />
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                多模型科研圆桌 · 尚未配置模型
+              </div>
+              <div className="text-[12.5px] leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
+                {council.model_error || '需要先配置可用的对话模型，才能发起真实的多模型圆桌研讨。'}
+              </div>
+            </div>
+          </div>
+          {onOpenSettings && (
+            <button type="button" onClick={onOpenSettings} className="dl-btn dl-btn-sm dl-btn-primary shrink-0">
+              前往设置配置模型
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const safeIdx = Math.min(activeIdx, Math.max(0, council.entries.length - 1));
   const shownEntries = viewAll ? council.entries : council.entries[safeIdx] ? [council.entries[safeIdx]] : [];
@@ -75,13 +112,6 @@ export const CouncilView: React.FC<CouncilViewProps> = ({ council, showSynthesis
             <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
               <ShieldCheck className="h-3 w-3" />
               隐私护盾已伪装 {council.privacy_summary.total_masked} 处并本地还原
-            </span>
-          ) : council.entries.some((e) => e.source === 'offline_role') && council.phase === 'done' ? (
-            <span
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px]"
-              style={{ backgroundColor: 'var(--dl-card)', color: 'var(--dl-text-muted)' }}
-            >
-              本机离线推演
             </span>
           ) : null}
 

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
-import { ArrowRight, ChevronLeft, ChevronRight, GitFork, Orbit, Plus, RefreshCw, Upload, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, GitFork, Orbit, Plus, RefreshCw, Upload, X } from 'lucide-react';
 import { api } from '../api';
 import { EmptyState } from './ui';
 import type { ExplorationBranch, ExplorationChangePayload, ExplorationProfile, ExplorationSpace } from '../types';
@@ -14,6 +14,11 @@ const primary = 'rounded-lg bg-[var(--dl-accent)] text-[var(--dl-accent-fg)] fon
 const field = 'block w-full rounded-lg bg-[var(--dl-subtle)] border border-[var(--dl-border-strong)] text-[var(--dl-text)] p-2.5 outline-none focus:border-[var(--dl-accent)]';
 const statusLabel: Record<string,string> = { completed:'已交付', partial:'部分交付', running:'研究中', paused:'暂停', error:'异常', stopped:'已停止', interrupted:'已中断' };
 const label = (node:Branch) => node.run ? statusLabel[node.run.status] || '已发起' : node.dismissed ? '已搁置' : '待审批';
+const MODEL_REQUIRED_TEXT = '当前操作需要可用的对话模型，未生成本地替代候选。请先在设置中配置模型后重试。';
+function isModelRelatedError(err: unknown) {
+  const text = err instanceof Error ? err.message : String(err || '');
+  return /requires_model|model_error|请先配置模型|配置模型|api[\s_-]?key|密钥|对话模型|模型接口|模型返回/i.test(text);
+}
 
 function Tree({ nodes, select, selected }: {nodes: Branch[]; select:(id:string)=>void; selected:string}) {
   type Point = { id:string; x:number; y:number; node?:Branch };
@@ -51,11 +56,12 @@ function Tree({ nodes, select, selected }: {nodes: Branch[]; select:(id:string)=
   </div>;
 }
 
-export function Exploration({ project, cid, files, attach, choose, openConversation, hasModel, model, disabled, active, scheduling }: {
+export function Exploration({ project, cid, files, attach, choose, openConversation, hasModel, model, disabled, active, scheduling, onOpenSettings }: {
   scheduling:boolean;
   project:string; cid?:string; files:string[]; attach:(e:ChangeEvent<HTMLInputElement>)=>void;
   choose:(branch:Branch, revision:number)=>void; openConversation:(cid:string)=>void;
   hasModel:boolean; model:string; disabled:boolean; active?:string;
+  onOpenSettings?:() => void;
 }) {
   const [space,setSpace] = useState<Space>();
   const [profile,setProfile] = useState<Profile>({topics:[],links:[],notes:''});
@@ -64,9 +70,11 @@ export function Exploration({ project, cid, files, attach, choose, openConversat
   const [selected,setSelected] = useState('');
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
+  const [modelNotice,setModelNotice] = useState('');
   const [topics,setTopics] = useState('');
   const [links,setLinks] = useState('');
-  const nodes = space?.nodes || [];
+  // Local template branches (origin "grow") from earlier versions are never rendered.
+  const nodes = (space?.nodes || []).filter(n=>n.origin!=='grow');
   const pending = nodes.filter(n=>!n.dismissed && !n.run);
   const launched=nodes.filter(n=>n.run).reverse();
   const refs=new Set([...(space?.profile.links||[]),...nodes.map(n=>n.reference).filter(Boolean)]);
@@ -81,21 +89,35 @@ export function Exploration({ project, cid, files, attach, choose, openConversat
       const values = {...profile,topics:topics.split(/[,，、;；\n]/).map(s=>s.trim()).filter(Boolean),
         links:links.split('\n').map(s=>s.trim()).filter(Boolean)};
       if(action && (values.topics.length>30 || values.links.length>5)) throw Error('最多 30 个主题和 5 个链接。');
-      if((action==='model'||action==='grow') && files.length>6) throw Error('生成候选时最多选取 6 份附件。');
+      if(action==='model' && files.length>6) throw Error('生成候选时最多选取 6 份附件。');
       const result = await api.exploration(project, action ? {
         action, node_id:id, revision:space?.revision||0, profile:values, cid:cid||'', model,
-        files:action==='grow'||action==='model' ? files:[],
+        files:action==='model' ? files:[],
       } : undefined);
+      // Honest state: never render local template candidates when the backend asks for a model.
+      if(result.requires_model || result.model_error) {
+        setModelNotice(result.model_error || MODEL_REQUIRED_TEXT);
+        return;
+      }
+      if(action==='model' && result.nodes.length>nodes.length && result.nodes.slice(nodes.length).every(n=>n.origin==='grow')) {
+        setModelNotice(MODEL_REQUIRED_TEXT);
+        return;
+      }
+      setModelNotice('');
       setSpace(result);
       setProfile(result.profile);
       setTopics(result.profile.topics.join('，'));
       setLinks(result.profile.links.join('\n'));
-      const next = action==='grow'||action==='model' ? result.nodes[nodes.length] :
+      const next = action==='model' ? result.nodes[nodes.length] :
         [...result.nodes].reverse().find(n=>n.origin==='review'&&!n.run&&!n.dismissed) ||
         result.nodes.find(n=>!n.run && !n.dismissed) || result.nodes.at(-1);
       setSelected(next?.id || '');
       setView(next ? 'queue' : '背景');
-    } catch(e) { setError(String(e)); } finally {setBusy(false);}
+    } catch(e) {
+      const text = e instanceof Error ? e.message : String(e);
+      if(action==='model' && isModelRelatedError(e)) { setModelNotice(MODEL_REQUIRED_TEXT); }
+      else { setError(String(e)); }
+    } finally {setBusy(false);}
   }
   useEffect(()=>{ void change(); },[project]);
   useEffect(()=>{
@@ -106,28 +128,31 @@ export function Exploration({ project, cid, files, attach, choose, openConversat
       waiting=true;
       try{
         const fresh=await api.exploration(project);
-        if(!disposed)setSpace(fresh);
+        if(!disposed){
+          if(fresh.requires_model || fresh.model_error) setModelNotice(fresh.model_error || MODEL_REQUIRED_TEXT);
+          setSpace(fresh);
+        }
       }catch(err){if(!disposed)setError(String(err));}
       finally{waiting=false;}
     };
     const timer=window.setInterval(fetchStatus,12000);
     return ()=>{disposed=true;window.clearInterval(timer);};
   },[project,open,view]);
+  const activeNotice = modelNotice || (space?.requires_model ? space.model_error || MODEL_REQUIRED_TEXT : '') || (!hasModel ? MODEL_REQUIRED_TEXT : '');
   const generate = (parent='') => <div className="space-y-2">
     <div className="flex gap-2 flex-wrap">
-      <button className={base} disabled={busy||disabled} onClick={()=>change('grow',parent)}>{parent?'本地扩展分支':'本地生成候选'}</button>
       <button className={primary} disabled={busy||disabled||!hasModel} title={hasModel?'使用当前模型生成':'请先配置模型'}
         onClick={()=>change('model',parent)}>{parent?'模型扩展分支':'模型生成候选'}</button>
     </div>
-    <p className="leading-5 text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>本地使用研究模板。模型生成将发送研究背景、所选附件摘录及父任务概要，单独调用一次。候选需审批后再发送执行。</p>
+    <p className="leading-5 text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>模型生成将发送研究背景、所选附件摘录及父任务概要，单独调用一次；需要先在设置中配置可用的对话模型。候选需审批后再发送执行。</p>
   </div>;
   return <div className="text-sm">
     <button disabled={disabled} className="dl-card flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left hover:border-[var(--dl-border-strong)] transition"
       onClick={()=>{setOpen(true);if(!space||space.nodes.length)void change();}}>
       <Orbit size={18} style={{ color: 'var(--dl-accent)' }}/>
       <strong style={{ color: 'var(--dl-text)' }}>研究探索空间</strong>
-      <span className="hidden sm:inline text-[13px]" style={{ color: 'var(--dl-text-secondary)' }}>{active?'候选已填入，请核对后发送':nodes.length ? pending.length+' 个待审批 · '+nodes.length+' 个分支':'设置研究背景，发现候选任务'}</span>
-      <span className="ml-auto text-[13px] font-medium" style={{ color: 'var(--dl-accent)' }}>{nodes.length?'查看探索树':'开始探索'}</span><ArrowRight size={14} style={{ color: 'var(--dl-accent)' }}/>
+      <span className="hidden sm:inline text-[13px]" style={{ color: 'var(--dl-text-secondary)' }}>{active?'候选已填入，请核对后发送':activeNotice ? '需要先配置对话模型' : nodes.length ? pending.length+' 个待审批 · '+nodes.length+' 个分支':'设置研究背景，发现候选任务'}</span>
+      <span className="ml-auto text-[13px] font-medium" style={{ color: 'var(--dl-accent)' }}>{activeNotice?'查看提示':nodes.length?'查看探索树':'开始探索'}</span><ArrowRight size={14} style={{ color: 'var(--dl-accent)' }}/>
     </button>
     {scheduling && <div className="mt-2.5"><BackgroundWatch project={project} hasModel={hasModel} go={openConversation} refreshTree={()=>change()}/></div>}
     {open && <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 dl-overlay-in" onClick={()=>setOpen(false)}>
@@ -138,6 +163,10 @@ export function Exploration({ project, cid, files, attach, choose, openConversat
           <button aria-label="刷新探索树" className="ml-auto p-1 rounded-md hover:bg-[var(--dl-hover)]" disabled={busy} onClick={()=>change()}><RefreshCw size={15}/></button>
           <button aria-label="关闭探索空间" className="p-1 rounded-md hover:bg-[var(--dl-hover)]" onClick={()=>setOpen(false)}><X size={18}/></button>
         </div>
+        {activeNotice && <div data-testid="exploration-requires-model" role="status" className="rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px] dl-status-warn">
+          <span className="flex items-start gap-2"><AlertTriangle size={15} className="mt-0.5 shrink-0"/><span>{activeNotice}</span></span>
+          {onOpenSettings && <button className={base} onClick={()=>{setOpen(false);onOpenSettings();}}>前往设置配置模型</button>}
+        </div>}
         <div className="flex items-center gap-2 flex-wrap">
           {(['queue','tree','记录','背景'] as View[]).map(v=><button key={v} className={view===v?primary:base} onClick={()=>setView(v)}>
             {v==='背景'?'研究背景':v==='记录'?'任务记录':v==='queue'?'待审批队列':'探索树'}</button>)}
@@ -180,7 +209,7 @@ export function Exploration({ project, cid, files, attach, choose, openConversat
           {view==='tree' && <Tree nodes={nodes} selected={node?.id||''} select={id=>id?setSelected(id):setView('背景')}/>}
           {node && <article className="rounded-lg p-4 space-y-3" style={{ backgroundColor: 'var(--dl-wash-bg)' }} key={node.id}>
             <div className="flex items-center gap-2 font-medium" style={{ color: 'var(--dl-status-info)' }}>
-              {label(node)} · {node.origin.startsWith('watch_')?'后台探索':node.origin==='model'?'模型建议':node.origin==='review'?'上轮复核建议':'本地模板'}
+              {label(node)} · {node.origin.startsWith('watch_')?'后台探索':node.origin==='model'?'模型建议':node.origin==='review'?'上轮复核建议':'候选建议'}
               {index>=0 && <div className="ml-auto flex items-center gap-2" style={{ color: 'var(--dl-text-secondary)' }}>
                 <button aria-label="上一个候选" disabled={index<=0} className="disabled:opacity-30" onClick={()=>setSelected(pending[index-1].id)}><ChevronLeft size={16}/></button>
                 {index+1} / {pending.length}

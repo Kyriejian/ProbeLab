@@ -66,7 +66,7 @@ const getTerminalTheme = (isDark: boolean): ITheme =>
         brightGreen: '#059669',
         brightYellow: '#b45309',
         brightBlue: '#2563eb',
-        brightMagenta: '#7c3aed',
+        brightMagenta: '#be185d',
         brightCyan: '#0284c7',
         brightWhite: '#3f3f46',
       };

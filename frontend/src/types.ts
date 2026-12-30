@@ -279,12 +279,17 @@ export interface CouncilEntry {
 export interface CouncilState {
   id: string;
   topic: string;
-  phase: 'propose' | 'critique' | 'synthesize' | 'done';
+  phase: 'propose' | 'critique' | 'synthesize' | 'done' | 'requires_model';
   enable_critique: boolean;
   entries: CouncilEntry[];
   synthesis: string;
   synthesizer_name: string;
   live_count: number;
+  /** Track 1A honest-state contract: true when no chat model is configured. */
+  requires_model?: boolean;
+  model_error?: string;
+  turns?: number;
+  consensus?: number;
   privacy_summary: {
     mode: PrivacyMode;
     total_masked: number;
@@ -680,6 +685,10 @@ export interface ExplorationSpace {
   profile: ExplorationProfile;
   nodes: ExplorationBranch[];
   revision: number;
+  /** Track 1A honest-state contract: true when no chat model is configured. */
+  requires_model?: boolean;
+  model_error?: string;
+  suggestions?: string[];
 }
 
 export interface ExplorationChangePayload {
@@ -976,7 +985,10 @@ export interface BrainstormSession {
   topic: string;
   discipline: string;
   lens: BrainstormLens;
-  stage: 'diverge' | 'critique' | 'evolve' | 'commit';
+  stage: 'diverge' | 'critique' | 'evolve' | 'commit' | 'requires_model';
+  /** Track 1A honest-state contract: true when no chat model is configured. */
+  requires_model?: boolean;
+  model_error?: string;
   selected_direction_id: string;
   directions: BrainstormDirection[];
   literature: BrainstormPaper[];

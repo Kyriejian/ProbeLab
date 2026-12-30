@@ -31,6 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AppView, ConversationItem, WorkflowMode } from '../types';
+import { CANONICAL_WORKFLOW_MODES, canonicalModeLabel } from '../workflowModes';
 import type { SettingsTab } from './SettingsModal';
 import { EmptyState } from './ui';
 
@@ -39,6 +40,7 @@ interface CommandPaletteProps {
   onClose: () => void;
   conversations: ConversationItem[];
   workflowModes: WorkflowMode[];
+  labsEnabled?: boolean;
   isDark?: boolean;
   sidebarMode?: 'research' | 'dispatch';
   onSelectConversation: (id: string) => void;
@@ -74,6 +76,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onClose,
   conversations,
   workflowModes,
+  labsEnabled = false,
   isDark,
   sidebarMode,
   onSelectConversation,
@@ -133,33 +136,24 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         hint: '空白会话',
         keywords: 'new session chat 新建',
         icon: <Plus className="h-3.5 w-3.5" />,
-        run: () => onNewSession('focused', 'auto_pilot'),
-      },
-      {
-        key: 'act:projects',
-        section: '快捷功能',
-        label: '项目总控',
-        hint: '进度总控',
-        keywords: 'project hub 项目 阶段 投稿',
-        icon: <FolderKanban className="h-3.5 w-3.5" />,
-        run: () => onNavigate('projects'),
+        run: () => onNewSession('focused', 'auto'),
       },
       ...(supportsReplication
         ? [
             {
               key: 'act:replication',
               section: '快捷功能' as const,
-              label: '全文阅读与实验复现实验室',
-              hint: 'PDF 复算',
-              keywords: 'replication pdf ocr pca 复现 复算',
+              label: '文献复现',
+              hint: '复现核验',
+              keywords: 'replication reproduce 复现 复算 文献',
               icon: <FlaskConical className="h-3.5 w-3.5" />,
-              run: () => onOpenReplication(),
+              run: () => onNavigate('replication'),
             },
           ]
         : []),
       {
         key: 'studio:paper',
-        section: '科研工坊',
+        section: '快捷功能',
         label: '论文工坊',
         hint: '起草审稿',
         keywords: 'paper bibtex writing 论文 审稿 工坊',
@@ -167,79 +161,105 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         run: () => onNavigate('paper'),
       },
       {
-        key: 'studio:plans',
-        section: '科研工坊',
-        label: '方案编排',
-        hint: '审阅批注',
-        keywords: 'plan dag 方案 编排 修订 工坊',
-        icon: <FileCheck2 className="h-3.5 w-3.5" />,
-        run: () => onNavigate('plans'),
+        key: 'act:projects',
+        section: '快捷功能',
+        label: '项目证据',
+        hint: '证据与知识',
+        keywords: 'project hub evidence 项目 证据 知识 阶段 投稿',
+        icon: <FolderKanban className="h-3.5 w-3.5" />,
+        run: () => onNavigate('projects'),
       },
-      {
-        key: 'studio:boards',
-        section: '科研工坊',
-        label: '科研看板',
-        hint: '任务流转',
-        keywords: 'board kanban multi agent 看板 待办 工坊',
-        icon: <KanbanSquare className="h-3.5 w-3.5" />,
-        run: () => onNavigate('boards'),
-      },
-      {
-        key: 'studio:missions',
-        section: '科研工坊',
-        label: '科研冲刺',
-        hint: '契约验收',
-        keywords: 'mission sprint isolated 冲刺 验收 工坊',
-        icon: <Target className="h-3.5 w-3.5" />,
-        run: () => onNavigate('missions'),
-      },
-      {
-        key: 'studio:brainstorm',
-        section: '科研工坊',
-        label: '头脑风暴',
-        hint: '圆桌发散',
-        keywords: 'brainstorm elo 假说 圆桌 工坊',
-        icon: <Lightbulb className="h-3.5 w-3.5" />,
-        run: () => onNavigate('brainstorm'),
-      },
-      {
-        key: 'studio:images',
-        section: '科研工坊',
-        label: '科研绘图与离线 SVG',
-        hint: '机制图',
-        keywords: 'image svg vector 绘图 矢量 工坊',
-        icon: <ImageIcon className="h-3.5 w-3.5" />,
-        run: () => onNavigate('images'),
-      },
-      {
-        key: 'studio:skills',
-        section: '科研工坊',
-        label: '技能中心',
-        hint: 'SKILL.md',
-        keywords: 'skills 技能 挂载 工坊',
-        icon: <Blocks className="h-3.5 w-3.5" />,
-        run: () => onNavigate('skills'),
-      },
-      {
-        key: 'studio:discovery',
-        section: '科研工坊',
-        label: '自主探索',
-        hint: '方向探索',
-        keywords: 'discovery explore tree 探索 工坊',
-        icon: <Compass className="h-3.5 w-3.5" />,
-        run: () => onNavigate('auto_discovery'),
-      },
-      ...(supportsSchedule
+      ...(supportsReplication
         ? [
             {
-              key: 'studio:watch',
-              section: '科研工坊' as const,
-              label: '定时任务与文献监测',
-              hint: '后台监测',
-              keywords: 'schedule watch cron 定时 文献 工坊',
-              icon: <Clock className="h-3.5 w-3.5" />,
-              run: () => onOpenWatch(),
+              key: 'act:replication-lab',
+              section: '快捷功能' as const,
+              label: '全文阅读与实验复现',
+              hint: 'PDF 复算',
+              keywords: 'replication lab pdf ocr pca 复现 复算 全文',
+              icon: <FlaskConical className="h-3.5 w-3.5" />,
+              run: () => onOpenReplication(),
             },
+          ]
+        : []),
+      ...(labsEnabled
+        ? [
+            {
+              key: 'studio:plans',
+              section: '科研工坊' as const,
+              label: '方案编排',
+              hint: '审阅批注',
+              keywords: 'plan dag 方案 编排 修订 工坊',
+              icon: <FileCheck2 className="h-3.5 w-3.5" />,
+              run: () => onNavigate('plans'),
+            },
+            {
+              key: 'studio:boards',
+              section: '科研工坊' as const,
+              label: '科研看板',
+              hint: '任务流转',
+              keywords: 'board kanban multi agent 看板 待办 工坊',
+              icon: <KanbanSquare className="h-3.5 w-3.5" />,
+              run: () => onNavigate('boards'),
+            },
+            {
+              key: 'studio:missions',
+              section: '科研工坊' as const,
+              label: '科研冲刺',
+              hint: '契约验收',
+              keywords: 'mission sprint isolated 冲刺 验收 工坊',
+              icon: <Target className="h-3.5 w-3.5" />,
+              run: () => onNavigate('missions'),
+            },
+            {
+              key: 'studio:brainstorm',
+              section: '科研工坊' as const,
+              label: '头脑风暴',
+              hint: '圆桌发散',
+              keywords: 'brainstorm elo 假说 圆桌 工坊',
+              icon: <Lightbulb className="h-3.5 w-3.5" />,
+              run: () => onNavigate('brainstorm'),
+            },
+            {
+              key: 'studio:images',
+              section: '科研工坊' as const,
+              label: '科研绘图与离线 SVG',
+              hint: '机制图',
+              keywords: 'image svg vector 绘图 矢量 工坊',
+              icon: <ImageIcon className="h-3.5 w-3.5" />,
+              run: () => onNavigate('images'),
+            },
+            {
+              key: 'studio:skills',
+              section: '科研工坊' as const,
+              label: '技能中心',
+              hint: 'SKILL.md',
+              keywords: 'skills 技能 挂载 工坊',
+              icon: <Blocks className="h-3.5 w-3.5" />,
+              run: () => onNavigate('skills'),
+            },
+            {
+              key: 'studio:discovery',
+              section: '科研工坊' as const,
+              label: '自主探索',
+              hint: '方向探索',
+              keywords: 'discovery explore tree 探索 工坊',
+              icon: <Compass className="h-3.5 w-3.5" />,
+              run: () => onNavigate('auto_discovery'),
+            },
+            ...(supportsSchedule
+              ? [
+                  {
+                    key: 'studio:watch',
+                    section: '科研工坊' as const,
+                    label: '定时任务与文献监测',
+                    hint: '后台监测',
+                    keywords: 'schedule watch cron 定时 文献 工坊',
+                    icon: <Clock className="h-3.5 w-3.5" />,
+                    run: () => onOpenWatch(),
+                  },
+                ]
+              : []),
           ]
         : []),
     ];
@@ -258,7 +278,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             },
           ]
         : []),
-      ...(onToggleSidebarMode
+      ...(onToggleSidebarMode && labsEnabled
         ? [
             {
               key: 'quick:sidebar',
@@ -304,42 +324,46 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <Terminal className="h-3.5 w-3.5" />,
         run: () => onOpenSettings('cli'),
       },
-      {
-        key: 'quick:set-mcp',
-        section: '瞬时操作',
-        label: '设置 › MCP 工具服务',
-        hint: '工具接入',
-        keywords: 'mcp stdio sse jsonrpc',
-        icon: <Server className="h-3.5 w-3.5" />,
-        run: () => onOpenSettings('mcp'),
-      },
-      {
-        key: 'quick:set-usage',
-        section: '瞬时操作',
-        label: '设置 › 分流与 Token 用量',
-        hint: '用量统计',
-        keywords: 'usage token cost 费用 用量 分流',
-        icon: <Activity className="h-3.5 w-3.5" />,
-        run: () => onOpenSettings('usage'),
-      },
-      {
-        key: 'quick:set-secrets',
-        section: '瞬时操作',
-        label: '设置 › 凭据保险箱',
-        hint: '只写凭据',
-        keywords: 'secret vault 保险箱 密钥',
-        icon: <KeyRound className="h-3.5 w-3.5" />,
-        run: () => onOpenSettings('secrets'),
-      },
-      {
-        key: 'quick:set-hooks',
-        section: '瞬时操作',
-        label: '设置 › 生命周期 Hooks',
-        hint: '脚本门控',
-        keywords: 'hooks lifecycle 钩子 拦截',
-        icon: <Webhook className="h-3.5 w-3.5" />,
-        run: () => onOpenSettings('hooks'),
-      },
+      ...(labsEnabled
+        ? [
+            {
+              key: 'quick:set-mcp',
+              section: '瞬时操作' as const,
+              label: '设置 › MCP 工具服务',
+              hint: '工具接入',
+              keywords: 'mcp stdio sse jsonrpc',
+              icon: <Server className="h-3.5 w-3.5" />,
+              run: () => onOpenSettings('mcp'),
+            },
+            {
+              key: 'quick:set-usage',
+              section: '瞬时操作' as const,
+              label: '设置 › 分流与 Token 用量',
+              hint: '用量统计',
+              keywords: 'usage token cost 费用 用量 分流',
+              icon: <Activity className="h-3.5 w-3.5" />,
+              run: () => onOpenSettings('usage'),
+            },
+            {
+              key: 'quick:set-secrets',
+              section: '瞬时操作' as const,
+              label: '设置 › 凭据保险箱',
+              hint: '只写凭据',
+              keywords: 'secret vault 保险箱 密钥',
+              icon: <KeyRound className="h-3.5 w-3.5" />,
+              run: () => onOpenSettings('secrets'),
+            },
+            {
+              key: 'quick:set-hooks',
+              section: '瞬时操作' as const,
+              label: '设置 › 生命周期 Hooks',
+              hint: '脚本门控',
+              keywords: 'hooks lifecycle 钩子 拦截',
+              icon: <Webhook className="h-3.5 w-3.5" />,
+              run: () => onOpenSettings('hooks'),
+            },
+          ]
+        : []),
       {
         key: 'quick:set-appearance',
         section: '瞬时操作',
@@ -369,12 +393,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       if (match(`${t.label} ${t.hint || ''} ${t.keywords || ''}`)) list.push(t);
     }
     if (q) {
-      for (const m of workflowModes) {
-        if (match(`${m.name} ${m.label_zh} ${m.heading}`)) {
+      for (const m of CANONICAL_WORKFLOW_MODES) {
+        if (match(`${m.name} ${m.label} ${m.description}`)) {
           list.push({
             key: `mode:${m.id}`,
             section: '科研工作流模式',
-            label: `${m.label_zh} (${m.name})`,
+            label: `${m.label} (${m.name})`,
             hint: m.name,
             icon: <SlidersHorizontal className="h-3.5 w-3.5" />,
             run: () => onNewSession('focused', m.id),
@@ -383,14 +407,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       }
     }
     const convs = q
-      ? conversations.filter((c) => `${c.title} ${c.workflow_mode}`.toLowerCase().includes(q)).slice(0, 14)
+      ? conversations
+          .filter((c) => `${c.title} ${c.workflow_mode} ${canonicalModeLabel(c.workflow_mode)}`.toLowerCase().includes(q))
+          .slice(0, 14)
       : conversations.slice(0, 8);
     for (const c of convs) {
       list.push({
         key: `conv:${c.id}`,
         section: '会话记录',
         label: c.title,
-        hint: c.metadata?.isolated ? '盲审隔离' : c.metadata?.is_lead ? '主从线程' : c.workflow_mode,
+        hint: c.metadata?.isolated
+          ? '盲审隔离'
+          : c.metadata?.is_lead
+            ? '主从线程'
+            : canonicalModeLabel(c.workflow_mode),
         icon: <FileText className="h-3.5 w-3.5" />,
         run: () => onSelectConversation(c.id),
       });
@@ -399,6 +429,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   }, [
     query,
     workflowModes,
+    labsEnabled,
     conversations,
     isDark,
     sidebarMode,
