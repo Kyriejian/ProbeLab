@@ -241,7 +241,7 @@ def _build_embedded_backend(
 
     if backend_stage_dir.exists():
         shutil.rmtree(backend_stage_dir)
-    shutil.copytree(built_dir, backend_stage_dir)
+    shutil.copytree(built_dir, backend_stage_dir, symlinks=True)
 
     for bad in ("pytest", "_pytest", "pluggy", "iniconfig", "pygments", "__pycache__"):
         for hit in list(backend_stage_dir.rglob(bad)):
@@ -252,6 +252,8 @@ def _build_embedded_backend(
     bin_path = backend_stage_dir / bin_name
     if not bin_path.is_file():
         raise RuntimeError(f"Expected embedded backend executable missing: {bin_path}")
+    if target_os != "windows":
+        os.chmod(bin_path, 0o755)
 
     return {"binary": str(bin_path), "skill_files": skill_count, "bundled_scripts": len(build_app.BUNDLED_AGENT_SCRIPTS)}
 
@@ -493,6 +495,7 @@ def _find_unpacked_executable(out_dir: Path, target_os: str, target_arch: str) -
     else:
         candidates = [
             out_dir / "linux-unpacked" / "probelab",
+            out_dir / "linux-unpacked" / "probelab-desktop",
             out_dir / "linux-unpacked" / "ProbeLab",
         ]
     for c in candidates:
@@ -515,9 +518,23 @@ def _is_pid_alive(pid: int) -> bool:
         return str(pid) in proc.stdout and "INFO:" not in proc.stdout
     try:
         os.kill(pid, 0)
-        return True
     except OSError:
         return False
+    # On POSIX, os.kill(pid, 0) succeeds for unreaped zombie (<defunct>) processes.
+    try:
+        ps = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        stat = ps.stdout.strip()
+        if not stat or stat.startswith("Z"):
+            return False
+    except OSError:
+        pass
+    return True
 
 
 def _clean_isolated_env(data_dir: Path) -> dict[str, str]:
@@ -551,14 +568,34 @@ def run_desktop_smoke(
     smoke_root = Path(tempfile.mkdtemp(prefix="probelab-desktop-smoke-"))
     data_dir = smoke_root / "data"
     runtime_file = data_dir / "desktop-runtime.json"
+    stdio_log = smoke_root / "electron-stdio.log"
     env = _clean_isolated_env(data_dir)
     cmd = [str(executable)]
     extra_args = (os.environ.get("PROBELAB_SMOKE_ELECTRON_ARGS") or "").strip()
     if extra_args:
         cmd.extend(extra_args.split())
 
+    def _read_diag_tails() -> str:
+        parts: list[str] = []
+        desktop_log = data_dir / "desktop-logs" / "probelab-desktop.log"
+        for label, fp in (("probelab-desktop.log", desktop_log), ("electron-stdio.log", stdio_log)):
+            if fp.is_file():
+                lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
+                tail = "\n".join(lines[-60:]) if lines else "(empty)"
+                parts.append(f"--- {label} (last {min(60, len(lines))} lines) ---\n{tail}")
+            else:
+                parts.append(f"--- {label} ---\n(not found)")
+        return "\n".join(parts)
+
     print(f"[smoke] Launching standalone desktop app: {' '.join(cmd)}")
-    proc = subprocess.Popen(cmd, env=env, cwd=str(executable.parent))
+    stdio_fh = stdio_log.open("w", encoding="utf-8", errors="replace")
+    proc = subprocess.Popen(
+        cmd,
+        env=env,
+        cwd=str(executable.parent),
+        stdout=stdio_fh,
+        stderr=subprocess.STDOUT,
+    )
     state: dict[str, Any] = {}
     health: dict[str, Any] = {}
     frontend_ok = False
@@ -575,17 +612,19 @@ def run_desktop_smoke(
                 except ValueError:
                     state = {}
                 if state.get("status") == "error":
-                    raise RuntimeError(f"Desktop app reported backend boot error: {state.get('error')}")
+                    raise RuntimeError(
+                        f"Desktop app reported backend boot error: {state.get('error')}\n{_read_diag_tails()}"
+                    )
                 if state.get("status") == "ready" and state.get("url"):
                     break
             if proc.poll() is not None and not runtime_file.is_file():
-                raise RuntimeError(f"Desktop app exited early with code {proc.returncode}")
+                raise RuntimeError(f"Desktop app exited early with code {proc.returncode}\n{_read_diag_tails()}")
             time.sleep(0.5)
 
         if state.get("status") != "ready" or not state.get("url"):
-            log_file = data_dir / "desktop-logs" / "probelab-desktop.log"
-            log_tail = log_file.read_text(encoding="utf-8", errors="replace")[-2000:] if log_file.is_file() else "(no log)"
-            raise RuntimeError(f"Timed out waiting for desktop-runtime.json ready state.\nLog tail:\n{log_tail}")
+            raise RuntimeError(
+                f"Timed out waiting for desktop-runtime.json ready state.\n{_read_diag_tails()}"
+            )
 
         url = str(state["url"]).rstrip("/")
         app_pid = int(state.get("app_pid") or proc.pid)
@@ -623,27 +662,34 @@ def run_desktop_smoke(
 
         wait_deadline = time.monotonic() + 12.0
         while time.monotonic() < wait_deadline:
-            if not _is_pid_alive(app_pid) and not _is_pid_alive(backend_pid):
+            # Always poll the spawned Electron child on POSIX so exited processes are reaped
+            # immediately instead of lingering as <defunct> zombies.
+            proc_rc = proc.poll()
+            app_alive = (proc_rc is None and _is_pid_alive(app_pid)) if app_pid == proc.pid else _is_pid_alive(app_pid)
+            backend_alive = _is_pid_alive(backend_pid) if backend_pid else False
+            if not app_alive and not backend_alive:
                 clean_exit = True
                 break
             time.sleep(0.3)
 
         if not clean_exit:
+            app_alive_final = (proc.poll() is None and _is_pid_alive(app_pid)) if app_pid == proc.pid else _is_pid_alive(app_pid)
+            backend_alive_final = _is_pid_alive(backend_pid) if backend_pid else False
             # Escalate cleanup so CI/dev machine isn't left with stray processes
             if os.name == "nt":
-                if _is_pid_alive(app_pid):
+                if app_alive_final:
                     subprocess.run(["taskkill", "/PID", str(app_pid), "/T", "/F"], capture_output=True)
-                if _is_pid_alive(backend_pid):
+                if backend_alive_final:
                     subprocess.run(["taskkill", "/PID", str(backend_pid), "/T", "/F"], capture_output=True)
             else:
-                for p in (app_pid, backend_pid):
-                    if _is_pid_alive(p):
+                for p, alive in ((app_pid, app_alive_final), (backend_pid, backend_alive_final)):
+                    if alive:
                         try:
                             os.kill(p, 9)
                         except OSError:
                             pass
             raise RuntimeError(
-                f"Process cleanup check failed: app_alive={_is_pid_alive(app_pid)}, backend_alive={_is_pid_alive(backend_pid)}"
+                f"Process cleanup check failed: app_alive={app_alive_final}, backend_alive={backend_alive_final}\n{_read_diag_tails()}"
             )
 
         result = {
@@ -681,6 +727,10 @@ def run_desktop_smoke(
                     os.kill(backend_pid, 9)
                 except OSError:
                     pass
+        try:
+            stdio_fh.close()
+        except OSError:
+            pass
         shutil.rmtree(smoke_root, ignore_errors=True)
 
 
@@ -752,6 +802,7 @@ def main() -> int:
         align_info = build_app.align_version_and_platform_compat(stage_src, version)
 
         # 1. Frontend dist
+        print("[build_desktop] [1/6] Staging clean frontend dist...")
         if args.frontend_dist:
             fe_src_dist = Path(args.frontend_dist).resolve()
             fe_license_dir = stage_src / "frontend"
@@ -766,9 +817,11 @@ def main() -> int:
         print(f"[build_desktop] Staged {fe_count} frontend dist files (sourcemaps stripped).")
 
         # 2. Icons
+        print("[build_desktop] [2/6] Generating native application icons...")
         icon_paths = _stage_icons(icons_work, desktop_build_dir)
 
         # 3. Embedded PyInstaller backend
+        print("[build_desktop] [3/6] Freezing embedded PyInstaller backend...")
         if args.skip_backend_build:
             bin_name = "probelab-backend.exe" if target_os == "windows" else "probelab-backend"
             bin_path = backend_stage / bin_name
@@ -786,6 +839,7 @@ def main() -> int:
             )
 
         # 4. Legal notices & licenses
+        print("[build_desktop] [4/6] Collecting third-party license notices...")
         lic_summary = _stage_legal(
             stage_src=stage_src,
             legal_stage_dir=legal_stage,
@@ -802,6 +856,7 @@ def main() -> int:
             return 0
 
         # 6. Build Electron installer(s)
+        print("[build_desktop] [5/6] Packaging native installer via electron-builder...")
         _ensure_desktop_node_modules(desktop_dir)
         _run_electron_builder(
             desktop_dir=desktop_dir,
@@ -825,7 +880,8 @@ def main() -> int:
             sign_status = self_sign_info["signing_status"]
             sign_detail = self_sign_info["detail"]
 
-        # 8. Checksums
+        # 8. Checksums & smoke
+        print("[build_desktop] [6/6] Writing checksums and running smoke test...")
         write_checksums(artifacts, out_dir)
 
         # 9. Smoke test unpacked desktop executable
