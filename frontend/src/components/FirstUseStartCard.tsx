@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, ExternalLink, FlaskConical, Upload } from 'lucide-react';
+import { ArrowRight, ExternalLink, HelpCircle, Upload, X } from 'lucide-react';
 import { api } from '../api';
 import type { ReplicationCacheStatus } from '../types';
 import { SampleCacheImportPanel } from './replication/SampleCacheImportPanel';
@@ -20,6 +20,8 @@ export const FirstUseStartCard: React.FC<Props> = ({
   const [cacheStatus, setCacheStatus] = useState<ReplicationCacheStatus | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
 
   const loadCacheStatus = () => {
     setLoadFailed(false);
@@ -52,18 +54,20 @@ export const FirstUseStartCard: React.FC<Props> = ({
     };
   }, []);
 
+  if (dismissed) return null;
+
   if (!cacheStatus) {
     if (!loadFailed) return null;
     return (
       <div
-        className="w-full max-w-[710px] mt-4 rounded-lg border px-3 py-2 flex items-center justify-between gap-2 text-[12px] dl-status-warn"
+        className="w-full max-w-[660px] mt-3 px-2 py-1.5 flex items-center justify-between gap-2 text-[12px] rounded-md dl-status-warn"
         role="status"
       >
         <span>离线复算样例状态读取受阻，请确认本机服务运行正常。</span>
         <button
           type="button"
           onClick={loadCacheStatus}
-          className="dl-btn dl-btn-sm dl-btn-outline shrink-0"
+          className="dl-btn dl-btn-sm dl-btn-ghost shrink-0"
         >
           重试
         </button>
@@ -79,57 +83,48 @@ export const FirstUseStartCard: React.FC<Props> = ({
     <section
       data-testid="first-use-start-card"
       aria-label="免配置离线文献复算入口"
-      className="w-full max-w-[820px] mt-4 rounded-xl border px-3.5 py-2.5 space-y-2"
-      style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-wash-bg)' }}
+      className="w-full max-w-[660px] mt-3.5 space-y-2"
     >
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-        <div className="min-w-0 space-y-0.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className="inline-flex items-center gap-1.5 text-[12.5px] font-medium"
-              style={{ color: 'var(--dl-text)' }}
-            >
-              <FlaskConical className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
-              <span>{ready ? '离线复算 · 公开样例已就绪' : '免模型离线复算'}</span>
-            </span>
-            <span
-              data-testid="first-use-cache-pill"
-              className="inline-flex items-center gap-1.5 text-[11.5px] shrink-0"
-              style={{ color: 'var(--dl-text-muted)' }}
-            >
-              <span
-                aria-hidden="true"
-                className="h-1.5 w-1.5 rounded-full shrink-0"
-                style={{ backgroundColor: ready ? 'var(--dl-status-ok)' : 'var(--dl-text-muted)' }}
-              />
-              <span>{ready ? '已验 SHA-256' : '尚未导入样例'}</span>
-            </span>
-          </div>
-          <p className="text-[12px] leading-snug" style={{ color: 'var(--dl-text-muted)' }}>
-            {ready
-              ? '可直接进入文献复算运行 Horst (2022) 企鹅数据双路复算并导出核查包。'
+      <div className="flex flex-wrap items-center justify-center sm:justify-between gap-x-2.5 gap-y-1.5 px-1 text-[12px]">
+        <div
+          data-testid="first-use-cache-pill"
+          className="inline-flex items-center gap-1.5 shrink-0"
+          style={{ color: 'var(--dl-text-muted)' }}
+          title={
+            ready
+              ? '可直接运行 Horst (2022) 企鹅数据双路复算并导出核查包'
               : hasModelKey
-                ? '默认不联网；可导入公开论文与 CSV，或直接选择自有文件。'
-                : '无需对话模型密钥；导入公开样例或选择自有文件即可离线复算。'}
-          </p>
+                ? '默认不联网；可导入公开论文与 CSV，或直接选择自有文件'
+                : '无需对话模型密钥；导入公开样例或选择自有文件即可离线复算'
+          }
+        >
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 rounded-full shrink-0"
+            style={{ backgroundColor: ready ? 'var(--dl-status-ok)' : 'var(--dl-text-muted)' }}
+          />
+          <span>{ready ? '离线样例已就绪' : '免模型离线复算'}</span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-center gap-1">
           {ready ? (
             <>
               <button
                 type="button"
                 data-testid="first-use-open-replication-btn"
                 onClick={onOpenReplication}
-                className="dl-btn dl-btn-sm dl-btn-outline whitespace-nowrap"
+                className="dl-interactive inline-flex items-center gap-1 h-[24px] px-2 rounded-full text-[12px] font-medium hover:bg-[var(--dl-hover)] whitespace-nowrap"
+                style={{ color: 'var(--dl-text-secondary)' }}
               >
                 <span>文献复算</span>
                 <ArrowRight className="h-3 w-3" />
               </button>
+              <span aria-hidden="true" style={{ color: 'var(--dl-border-strong)' }}>·</span>
               <button
                 type="button"
                 onClick={onOpenCustomLab}
-                className="dl-btn dl-btn-sm dl-btn-ghost whitespace-nowrap"
+                className="dl-interactive inline-flex items-center gap-1 h-[24px] px-2 rounded-full text-[12px] hover:bg-[var(--dl-hover)] whitespace-nowrap"
+                style={{ color: 'var(--dl-text-muted)' }}
               >
                 <span>选择自有文件</span>
               </button>
@@ -141,45 +136,77 @@ export const FirstUseStartCard: React.FC<Props> = ({
                 data-testid="first-use-toggle-import-btn"
                 aria-expanded={importOpen}
                 onClick={() => setImportOpen((v) => !v)}
-                className="dl-btn dl-btn-sm dl-btn-outline whitespace-nowrap"
+                className="dl-interactive inline-flex items-center gap-1 h-[24px] px-2 rounded-full text-[12px] hover:bg-[var(--dl-hover)] whitespace-nowrap"
+                style={{
+                  backgroundColor: importOpen ? 'var(--dl-sel)' : 'transparent',
+                  color: importOpen ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                }}
               >
                 <Upload className="h-3 w-3" />
                 <span>{importOpen ? '收起导入' : '导入公开样例'}</span>
               </button>
+              <span aria-hidden="true" style={{ color: 'var(--dl-border-strong)' }}>·</span>
               <button
                 type="button"
                 data-testid="first-use-custom-lab-btn"
                 onClick={onOpenCustomLab}
-                className="dl-btn dl-btn-sm dl-btn-ghost whitespace-nowrap"
+                className="dl-interactive inline-flex items-center gap-1 h-[24px] px-2 rounded-full text-[12px] hover:bg-[var(--dl-hover)] whitespace-nowrap"
+                style={{ color: 'var(--dl-text-secondary)' }}
               >
                 <span>选择自有文件</span>
               </button>
+              <span aria-hidden="true" style={{ color: 'var(--dl-border-strong)' }}>·</span>
               <button
                 type="button"
                 data-testid="first-use-open-replication-btn"
                 onClick={onOpenReplication}
-                className="dl-btn dl-btn-sm dl-btn-ghost whitespace-nowrap"
+                className="dl-interactive inline-flex items-center gap-1 h-[24px] px-2 rounded-full text-[12px] hover:bg-[var(--dl-hover)] whitespace-nowrap"
+                style={{ color: 'var(--dl-text-secondary)' }}
               >
                 <span>文献复算</span>
                 <ArrowRight className="h-3 w-3" />
               </button>
             </>
           )}
+
+          {!ready && (
+            <button
+              type="button"
+              aria-label="查看公开样例来源"
+              aria-expanded={sourceOpen}
+              title="查看公开样例来源"
+              onClick={() => setSourceOpen((v) => !v)}
+              className="dl-interactive h-[22px] w-[22px] rounded-md inline-flex items-center justify-center hover:bg-[var(--dl-hover)]"
+              style={{ color: sourceOpen ? 'var(--dl-text)' : 'var(--dl-text-muted)' }}
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="暂时收起离线复算提示"
+            title="暂时收起"
+            onClick={() => setDismissed(true)}
+            className="dl-interactive h-[22px] w-[22px] rounded-md inline-flex items-center justify-center opacity-60 hover:opacity-100 hover:bg-[var(--dl-hover)]"
+            style={{ color: 'var(--dl-text-muted)' }}
+          >
+            <X className="h-3 w-3" />
+          </button>
         </div>
       </div>
 
-      {!ready && !importOpen && (
+      {!ready && sourceOpen && !importOpen && (
         <div
-          className="pt-1.5 border-t flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px]"
-          style={{ borderColor: 'var(--dl-border-soft)', color: 'var(--dl-text-muted)' }}
+          className="px-2.5 py-1.5 flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1 text-[11.5px] rounded-lg dl-fade-up"
+          style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-muted)' }}
         >
-          <span>来源：</span>
+          <span>无需模型密钥，默认不联网。公开样例来源：</span>
           <a
             href={paperUrl}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1 hover:underline"
-            style={{ color: 'var(--dl-text-muted)' }}
+            style={{ color: 'var(--dl-text-secondary)' }}
           >
             <span>Horst 等论文 (RJ-2022-020)</span>
             <ExternalLink className="h-2.5 w-2.5" />
@@ -189,7 +216,7 @@ export const FirstUseStartCard: React.FC<Props> = ({
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1 hover:underline"
-            style={{ color: 'var(--dl-text-muted)' }}
+            style={{ color: 'var(--dl-text-secondary)' }}
           >
             <span>palmerpenguins 数据</span>
             <ExternalLink className="h-2.5 w-2.5" />
@@ -198,15 +225,17 @@ export const FirstUseStartCard: React.FC<Props> = ({
       )}
 
       {!ready && importOpen && (
-        <SampleCacheImportPanel
-          compact
-          cacheStatus={cacheStatus}
-          onImported={(next) => {
-            setCacheStatus(next);
-            setImportOpen(false);
-          }}
-          onShowToast={onShowToast}
-        />
+        <div className="rounded-xl border p-3 dl-fade-up" style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}>
+          <SampleCacheImportPanel
+            compact
+            cacheStatus={cacheStatus}
+            onImported={(next) => {
+              setCacheStatus(next);
+              setImportOpen(false);
+            }}
+            onShowToast={onShowToast}
+          />
+        </div>
       )}
     </section>
   );

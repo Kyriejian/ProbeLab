@@ -80,6 +80,7 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
     }
 
     const wrapObservers: ResizeObserver[] = [];
+    const scrollCleanups: Array<() => void> = [];
     const pres = Array.from(el.querySelectorAll<HTMLPreElement>('pre'));
     for (const pre of pres) {
       if (pre.parentElement?.dataset.dlCodeWrap) continue;
@@ -108,7 +109,7 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
 
       const controls = document.createElement('div');
       controls.className =
-        'absolute right-1.5 top-[3.5px] flex items-center gap-0.5 rounded-md px-0.5 py-0.5 transition-opacity duration-150';
+        'absolute right-1.5 top-[3.5px] flex items-center gap-0.5 rounded-md px-0.5 py-0.5 transition-opacity duration-150 opacity-0 group-hover:opacity-100 focus-within:opacity-100';
       controls.style.backgroundColor = 'color-mix(in srgb, var(--dl-text) 4%, var(--dl-bg))';
 
       const wrapBtn = document.createElement('button');
@@ -159,12 +160,26 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
         }
       };
 
+      const rightFade = document.createElement('div');
+      rightFade.dataset.dlCodeFade = '1';
+      rightFade.setAttribute('aria-hidden', 'true');
+      rightFade.className = 'pointer-events-none absolute right-0 bottom-0 w-8 transition-opacity duration-150';
+      rightFade.style.top = lang ? '29px' : '0';
+      rightFade.style.background = 'linear-gradient(to left, var(--dl-code-bg), transparent)';
+      rightFade.style.opacity = '0';
+
       const syncOverflowHint = () => {
         const overflows = !wrapped && pre.scrollWidth > pre.clientWidth + 2;
+        const canScrollRight = overflows && pre.scrollLeft + pre.clientWidth < pre.scrollWidth - 2;
+        rightFade.style.opacity = canScrollRight ? '1' : '0';
         if (overflows || wrapped) {
+          controls.classList.remove('opacity-0');
+          controls.classList.add('opacity-100');
           wrapBtn.classList.remove('opacity-0', 'group-hover:opacity-100', 'focus-visible:opacity-100');
           wrapBtn.classList.add('opacity-80', 'group-hover:opacity-100');
         } else {
+          controls.classList.add('opacity-0');
+          controls.classList.remove('opacity-100');
           wrapBtn.classList.remove('opacity-80');
           wrapBtn.classList.add('opacity-0', 'group-hover:opacity-100', 'focus-visible:opacity-100');
         }
@@ -204,9 +219,14 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
         pre.style.paddingRight = '64px';
       }
       wrap.appendChild(pre);
+      wrap.appendChild(rightFade);
       controls.appendChild(wrapBtn);
       controls.appendChild(copyBtn);
       wrap.appendChild(controls);
+
+      const onPreScroll = () => syncOverflowHint();
+      pre.addEventListener('scroll', onPreScroll, { passive: true });
+      scrollCleanups.push(() => pre.removeEventListener('scroll', onPreScroll));
 
       applyWrap();
       window.requestAnimationFrame(syncOverflowHint);
@@ -219,6 +239,7 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
 
     return () => {
       for (const ro of wrapObservers) ro.disconnect();
+      for (const fn of scrollCleanups) fn();
     };
   }, [html]);
 

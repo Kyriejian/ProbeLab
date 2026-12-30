@@ -790,7 +790,7 @@ export const MessageStream: React.FC<Props> = ({
   onOpenSettings,
 }) => {
   return (
-    <div className="space-y-6 pb-4">
+    <div className="space-y-5 pb-2">
       {messages.map((msg, idx) => {
         const isLastAssistantRunning = isRunning && msg.role === 'assistant' && idx === messages.length - 1;
         const effectiveParts = isLastAssistantRunning ? liveParts : msg.parts || [];
@@ -799,7 +799,7 @@ export const MessageStream: React.FC<Props> = ({
           return (
             <div key={msg.id} className="flex justify-end dl-fade-up">
               <div
-                className="max-w-[82%] rounded-2xl rounded-tr-sm border px-4 py-2.5 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words"
+                className="max-w-[78%] rounded-2xl rounded-tr-sm border px-4 py-2.5 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words"
                 style={{
                   background: 'var(--dl-subtle)',
                   borderColor: 'var(--dl-border)',

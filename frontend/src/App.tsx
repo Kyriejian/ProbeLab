@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   CheckSquare,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Clock,
   Compass,
@@ -67,7 +68,15 @@ import { ContextRingButton } from './components/ContextRingButton';
 import { FirstUseStartCard } from './components/FirstUseStartCard';
 import { LazyBoundary } from './components/LazyBoundary';
 import { ReferencePicker } from './components/ReferencePicker';
-import { Badge, ErrorBoundary, IconButton, SplitPaneHandle, useDialog } from './components/ui';
+import {
+  Badge,
+  ErrorBoundary,
+  IconButton,
+  SplitPaneHandle,
+  WorkspaceChromeProvider,
+  useDialog,
+  useWorkspaceChrome,
+} from './components/ui';
 import type { LabPlan } from './components/ReplicationLab';
 import type { LoopOptions } from './components/ResearchLoop';
 import { CliKindGlyph, RuntimeModelPicker, type ActiveRuntimeSelection } from './components/RuntimeModelPicker';
@@ -191,8 +200,88 @@ const MODE_ICONS: Record<string, React.ReactNode> = {
 
 const SPLIT_PREF_KEY = 'deeplab-split-ratio-v1';
 const SIDEBAR_WIDTH_KEY = 'probelab-sidebar-width-v1';
+const SIDEBAR_STUDIOS_KEY = 'probelab-sidebar-studios-open-v1';
 const SIDEBAR_DEFAULT_WIDTH = 238;
 const SIDEBAR_MIN_WIDTH = 210;
+const STUDIO_VIEWS = new Set<AppView>([
+  'paper',
+  'plans',
+  'boards',
+  'missions',
+  'brainstorm',
+  'images',
+  'skills',
+  'auto_discovery',
+]);
+
+type NavEntry = { view: AppView; convId: string | null };
+
+interface HeaderSlotBridgeProps {
+  fallbackTitle: string;
+  isChatView: boolean;
+  isolated: boolean;
+  isRunning: boolean;
+}
+
+const HeaderSlotBridge: React.FC<HeaderSlotBridgeProps> = ({
+  fallbackTitle,
+  isChatView,
+  isolated,
+  isRunning,
+}) => {
+  const chrome = useWorkspaceChrome();
+  const hasSlot = Boolean(chrome?.hasHeaderSlot);
+  return (
+    <>
+      <div
+        id="dl-header-left-slot"
+        ref={chrome?.setLeftSlotEl}
+        className={`flex items-center gap-2 min-w-0 ${hasSlot ? 'flex-1' : 'hidden'}`}
+      />
+      {!hasSlot && (
+        <div className="flex items-center gap-2 pl-1 min-w-0 flex-1">
+          <span className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+            {fallbackTitle}
+          </span>
+          {isChatView && isolated && (
+            <Badge
+              variant="neutral"
+              size="sm"
+              className="hidden sm:inline-flex"
+              icon={<EyeOff className="h-3 w-3" />}
+              title="独立盲审隔离模式：本线程已屏蔽项目历史记忆与父线程先验结论"
+            >
+              盲审隔离
+            </Badge>
+          )}
+          {isRunning && (
+            <span
+              className="h-1.5 w-1.5 rounded-full animate-pulse shrink-0"
+              style={{ background: 'var(--dl-accent)' }}
+              title="任务运行中"
+            />
+          )}
+        </div>
+      )}
+      <div
+        id="dl-header-center-slot"
+        ref={chrome?.setCenterSlotEl}
+        className="hidden md:flex items-center justify-center gap-1 min-w-0 shrink-0"
+      />
+    </>
+  );
+};
+
+const HeaderRightSlotAnchor: React.FC = () => {
+  const chrome = useWorkspaceChrome();
+  return (
+    <div
+      id="dl-header-right-slot"
+      ref={chrome?.setRightSlotEl}
+      className="flex items-center gap-1 shrink-0"
+    />
+  );
+};
 const SIDEBAR_MAX_WIDTH = 340;
 const SIDEBAR_NARROW_BREAKPOINT = 1120;
 const DEFAULT_HERO_SLOGAN = '严谨、可复现的科研工作台';
@@ -266,6 +355,42 @@ export default function App() {
     });
   }, []);
   const [sidebarMode, setSidebarMode] = useState<'research' | 'dispatch'>('research');
+  const [studiosExpanded, setStudiosExpanded] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_STUDIOS_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [convSearchOpen, setConvSearchOpen] = useState(false);
+  const [convSearchQuery, setConvSearchQuery] = useState('');
+  const navHistoryRef = useRef<NavEntry[]>([{ view: 'focused', convId: null }]);
+  const navIndexRef = useRef(0);
+  const isRestoringNavRef = useRef(false);
+  const [navBounds, setNavBounds] = useState<{ back: boolean; forward: boolean }>({
+    back: false,
+    forward: false,
+  });
+  const syncNavBounds = useCallback(() => {
+    setNavBounds({
+      back: navIndexRef.current > 0,
+      forward: navIndexRef.current < navHistoryRef.current.length - 1,
+    });
+  }, []);
+  const pushNavHistory = useCallback(
+    (next: NavEntry) => {
+      if (isRestoringNavRef.current) return;
+      const cur = navHistoryRef.current[navIndexRef.current];
+      if (cur && cur.view === next.view && cur.convId === next.convId) return;
+      const sliced = navHistoryRef.current.slice(0, navIndexRef.current + 1);
+      sliced.push(next);
+      if (sliced.length > 50) sliced.shift();
+      navHistoryRef.current = sliced;
+      navIndexRef.current = sliced.length - 1;
+      syncNavBounds();
+    },
+    [syncNavBounds],
+  );
   const [sideChatOpen, setSideChatOpen] = useState(false);
   const [leadDrawerOpen, setLeadDrawerOpen] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
@@ -505,14 +630,27 @@ export default function App() {
     };
   }, []);
 
-  // Global keyboard shortcuts (Ctrl+K, Ctrl+,, Ctrl+B, Ctrl+Shift+A, Ctrl+Alt+B/S, Ctrl+J, Ctrl+D, Ctrl+Shift+S, Escape)
+  const goBackRef = useRef<() => void>(() => {});
+  const goForwardRef = useRef<() => void>(() => {});
+  const newTaskShortcutRef = useRef<() => void>(() => {});
+
+  // Global keyboard shortcuts (Ctrl+K, Ctrl+,, Ctrl+B, Ctrl+N, Alt+Left/Right, Ctrl+Shift+A, Ctrl+Alt+B/S, Ctrl+J, Ctrl+D, Ctrl+Shift+S, Escape)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
-      if (mod && !e.shiftKey && !e.altKey && k === 'k') {
+      if (e.altKey && !mod && !e.shiftKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goBackRef.current();
+      } else if (e.altKey && !mod && !e.shiftKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        goForwardRef.current();
+      } else if (mod && !e.shiftKey && !e.altKey && k === 'k') {
         e.preventDefault();
         setCommandOpen((v) => !v);
+      } else if (mod && !e.shiftKey && !e.altKey && k === 'n') {
+        e.preventDefault();
+        newTaskShortcutRef.current();
       } else if (mod && !e.shiftKey && !e.altKey && e.key === ',') {
         e.preventDefault();
         setSettingsOpen((v) => !v);
@@ -698,6 +836,7 @@ export default function App() {
           activeConv.workspace_mode === 'auto_discovery' ? 'auto_discovery' : 'focused';
         lastChatViewRef.current = nextView;
         switchDraftContext(`conv:${activeConv.id}`);
+        pushNavHistory({ view: nextView, convId: activeConv.id });
         setView(nextView);
         return;
       }
@@ -744,9 +883,10 @@ export default function App() {
       setComputeTarget(res.conversation.compute_target || 'cpu');
       setLiveParts([]);
       setAttachments([]);
+      pushNavHistory({ view: nextView, convId: res.conversation.id });
       setView(nextView);
     },
-    [activeConv, switchDraftContext],
+    [activeConv, switchDraftContext, pushNavHistory],
   );
 
   const syncConversation = useCallback(async (cid: string) => {
@@ -871,6 +1011,7 @@ export default function App() {
       setSelectedFile(null);
       setSplitOpen(false);
       setOpenPopover(null);
+      pushNavHistory({ view: targetView, convId: null });
       setView(targetView);
       setWorkflowMode(modeId);
       setLoopOptions(initialOptions);
@@ -883,7 +1024,7 @@ export default function App() {
         setSidebarOpen(false);
       }
     },
-    [activeProjectId, switchDraftContext],
+    [activeProjectId, switchDraftContext, pushNavHistory],
   );
 
   const selectProject = useCallback(
@@ -943,10 +1084,54 @@ export default function App() {
       if (typeof window !== 'undefined' && window.innerWidth < SIDEBAR_NARROW_BREAKPOINT) {
         setSidebarOpen(false);
       }
+      pushNavHistory({
+        view: next,
+        convId: next === 'focused' || next === 'auto_discovery' ? activeConv?.id || null : null,
+      });
       setView(next);
     },
-    [activeConv, activeProjectId, startNewTask, switchDraftContext],
+    [activeConv, activeProjectId, startNewTask, switchDraftContext, pushNavHistory],
   );
+
+  const applyNavEntry = useCallback(
+    async (entry: NavEntry) => {
+      isRestoringNavRef.current = true;
+      try {
+        if ((entry.view === 'focused' || entry.view === 'auto_discovery') && entry.convId) {
+          await openConversation(entry.convId);
+        } else if (entry.view === 'focused' || entry.view === 'auto_discovery') {
+          startNewTask(entry.view);
+        } else {
+          switchWorkspace(entry.view);
+        }
+      } catch {
+        switchWorkspace(entry.view);
+      } finally {
+        isRestoringNavRef.current = false;
+      }
+    },
+    [openConversation, startNewTask, switchWorkspace],
+  );
+
+  const goBack = useCallback(() => {
+    if (navIndexRef.current <= 0) return;
+    navIndexRef.current -= 1;
+    syncNavBounds();
+    void applyNavEntry(navHistoryRef.current[navIndexRef.current]);
+  }, [applyNavEntry, syncNavBounds]);
+
+  const goForward = useCallback(() => {
+    if (navIndexRef.current >= navHistoryRef.current.length - 1) return;
+    navIndexRef.current += 1;
+    syncNavBounds();
+    void applyNavEntry(navHistoryRef.current[navIndexRef.current]);
+  }, [applyNavEntry, syncNavBounds]);
+
+  useEffect(() => {
+    goBackRef.current = goBack;
+    goForwardRef.current = goForward;
+    newTaskShortcutRef.current = () => startNewTask('focused', 'auto_pilot');
+  }, [goBack, goForward, startNewTask]);
 
   const ensureConversation = async (): Promise<ConversationItem> => {
     if (activeConv) return activeConv;
@@ -1474,9 +1659,9 @@ export default function App() {
 
   const canSubmit = !disabled && (Boolean(inputText.trim()) || (workflowMode === 'reproduce_paper' && Boolean(paperUrlInput.trim())));
 
-  // Reusable flat hairline composer card (used on Home Hero & Bottom of Active Chat)
+  // Reusable flat hairline composer card (used on Home Hero 660px & Bottom of Active Chat 820px)
   const renderComposerCard = (compact: boolean) => (
-    <div ref={composerRef} className={`w-full relative ${compact ? 'max-w-[820px] mx-auto' : 'max-w-[820px]'}`}>
+    <div ref={composerRef} className={`w-full relative ${compact ? 'max-w-[820px] mx-auto' : 'max-w-[660px]'}`}>
       <input
         ref={fileInputRef}
         type="file"
@@ -2423,10 +2608,95 @@ export default function App() {
     );
   }
 
+  const dispatchNeedsCount = conversations.filter((c) => c.needs_input).length;
+  const dispatchRunningCount = conversations.filter((c) => c.running).length;
+  const studioNavItems: Array<{
+    id: AppView | 'watch';
+    label: string;
+    icon: React.ReactNode;
+    count?: number;
+    onClick: () => void;
+    active: boolean;
+  }> = [
+    {
+      id: 'paper',
+      label: '论文工坊',
+      icon: <BookOpen className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />,
+      onClick: () => switchWorkspace('paper'),
+      active: view === 'paper',
+    },
+    {
+      id: 'plans',
+      label: '方案编排',
+      icon: <FileCheck2 className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />,
+      onClick: () => switchWorkspace('plans'),
+      active: view === 'plans',
+    },
+    {
+      id: 'boards',
+      label: '科研看板',
+      icon: <KanbanSquare className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />,
+      onClick: () => switchWorkspace('boards'),
+      active: view === 'boards',
+    },
+    {
+      id: 'missions',
+      label: '科研冲刺',
+      icon: <Target className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />,
+      onClick: () => switchWorkspace('missions'),
+      active: view === 'missions',
+    },
+    {
+      id: 'brainstorm',
+      label: '头脑风暴',
+      icon: <Lightbulb className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />,
+      onClick: () => switchWorkspace('brainstorm'),
+      active: view === 'brainstorm',
+    },
+    {
+      id: 'images',
+      label: '科研绘图',
+      icon: <ImageIcon className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />,
+      onClick: () => switchWorkspace('images'),
+      active: view === 'images',
+    },
+    {
+      id: 'skills',
+      label: '技能中心',
+      icon: <Blocks className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />,
+      count: skillsCatalog.length > 0 ? skillsCatalog.length : undefined,
+      onClick: () => switchWorkspace('skills'),
+      active: view === 'skills',
+    },
+    {
+      id: 'auto_discovery',
+      label: '自主探索',
+      icon: <Compass className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />,
+      onClick: () => switchWorkspace('auto_discovery'),
+      active: view === 'auto_discovery',
+    },
+    ...(scheduling
+      ? [
+          {
+            id: 'watch' as const,
+            label: '定时任务',
+            icon: <Clock className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />,
+            onClick: () => setWatchModalOpen(true),
+            active: false,
+          },
+        ]
+      : []),
+  ];
+  const activeStudioItem = STUDIO_VIEWS.has(view)
+    ? studioNavItems.find((item) => item.id === view)
+    : undefined;
+  const trimmedConvQuery = convSearchQuery.trim().toLowerCase();
+
   return (
+    <WorkspaceChromeProvider>
     <div
-      className="h-screen w-screen overflow-hidden flex"
-      style={{ backgroundColor: 'var(--dl-bg)', color: 'var(--dl-text)' }}
+      className="h-screen w-screen overflow-hidden flex dl-window-shell"
+      style={{ color: 'var(--dl-text)' }}
     >
       {/* Optional Startup Intro (disabled by default) */}
       <SplashIntro
@@ -2444,14 +2714,14 @@ export default function App() {
         />
       )}
 
-      {/* Minimalist Collapsible & Resizable Left Sidebar */}
+      {/* Floating Rounded Left Sidebar (3-band native desktop layout) */}
       <aside
         data-testid="app-sidebar"
         aria-hidden={!sidebarOpen}
         className={
           isNarrowViewport
-            ? 'fixed inset-y-0 left-0 z-40 flex flex-col overflow-hidden transition-[width,opacity] duration-200 ease-out select-none shadow-2xl'
-            : `shrink-0 flex flex-col overflow-hidden select-none ${
+            ? 'fixed inset-y-0 left-0 z-40 flex flex-col overflow-hidden transition-[width,opacity] duration-200 ease-out select-none shadow-2xl dl-sidebar-pane'
+            : `shrink-0 flex flex-col overflow-hidden select-none dl-sidebar-pane ${
                 sidebarDragging ? '' : 'transition-[width,opacity] duration-150 ease-out'
               }`
         }
@@ -2459,743 +2729,765 @@ export default function App() {
           width: sidebarOpen ? sidebarWidth : 0,
           opacity: sidebarOpen ? 1 : 0,
           pointerEvents: sidebarOpen ? 'auto' : 'none',
-          backgroundColor: 'var(--dl-sidebar)',
-          borderRight: sidebarOpen && isNarrowViewport ? '1px solid var(--dl-border)' : 'none',
+          borderWidth: !isNarrowViewport && !sidebarOpen ? 0 : undefined,
+          borderRight: sidebarOpen && isNarrowViewport ? '1px solid var(--dl-border)' : undefined,
         }}
       >
         <div className="h-full flex flex-col" style={{ width: sidebarWidth }}>
-          {/* Dual-Mode Sidebar Switcher: 科研 vs 调度 */}
-          <div className="px-2.5 pt-2.5 pb-1">
-            <div
-              className="grid grid-cols-2 rounded-lg p-0.5 text-[12px] border"
-              style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border-soft)' }}
+          {/* Band 1: Compact 42px Top Strip (aligned flush with main pane 42px top bar) */}
+          <div className="h-[42px] px-2.5 flex items-center justify-between gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => startNewTask('focused', 'auto_pilot')}
+              className="inline-flex items-center gap-1.5 px-1.5 h-[28px] rounded-md text-[13.5px] font-semibold tracking-[-0.015em] hover:bg-[var(--dl-hover)] transition truncate"
+              style={{ color: 'var(--dl-text)' }}
+              title="回到首页并新建会话"
             >
-              <button
-                type="button"
-                onClick={() => setSidebarMode('research')}
-                className="h-[26px] rounded-[6px] transition font-medium"
-                style={{
-                  backgroundColor: sidebarMode === 'research' ? 'var(--dl-card)' : 'transparent',
-                  color: sidebarMode === 'research' ? 'var(--dl-text)' : 'var(--dl-text-muted)',
-                }}
-                title="科研对话与工作台 (Ctrl+Shift+A)"
-              >
-                科研
-              </button>
-              <button
-                type="button"
-                onClick={() => setSidebarMode('dispatch')}
-                className="h-[26px] rounded-[6px] transition font-medium inline-flex items-center justify-center gap-1"
-                style={{
-                  backgroundColor: sidebarMode === 'dispatch' ? 'var(--dl-card)' : 'transparent',
-                  color: sidebarMode === 'dispatch' ? 'var(--dl-text)' : 'var(--dl-text-muted)',
-                }}
-                title="多 Agent / CLI 实时调度监控台 (Ctrl+Shift+A)"
-              >
-                <Radio className="h-3 w-3" />
-                <span>调度</span>
-                {(() => {
-                  const needs = conversations.filter((c) => c.needs_input).length;
-                  const runs = conversations.filter((c) => c.running).length;
-                  if (needs > 0) {
-                    return (
-                      <span className="inline-flex items-center gap-1 text-[11.5px] dl-tabular" style={{ color: 'var(--dl-status-warn)' }}>
-                        <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: 'var(--dl-status-warn)' }} />
-                        {needs}
-                      </span>
-                    );
-                  }
-                  if (runs > 0) {
-                    return (
-                      <span className="dl-pill-quiet px-1.5 rounded-full text-[11.5px] dl-tabular">
-                        {runs}
-                      </span>
-                    );
-                  }
-                  return null;
-                })()}
-              </button>
+              <span className="truncate">{appearance.brand_name || 'ProbeLab'}</span>
+            </button>
+
+            <div className="flex items-center gap-0.5 shrink-0">
+              <IconButton
+                size="sm"
+                data-testid="sidebar-new-session-btn"
+                label="新建会话"
+                title="新建会话 (Ctrl+N)"
+                icon={<SquarePen className="h-[14.5px] w-[14.5px]" strokeWidth={1.75} />}
+                onClick={() => startNewTask('focused', 'auto_pilot')}
+              />
+              <IconButton
+                size="sm"
+                label="全局搜索"
+                title="搜索会话与功能 (Ctrl+K)"
+                icon={<Search className="h-[14.5px] w-[14.5px]" strokeWidth={1.75} />}
+                onClick={() => setCommandOpen(true)}
+              />
+              <IconButton
+                size="sm"
+                label="收起侧边栏"
+                title="收起侧边栏 (Ctrl+B)"
+                icon={<PanelLeft className="h-[14.5px] w-[14.5px]" strokeWidth={1.75} />}
+                onClick={() => setUserSidebarOpen(false)}
+              />
             </div>
           </div>
 
           {sidebarMode === 'dispatch' ? (
-            <LazyBoundary label="调度侧栏" compact>
-              <AgentDispatchSidebar
-                activeConvId={activeConv?.id}
-                onOpenConversation={(cid) => void openConversation(cid)}
-                onQuickStartCli={handleQuickStartCli}
-                onShowToast={showToast}
-              />
-            </LazyBoundary>
+            <div className="flex-1 min-h-0 flex flex-col">
+              <div className="px-2 pb-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSidebarMode('research')}
+                  className="w-full h-[28px] px-2 rounded-[7px] flex items-center gap-1.5 text-[12px] hover:bg-[var(--dl-hover)] transition"
+                  style={{ color: 'var(--dl-text-secondary)' }}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  <span>返回项目与会话</span>
+                </button>
+              </div>
+              <LazyBoundary label="调度侧栏" compact>
+                <AgentDispatchSidebar
+                  activeConvId={activeConv?.id}
+                  onOpenConversation={(cid) => void openConversation(cid)}
+                  onQuickStartCli={handleQuickStartCli}
+                  onShowToast={showToast}
+                />
+              </LazyBoundary>
+            </div>
           ) : (
-            <>
-              {/* Grouped Navigation */}
-              <nav className="px-2.5 pt-2 space-y-2.5">
-                {/* Core Action */}
-                <div>
-                  <button
-                    type="button"
-                    data-testid="sidebar-new-session-btn"
-                    onClick={() => startNewTask('focused', 'auto_pilot')}
-                    className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-lg text-[13px] font-medium border transition hover:bg-[var(--dl-hover)]"
-                    style={{
-                      borderColor: 'var(--dl-border)',
-                      backgroundColor: 'var(--dl-card)',
-                      color: 'var(--dl-text)',
-                    }}
-                  >
-                    <SquarePen className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
-                    <span>新建会话</span>
-                  </button>
-                </div>
-
-                {/* 核心工作区 */}
-                <div className="space-y-0.5">
-                  <div className="px-2.5 pb-0.5 text-[11.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
-                    核心工作区
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="sidebar-nav-chat"
-                    onClick={() => switchWorkspace('focused')}
-                    className="w-full h-[30px] flex items-center justify-between gap-2 px-2.5 rounded-lg text-[13px] transition hover:bg-[var(--dl-hover)]"
-                    style={{
-                      color: view === 'focused' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                      backgroundColor: view === 'focused' ? 'var(--dl-hover)' : undefined,
-                      fontWeight: view === 'focused' ? 500 : 400,
-                    }}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <MessageSquare className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
-                      <span className="truncate">研究对话</span>
-                    </span>
-                    {view !== 'focused' && view !== 'auto_discovery' && inputText.trim().length > 0 && (
-                      <span
-                        data-testid="sidebar-draft-indicator"
-                        className="dl-pill-quiet text-[11.5px] px-1.5 py-0.5 rounded-[5px] shrink-0"
-                      >
-                        草稿
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => switchWorkspace('projects')}
-                    className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-lg text-[13px] transition hover:bg-[var(--dl-hover)]"
-                    style={{
-                      color: view === 'projects' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                      backgroundColor: view === 'projects' ? 'var(--dl-hover)' : undefined,
-                      fontWeight: view === 'projects' ? 500 : 400,
-                    }}
-                  >
-                    <FolderKanban className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
-                    <span>项目总控</span>
-                  </button>
-                </div>
-
-                {/* 研究执行 */}
-                <div className="space-y-0.5 pt-2 border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
-                  <div className="px-2.5 pb-0.5 text-[11.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
-                    研究执行
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => switchWorkspace('plans')}
-                    className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-lg text-[13px] transition hover:bg-[var(--dl-hover)]"
-                    style={{
-                      color: view === 'plans' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                      backgroundColor: view === 'plans' ? 'var(--dl-hover)' : undefined,
-                      fontWeight: view === 'plans' ? 500 : 400,
-                    }}
-                  >
-                    <FileCheck2 className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
-                    <span>方案编排</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => switchWorkspace('boards')}
-                    className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-lg text-[13px] transition hover:bg-[var(--dl-hover)]"
-                    style={{
-                      color: view === 'boards' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                      backgroundColor: view === 'boards' ? 'var(--dl-hover)' : undefined,
-                      fontWeight: view === 'boards' ? 500 : 400,
-                    }}
-                  >
-                    <KanbanSquare className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
-                    <span>科研看板</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => switchWorkspace('missions')}
-                    className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-lg text-[13px] transition hover:bg-[var(--dl-hover)]"
-                    style={{
-                      color: view === 'missions' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                      backgroundColor: view === 'missions' ? 'var(--dl-hover)' : undefined,
-                      fontWeight: view === 'missions' ? 500 : 400,
-                    }}
-                  >
-                    <Target className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
-                    <span>科研冲刺</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => switchWorkspace('replication')}
-                    className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-lg text-[13px] transition hover:bg-[var(--dl-hover)]"
-                    style={{
-                      color: view === 'replication' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                      backgroundColor: view === 'replication' ? 'var(--dl-hover)' : undefined,
-                      fontWeight: view === 'replication' ? 500 : 400,
-                    }}
-                  >
-                    <FlaskConical className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
-                    <span>文献复算</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => switchWorkspace('brainstorm')}
-                    className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-lg text-[13px] transition hover:bg-[var(--dl-hover)]"
-                    style={{
-                      color: view === 'brainstorm' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                      backgroundColor: view === 'brainstorm' ? 'var(--dl-hover)' : undefined,
-                      fontWeight: view === 'brainstorm' ? 500 : 400,
-                    }}
-                  >
-                    <Lightbulb className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
-                    <span>头脑风暴</span>
-                  </button>
-                </div>
-
-                {/* 产出与工具 */}
-                <div className="space-y-0.5 pt-2 border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
-                  <div className="px-2.5 pb-0.5 text-[11.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
-                    产出与工具
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => switchWorkspace('paper')}
-                    className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-lg text-[13px] transition hover:bg-[var(--dl-hover)]"
-                    style={{
-                      color: view === 'paper' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                      background: view === 'paper' ? 'var(--dl-hover)' : undefined,
-                      fontWeight: view === 'paper' ? 500 : 400,
-                    }}
-                  >
-                    <BookOpen className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
-                    <span>论文工坊</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => switchWorkspace('images')}
-                    className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-lg text-[13px] transition hover:bg-[var(--dl-hover)]"
-                    style={{
-                      color: view === 'images' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                      background: view === 'images' ? 'var(--dl-hover)' : undefined,
-                      fontWeight: view === 'images' ? 500 : 400,
-                    }}
-                  >
-                    <ImageIcon className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
-                    <span>科研绘图</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => switchWorkspace('skills')}
-                    className="w-full h-[30px] flex items-center justify-between gap-2 px-2.5 rounded-lg text-[13px] transition hover:bg-[var(--dl-hover)]"
-                    style={{
-                      color: view === 'skills' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                      background: view === 'skills' ? 'var(--dl-hover)' : undefined,
-                      fontWeight: view === 'skills' ? 500 : 400,
-                    }}
-                  >
-                    <span className="flex items-center gap-2">
-                      <Blocks className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
-                      <span>技能中心</span>
-                    </span>
-                    {skillsCatalog.length > 0 && (
-                      <span className="text-[11.5px] dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
-                        {skillsCatalog.length}
-                      </span>
-                    )}
-                  </button>
-                </div>
-
-                {/* 后台与自动化 */}
-                <div className="space-y-0.5 pt-2 border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
-                  <div className="px-2.5 pb-0.5 text-[11.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
-                    后台与自动化
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => switchWorkspace('auto_discovery')}
-                    className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-lg text-[13px] transition hover:bg-[var(--dl-hover)]"
-                    style={{
-                      color: view === 'auto_discovery' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                      background: view === 'auto_discovery' ? 'var(--dl-hover)' : undefined,
-                      fontWeight: view === 'auto_discovery' ? 500 : 400,
-                    }}
-                  >
-                    <Compass className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
-                    <span>自主探索</span>
-                  </button>
-                  {scheduling && (
-                    <button
-                      type="button"
-                      onClick={() => setWatchModalOpen(true)}
-                      className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-lg text-[13px] transition hover:bg-[var(--dl-hover)]"
-                      style={{ color: 'var(--dl-text-secondary)' }}
+            <div className="flex-1 min-h-0 flex flex-col">
+              {/* Band 2A: High-Frequency 3 Core Entries (90px total) */}
+              <nav aria-label="核心导航" className="px-2 pb-1.5 space-y-0.5 shrink-0">
+                <button
+                  type="button"
+                  data-testid="sidebar-nav-chat"
+                  onClick={() => switchWorkspace('focused')}
+                  className="w-full h-[30px] flex items-center justify-between gap-2 px-2.5 rounded-[7px] text-[13px] transition hover:bg-[var(--dl-hover)]"
+                  style={{
+                    color: view === 'focused' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                    backgroundColor: view === 'focused' ? 'var(--dl-sel)' : undefined,
+                    fontWeight: view === 'focused' ? 500 : 400,
+                  }}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <MessageSquare className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />
+                    <span className="truncate">研究对话</span>
+                  </span>
+                  {view !== 'focused' && view !== 'auto_discovery' && inputText.trim().length > 0 && (
+                    <span
+                      data-testid="sidebar-draft-indicator"
+                      className="dl-pill-quiet text-[11.5px] px-1.5 py-0.5 rounded-[5px] shrink-0"
                     >
-                      <Clock className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />
-                      <span>定时任务</span>
-                    </button>
+                      草稿
+                    </span>
                   )}
-                </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchWorkspace('projects')}
+                  className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-[7px] text-[13px] transition hover:bg-[var(--dl-hover)]"
+                  style={{
+                    color: view === 'projects' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                    backgroundColor: view === 'projects' ? 'var(--dl-sel)' : undefined,
+                    fontWeight: view === 'projects' ? 500 : 400,
+                  }}
+                >
+                  <FolderKanban className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />
+                  <span>项目总控</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchWorkspace('replication')}
+                  className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-[7px] text-[13px] transition hover:bg-[var(--dl-hover)]"
+                  style={{
+                    color: view === 'replication' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                    backgroundColor: view === 'replication' ? 'var(--dl-sel)' : undefined,
+                    fontWeight: view === 'replication' ? 500 : 400,
+                  }}
+                >
+                  <FlaskConical className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />
+                  <span>文献复算</span>
+                </button>
               </nav>
 
-          {/* Pinned & Favorites Quick Sections */}
-          {(() => {
-            const pinnedConvs = conversations.filter((c) => Boolean(c.metadata?.pinned)).slice(0, 3);
-            const favConvs = conversations.filter((c) => Boolean(c.metadata?.favorite) && !c.metadata?.pinned).slice(0, 5);
-            if (!pinnedConvs.length && !favConvs.length) return null;
-            return (
-              <div className="px-2.5 pt-3 space-y-2">
-                {pinnedConvs.length > 0 && (
-                  <div className="space-y-0.5">
-                    <div className="px-2 text-[11.5px] font-medium flex items-center gap-1" style={{ color: 'var(--dl-text-muted)' }}>
-                      <Pin className="h-3 w-3" /> 置顶
-                    </div>
-                    {pinnedConvs.map((c) => (
-                      <button
-                        key={`pin-${c.id}`}
-                        type="button"
-                        onClick={() => void openConversation(c.id)}
-                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-[13.5px] text-left transition hover:bg-[var(--dl-hover)]"
-                        style={{
-                          background: activeConv?.id === c.id ? 'var(--dl-hover)' : undefined,
-                          color: activeConv?.id === c.id ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                        }}
-                      >
-                        <Pin className="h-3 w-3 shrink-0" style={{ color: 'var(--dl-accent)' }} />
-                        <span className="truncate flex-1">{c.title}</span>
-                      </button>
-                    ))}
+              {/* Band 2B: Collapsible 科研工坊 (default collapsed; auto-reveals active studio) */}
+              <div className="px-2 pb-1.5 pt-1.5 border-t shrink-0" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                <button
+                  type="button"
+                  data-testid="sidebar-studios-toggle"
+                  aria-expanded={studiosExpanded}
+                  onClick={() => {
+                    setStudiosExpanded((prev) => {
+                      const next = !prev;
+                      try {
+                        localStorage.setItem(SIDEBAR_STUDIOS_KEY, String(next));
+                      } catch {
+                        // ignore
+                      }
+                      return next;
+                    });
+                  }}
+                  className="w-full h-[30px] flex items-center justify-between gap-2 px-2.5 rounded-[7px] text-[12px] font-medium transition hover:bg-[var(--dl-hover)]"
+                  style={{ color: 'var(--dl-text-muted)' }}
+                >
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <Layers className="h-[13.5px] w-[13.5px] shrink-0" strokeWidth={1.75} />
+                    <span>科研工坊</span>
+                    <span className="dl-tabular text-[11.5px] opacity-80">{studioNavItems.length}</span>
+                  </span>
+                  {studiosExpanded ? (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                </button>
+
+                {!studiosExpanded && activeStudioItem && (
+                  <div className="pt-0.5 pl-2">
+                    <button
+                      type="button"
+                      onClick={activeStudioItem.onClick}
+                      className="w-full h-[30px] flex items-center justify-between gap-2 px-2.5 rounded-[7px] text-[13px] transition"
+                      style={{
+                        color: 'var(--dl-text)',
+                        backgroundColor: 'var(--dl-sel)',
+                        fontWeight: 500,
+                      }}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        {activeStudioItem.icon}
+                        <span className="truncate">{activeStudioItem.label}</span>
+                      </span>
+                      {activeStudioItem.count !== undefined && (
+                        <span className="text-[11.5px] dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
+                          {activeStudioItem.count}
+                        </span>
+                      )}
+                    </button>
                   </div>
                 )}
-                {favConvs.length > 0 && (
-                  <div className="space-y-0.5">
-                    <div className="px-2 text-[11.5px] font-medium flex items-center gap-1" style={{ color: 'var(--dl-text-muted)' }}>
-                      <Star className="h-3 w-3" /> 收藏
-                    </div>
-                    {favConvs.map((c) => (
+
+                {studiosExpanded && (
+                  <div className="pt-0.5 pl-2 space-y-0.5 dl-fade-up">
+                    {studioNavItems.map((item) => (
                       <button
-                        key={`fav-${c.id}`}
+                        key={item.id}
                         type="button"
-                        onClick={() => void openConversation(c.id)}
-                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-[13.5px] text-left transition hover:bg-[var(--dl-hover)]"
+                        onClick={item.onClick}
+                        className="w-full h-[30px] flex items-center justify-between gap-2 px-2.5 rounded-[7px] text-[13px] transition hover:bg-[var(--dl-hover)]"
                         style={{
-                          background: activeConv?.id === c.id ? 'var(--dl-hover)' : undefined,
-                          color: activeConv?.id === c.id ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                          color: item.active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                          backgroundColor: item.active ? 'var(--dl-sel)' : undefined,
+                          fontWeight: item.active ? 500 : 400,
                         }}
                       >
-                        <Star className="h-3 w-3 shrink-0 text-amber-500 fill-amber-500" />
-                        <span className="truncate flex-1">{c.title}</span>
+                        <span className="flex items-center gap-2 min-w-0">
+                          {item.icon}
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {item.count !== undefined && (
+                          <span className="text-[11.5px] dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
+                            {item.count}
+                          </span>
+                        )}
                       </button>
                     ))}
                   </div>
                 )}
               </div>
-            );
-          })()}
 
-          {/* Projects Section ("项目  +") */}
-          <div className="px-2.5 pt-3 mt-2 pb-1 flex items-center justify-between border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
-            <span className="px-2.5 text-[11.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
-              项目
-            </span>
-            <div className="flex items-center gap-0.5">
-              {conversations.length > 0 && (
-                <IconButton
-                  size="xs"
-                  label="批量管理会话"
-                  active={batchMode}
-                  danger={batchMode}
-                  icon={<CheckSquare className="h-3.5 w-3.5" />}
-                  onClick={() => {
-                    setBatchMode((v) => !v);
-                    setBatchSelected(new Set());
-                  }}
-                />
-              )}
-              <IconButton
-                size="xs"
-                label="新建科研项目"
-                icon={<Plus className="h-3.5 w-3.5" />}
-                onClick={() => void handleCreateProject(false)}
-              />
-            </div>
-          </div>
-
-          {batchMode && batchSelected.size > 0 && (
-            <div className="px-3 pb-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  const ids = Array.from(batchSelected);
-                  const ok = await confirm({
-                    title: `删除选中的 ${ids.length} 条会话记录？`,
-                    description: '工作区已生成的产物文件将保留。',
-                    confirmLabel: '确认删除',
-                    danger: true,
-                  });
-                  if (!ok) return;
-                  try {
-                    await api.batchDeleteConversations(ids);
-                    if (activeConv && batchSelected.has(activeConv.id)) startNewTask('focused');
-                    setBatchSelected(new Set());
-                    setBatchMode(false);
-                    refreshConversations();
-                  } catch (err: any) {
-                    showToast(err.message);
-                  }
-                }}
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white py-1.5 text-[13px] font-medium"
-              >
-                <Trash2 className="h-3.5 w-3.5" /> 删除所选 ({batchSelected.size})
-              </button>
-            </div>
-          )}
-
-          {/* Project Folders & Nested Conversations */}
-          <div className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-1">
-            {(projects.length ? projects : [{ id: 'default', name: 'ProbeLab', cwd: '', description: '', created_at: 0 }]).map(
-              (proj) => {
-                const isExpanded = expandedProjects[proj.id] !== false;
-                const projConvs = conversations.filter((c) => (c.project_id || 'default') === proj.id);
-                return (
-                  <div key={proj.id} className="space-y-0.5">
-                    <div
+              {/* Band 2C: Hero Projects & Conversations Tree (65%+ vertical height) */}
+              <div className="flex-1 min-h-0 flex flex-col pt-1.5 border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                <div className="px-2 pb-1 flex items-center justify-between shrink-0">
+                  <span className="px-2.5 text-[11.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                    项目与会话
+                  </span>
+                  <div className="flex items-center gap-0.5">
+                    <IconButton
+                      size="xs"
+                      label="筛选会话"
+                      active={convSearchOpen}
+                      icon={<Search className="h-3.5 w-3.5" />}
                       onClick={() => {
-                        selectProject(proj.id);
-                        setExpandedProjects((prev) => ({ ...prev, [proj.id]: !isExpanded }));
+                        setConvSearchOpen((v) => {
+                          if (v) setConvSearchQuery('');
+                          return !v;
+                        });
                       }}
-                      className="group w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[14px] cursor-pointer transition hover:bg-[var(--dl-hover)]"
-                      style={{ color: 'var(--dl-text)' }}
+                    />
+                    {conversations.length > 0 && (
+                      <IconButton
+                        size="xs"
+                        label="批量管理会话"
+                        active={batchMode}
+                        danger={batchMode}
+                        icon={<CheckSquare className="h-3.5 w-3.5" />}
+                        onClick={() => {
+                          setBatchMode((v) => !v);
+                          setBatchSelected(new Set());
+                        }}
+                      />
+                    )}
+                    <IconButton
+                      size="xs"
+                      label="新建科研项目"
+                      icon={<Plus className="h-3.5 w-3.5" />}
+                      onClick={() => void handleCreateProject(false)}
+                    />
+                  </div>
+                </div>
+
+                {convSearchOpen && (
+                  <div className="px-2.5 pb-1.5 shrink-0">
+                    <div
+                      className="flex items-center gap-1.5 h-[28px] px-2 rounded-[7px] border"
+                      style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
                     >
-                      {isExpanded ? (
-                        <FolderOpen className="h-[17px] w-[17px] shrink-0" strokeWidth={1.7} style={{ color: 'var(--dl-text-secondary)' }} />
-                      ) : (
-                        <Folder className="h-[17px] w-[17px] shrink-0" strokeWidth={1.7} style={{ color: 'var(--dl-text-secondary)' }} />
-                      )}
-                      <span className="truncate font-normal flex-1">{DISPLAY_PROJECT_NAME(proj)}</span>
-                      {proj.id !== 'default' && (
+                      <Search className="h-3 w-3 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+                      <input
+                        autoFocus
+                        type="text"
+                        value={convSearchQuery}
+                        onChange={(e) => setConvSearchQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.stopPropagation();
+                            setConvSearchQuery('');
+                            setConvSearchOpen(false);
+                          }
+                        }}
+                        placeholder="过滤会话标题…"
+                        aria-label="过滤会话标题"
+                        className="dl-input-bare flex-1 min-w-0 bg-transparent text-[12px] outline-none"
+                        style={{ color: 'var(--dl-text)' }}
+                      />
+                      {convSearchQuery && (
                         <button
                           type="button"
-                          onClick={(e) => void handleRenameProject(proj, e)}
-                          className="opacity-0 group-hover:opacity-100 p-1 rounded-md hover:bg-[var(--dl-hover)] transition"
+                          aria-label="清空过滤"
+                          onClick={() => setConvSearchQuery('')}
+                          className="opacity-65 hover:opacity-100"
                           style={{ color: 'var(--dl-text-muted)' }}
-                          title="重命名项目"
                         >
-                          <Pencil className="h-3.5 w-3.5" />
+                          <X className="h-3 w-3" />
                         </button>
                       )}
                     </div>
+                  </div>
+                )}
 
-                    {isExpanded && (
-                      <div className="space-y-0.5">
-                        {projConvs.length === 0 ? (
-                          <div className="pl-9 pr-3 py-1 text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
-                            暂无会话
-                          </div>
-                        ) : (
-                          (() => {
-                            // Organize Lead parent conversations with their child threads indented underneath
-                            const convIdSet = new Set(projConvs.map((x) => x.id));
-                            const childrenByParent = new Map<string, ConversationItem[]>();
-                            const topLevel: ConversationItem[] = [];
-                            for (const item of projConvs) {
-                              const parentId = String(item.metadata?.parent_lead_id || '');
-                              if (parentId && convIdSet.has(parentId)) {
-                                const arr = childrenByParent.get(parentId) || [];
-                                arr.push(item);
-                                childrenByParent.set(parentId, arr);
-                              } else {
-                                topLevel.push(item);
-                              }
-                            }
-                            const orderedRows: { c: ConversationItem; isChild: boolean }[] = [];
-                            for (const root of topLevel) {
-                              orderedRows.push({ c: root, isChild: false });
-                              const kids = childrenByParent.get(root.id) || [];
-                              for (const k of kids) {
-                                orderedRows.push({ c: k, isChild: true });
-                              }
-                            }
-                            return orderedRows.map(({ c, isChild }) => {
-                              const selected = activeConv?.id === c.id;
-                              const isLead = Boolean(c.metadata?.is_lead) || (childrenByParent.get(c.id)?.length || 0) > 0;
-                              const isIsolated = Boolean(c.metadata?.isolated);
-                              return (
-                                <div
-                                  key={c.id}
-                                  onClick={() => {
-                                    if (batchMode) {
-                                      if (c.running) return;
-                                      setBatchSelected((prev) => {
-                                        const next = new Set(prev);
-                                        if (next.has(c.id)) next.delete(c.id);
-                                        else next.add(c.id);
-                                        return next;
-                                      });
-                                    } else {
-                                      void openConversation(c.id);
-                                    }
-                                  }}
-                                  className={`group relative flex items-center gap-1.5 pr-1.5 h-[30px] rounded-lg text-[13px] cursor-pointer transition hover:bg-[var(--dl-hover)] ${
-                                    isChild ? 'pl-10' : 'pl-7'
-                                  }`}
+                {batchMode && batchSelected.size > 0 && (
+                  <div className="px-2.5 pb-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ids = Array.from(batchSelected);
+                        const ok = await confirm({
+                          title: `删除选中的 ${ids.length} 条会话记录？`,
+                          description: '工作区已生成的产物文件将保留。',
+                          confirmLabel: '确认删除',
+                          danger: true,
+                        });
+                        if (!ok) return;
+                        try {
+                          await api.batchDeleteConversations(ids);
+                          if (activeConv && batchSelected.has(activeConv.id)) startNewTask('focused');
+                          setBatchSelected(new Set());
+                          setBatchMode(false);
+                          refreshConversations();
+                        } catch (err: any) {
+                          showToast(err.message);
+                        }
+                      }}
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-[7px] bg-rose-600 hover:bg-rose-500 text-white py-1.5 text-[12.5px] font-medium"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> 删除所选 ({batchSelected.size})
+                    </button>
+                  </div>
+                )}
+
+                {/* Project Folders & Nested Conversations */}
+                <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2 space-y-1">
+                  {/* Pinned & Favorites Quick Sections */}
+                  {!trimmedConvQuery &&
+                    (() => {
+                      const pinnedConvs = conversations.filter((c) => Boolean(c.metadata?.pinned)).slice(0, 3);
+                      const favConvs = conversations
+                        .filter((c) => Boolean(c.metadata?.favorite) && !c.metadata?.pinned)
+                        .slice(0, 5);
+                      if (!pinnedConvs.length && !favConvs.length) return null;
+                      return (
+                        <div className="pb-1.5 space-y-1.5">
+                          {pinnedConvs.length > 0 && (
+                            <div className="space-y-0.5">
+                              <div className="px-2.5 text-[11.5px] font-medium flex items-center gap-1" style={{ color: 'var(--dl-text-muted)' }}>
+                                <Pin className="h-3 w-3" /> 置顶
+                              </div>
+                              {pinnedConvs.map((c) => (
+                                <button
+                                  key={`pin-${c.id}`}
+                                  type="button"
+                                  onClick={() => void openConversation(c.id)}
+                                  className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-[7px] text-[13px] text-left transition hover:bg-[var(--dl-hover)]"
                                   style={{
-                                    background: selected ? 'var(--dl-hover)' : undefined,
-                                    color: selected ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                                    fontWeight: selected ? 500 : 400,
+                                    background: activeConv?.id === c.id ? 'var(--dl-sel)' : undefined,
+                                    color: activeConv?.id === c.id ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                                    fontWeight: activeConv?.id === c.id ? 500 : 400,
                                   }}
                                 >
-                                  {isChild && (
-                                    <span className="text-[11.5px] opacity-45 -ml-2 select-none">└</span>
-                                  )}
-                                  {batchMode && (
-                                    <input
-                                      type="checkbox"
-                                      checked={batchSelected.has(c.id)}
-                                      disabled={!!c.running}
-                                      onChange={() => {}}
-                                      className="shrink-0"
-                                    />
-                                  )}
-                                  {c.running && (
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" style={{ color: 'var(--dl-accent)' }} />
-                                  )}
-                                  {!c.running && isLead && (
-                                    <span title="主从编排主线程" className="shrink-0 inline-flex">
-                                      <Crown className="h-3.5 w-3.5" style={{ color: 'var(--dl-text-muted)' }} />
-                                    </span>
-                                  )}
-                                  {!c.running && !isLead && isIsolated && (
-                                    <span title="独立盲审隔离线程" className="shrink-0 inline-flex">
-                                      <EyeOff className="h-3 w-3" style={{ color: 'var(--dl-text-muted)' }} />
-                                    </span>
-                                  )}
-                                  {!c.running && !isLead && !isIsolated && (c.metadata?.thread_status as string | undefined) === 'done' && (
-                                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-ok)' }} />
-                                  )}
-                                  {renamingConvId === c.id ? (
-                                    <input
-                                      autoFocus
-                                      value={renameDraft}
-                                      onClick={(e) => e.stopPropagation()}
-                                      onChange={(e) => setRenameDraft(e.target.value)}
-                                      onBlur={() => void commitRenameConversation(c.id)}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Enter') {
-                                          e.preventDefault();
-                                          void commitRenameConversation(c.id);
-                                        } else if (e.key === 'Escape') {
-                                          setRenamingConvId(null);
-                                        }
-                                      }}
-                                      className="dl-input-bare flex-1 min-w-0 rounded-[5px] px-1.5 py-0.5 text-[13px] outline-none border focus:border-[var(--dl-border-strong)]"
-                                      style={{
-                                        background: 'var(--dl-card)',
-                                        borderColor: 'var(--dl-border-strong)',
-                                        color: 'var(--dl-text)',
-                                      }}
-                                    />
-                                  ) : (
-                                    <>
-                                      <span
-                                        onDoubleClick={(e) => {
-                                          if (batchMode) return;
-                                          e.stopPropagation();
-                                          setRenamingConvId(c.id);
-                                          setRenameDraft(c.title);
-                                        }}
-                                        className="truncate flex-1"
-                                        title={c.title}
-                                      >
-                                        {c.title}
-                                      </span>
-                                      {!batchMode && !c.running && (
-                                        <div
-                                          data-dl-popover-anchor
-                                          className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
-                                            convMenuId === c.id
-                                              ? 'opacity-100'
-                                              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-                                          }`}
-                                          onClick={(e) => e.stopPropagation()}
-                                        >
-                                          <IconButton
-                                            size="xs"
-                                            label="重命名会话"
-                                            icon={<Pencil className="h-3 w-3" />}
-                                            onClick={() => {
-                                              setConvMenuId(null);
-                                              setRenamingConvId(c.id);
-                                              setRenameDraft(c.title);
-                                            }}
-                                          />
-                                          <IconButton
-                                            size="xs"
-                                            danger
-                                            label="删除会话"
-                                            icon={<Trash2 className="h-3 w-3" />}
-                                            onClick={(e) => {
-                                              setConvMenuId(null);
-                                              void handleQuickDeleteConv(c.id, e);
-                                            }}
-                                          />
-                                          <IconButton
-                                            size="xs"
-                                            label="更多会话操作"
-                                            active={convMenuId === c.id}
-                                            icon={<MoreHorizontal className="h-3 w-3" />}
-                                            onClick={() => setConvMenuId((cur) => (cur === c.id ? null : c.id))}
-                                          />
-                                          {convMenuId === c.id && (
-                                            <div
-                                              role="menu"
-                                              className="dl-popover dl-pop-in absolute right-0 top-[30px] z-50 w-36 rounded-lg py-1 text-[12px]"
-                                            >
-                                              <button
-                                                type="button"
-                                                role="menuitem"
-                                                onClick={() => {
-                                                  setConvMenuId(null);
-                                                  void handleToggleConvMeta(c, { pinned: !c.metadata?.pinned });
-                                                }}
-                                                className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-[var(--dl-hover)]"
-                                                style={{ color: 'var(--dl-text)' }}
-                                              >
-                                                <Pin className="h-3.5 w-3.5" style={{ color: c.metadata?.pinned ? 'var(--dl-accent)' : 'var(--dl-text-muted)' }} />
-                                                <span>{c.metadata?.pinned ? '取消置顶' : '置顶'}</span>
-                                              </button>
-                                              <button
-                                                type="button"
-                                                role="menuitem"
-                                                onClick={() => {
-                                                  setConvMenuId(null);
-                                                  void handleToggleConvMeta(c, { favorite: !c.metadata?.favorite });
-                                                }}
-                                                className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-[var(--dl-hover)]"
-                                                style={{ color: 'var(--dl-text)' }}
-                                              >
-                                                <Star className="h-3.5 w-3.5" style={{ color: c.metadata?.favorite ? 'var(--dl-status-warn)' : 'var(--dl-text-muted)' }} />
-                                                <span>{c.metadata?.favorite ? '取消收藏' : '收藏'}</span>
-                                              </button>
-                                              <button
-                                                type="button"
-                                                role="menuitem"
-                                                onClick={() => {
-                                                  setConvMenuId(null);
-                                                  const nextSt = c.metadata?.thread_status === 'done' ? 'active' : 'done';
-                                                  void handleToggleConvMeta(c, { thread_status: nextSt });
-                                                }}
-                                                className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-[var(--dl-hover)]"
-                                                style={{ color: 'var(--dl-text)' }}
-                                              >
-                                                <CheckCircle2 className="h-3.5 w-3.5" style={{ color: c.metadata?.thread_status === 'done' ? 'var(--dl-status-ok)' : 'var(--dl-text-muted)' }} />
-                                                <span>{c.metadata?.thread_status === 'done' ? '恢复进行中' : '标记完成'}</span>
-                                              </button>
-                                            </div>
-                                          )}
-                                        </div>
-                                      )}
-                                    </>
-                                  )}
+                                  <Pin className="h-3 w-3 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+                                  <span className="truncate flex-1">{c.title}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {favConvs.length > 0 && (
+                            <div className="space-y-0.5">
+                              <div className="px-2.5 text-[11.5px] font-medium flex items-center gap-1" style={{ color: 'var(--dl-text-muted)' }}>
+                                <Star className="h-3 w-3" /> 收藏
+                              </div>
+                              {favConvs.map((c) => (
+                                <button
+                                  key={`fav-${c.id}`}
+                                  type="button"
+                                  onClick={() => void openConversation(c.id)}
+                                  className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-[7px] text-[13px] text-left transition hover:bg-[var(--dl-hover)]"
+                                  style={{
+                                    background: activeConv?.id === c.id ? 'var(--dl-sel)' : undefined,
+                                    color: activeConv?.id === c.id ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                                    fontWeight: activeConv?.id === c.id ? 500 : 400,
+                                  }}
+                                >
+                                  <Star className="h-3 w-3 shrink-0 text-amber-500 fill-amber-500" />
+                                  <span className="truncate flex-1">{c.title}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                  {(projects.length ? projects : [{ id: 'default', name: 'ProbeLab', cwd: '', description: '', created_at: 0 }]).map(
+                    (proj) => {
+                      const rawConvs = conversations.filter((c) => (c.project_id || 'default') === proj.id);
+                      const projConvs = trimmedConvQuery
+                        ? rawConvs.filter((c) => (c.title || '').toLowerCase().includes(trimmedConvQuery))
+                        : rawConvs;
+                      if (trimmedConvQuery && projConvs.length === 0) return null;
+                      const isExpanded = trimmedConvQuery ? true : expandedProjects[proj.id] !== false;
+                      return (
+                        <div key={proj.id} className="space-y-0.5">
+                          <div
+                            onClick={() => {
+                              selectProject(proj.id);
+                              setExpandedProjects((prev) => ({ ...prev, [proj.id]: !isExpanded }));
+                            }}
+                            className="group w-full h-[30px] flex items-center gap-2 px-2.5 rounded-[7px] text-[13px] cursor-pointer transition hover:bg-[var(--dl-hover)]"
+                            style={{ color: 'var(--dl-text)' }}
+                          >
+                            {isExpanded ? (
+                              <FolderOpen className="h-[15px] w-[15px] shrink-0" strokeWidth={1.7} style={{ color: 'var(--dl-text-secondary)' }} />
+                            ) : (
+                              <Folder className="h-[15px] w-[15px] shrink-0" strokeWidth={1.7} style={{ color: 'var(--dl-text-secondary)' }} />
+                            )}
+                            <span className="truncate font-medium flex-1">{DISPLAY_PROJECT_NAME(proj)}</span>
+                            <span className="dl-tabular text-[11.5px] opacity-60 group-hover:opacity-0 transition-opacity" style={{ color: 'var(--dl-text-muted)' }}>
+                              {projConvs.length > 0 ? projConvs.length : ''}
+                            </span>
+                            {proj.id !== 'default' && (
+                              <button
+                                type="button"
+                                onClick={(e) => void handleRenameProject(proj, e)}
+                                className="opacity-0 group-hover:opacity-100 -ml-4 p-1 rounded-md hover:bg-[var(--dl-hover)] transition"
+                                style={{ color: 'var(--dl-text-muted)' }}
+                                title="重命名项目"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+
+                          {isExpanded && (
+                            <div className="space-y-0.5">
+                              {projConvs.length === 0 ? (
+                                <div className="pl-8 pr-2.5 py-1 text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                  暂无会话
                                 </div>
-                              );
-                            });
-                          })()
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              },
-            )}
-          </div>
-            </>
+                              ) : (
+                                (() => {
+                                  const convIdSet = new Set(projConvs.map((x) => x.id));
+                                  const childrenByParent = new Map<string, ConversationItem[]>();
+                                  const topLevel: ConversationItem[] = [];
+                                  for (const item of projConvs) {
+                                    const parentId = String(item.metadata?.parent_lead_id || '');
+                                    if (parentId && convIdSet.has(parentId)) {
+                                      const arr = childrenByParent.get(parentId) || [];
+                                      arr.push(item);
+                                      childrenByParent.set(parentId, arr);
+                                    } else {
+                                      topLevel.push(item);
+                                    }
+                                  }
+                                  const orderedRows: { c: ConversationItem; isChild: boolean }[] = [];
+                                  for (const root of topLevel) {
+                                    orderedRows.push({ c: root, isChild: false });
+                                    const kids = childrenByParent.get(root.id) || [];
+                                    for (const k of kids) {
+                                      orderedRows.push({ c: k, isChild: true });
+                                    }
+                                  }
+                                  return orderedRows.map(({ c, isChild }) => {
+                                    const selected = activeConv?.id === c.id;
+                                    const isLead = Boolean(c.metadata?.is_lead) || (childrenByParent.get(c.id)?.length || 0) > 0;
+                                    const isIsolated = Boolean(c.metadata?.isolated);
+                                    return (
+                                      <div
+                                        key={c.id}
+                                        onClick={() => {
+                                          if (batchMode) {
+                                            if (c.running) return;
+                                            setBatchSelected((prev) => {
+                                              const next = new Set(prev);
+                                              if (next.has(c.id)) next.delete(c.id);
+                                              else next.add(c.id);
+                                              return next;
+                                            });
+                                          } else {
+                                            void openConversation(c.id);
+                                          }
+                                        }}
+                                        className={`group relative flex items-center gap-1.5 pr-1.5 h-[30px] rounded-[7px] text-[13px] cursor-pointer transition hover:bg-[var(--dl-hover)] ${
+                                          isChild ? 'pl-9' : 'pl-7'
+                                        }`}
+                                        style={{
+                                          background: selected ? 'var(--dl-sel)' : undefined,
+                                          color: selected ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                                          fontWeight: selected ? 500 : 400,
+                                        }}
+                                      >
+                                        {isChild && (
+                                          <span className="text-[11.5px] opacity-45 -ml-2 select-none">└</span>
+                                        )}
+                                        {batchMode && (
+                                          <input
+                                            type="checkbox"
+                                            checked={batchSelected.has(c.id)}
+                                            disabled={!!c.running}
+                                            onChange={() => {}}
+                                            className="shrink-0"
+                                          />
+                                        )}
+                                        {c.running && (
+                                          <span
+                                            className="h-1.5 w-1.5 rounded-full animate-pulse shrink-0"
+                                            style={{ backgroundColor: 'var(--dl-accent)' }}
+                                            title="运行中"
+                                          />
+                                        )}
+                                        {!c.running && isLead && (
+                                          <span title="主从编排主线程" className="shrink-0 inline-flex">
+                                            <Crown className="h-3.5 w-3.5" style={{ color: 'var(--dl-text-muted)' }} />
+                                          </span>
+                                        )}
+                                        {!c.running && !isLead && isIsolated && (
+                                          <span title="独立盲审隔离线程" className="shrink-0 inline-flex">
+                                            <EyeOff className="h-3 w-3" style={{ color: 'var(--dl-text-muted)' }} />
+                                          </span>
+                                        )}
+                                        {!c.running && !isLead && !isIsolated && (c.metadata?.thread_status as string | undefined) === 'done' && (
+                                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-ok)' }} />
+                                        )}
+                                        {renamingConvId === c.id ? (
+                                          <input
+                                            autoFocus
+                                            value={renameDraft}
+                                            onClick={(e) => e.stopPropagation()}
+                                            onChange={(e) => setRenameDraft(e.target.value)}
+                                            onBlur={() => void commitRenameConversation(c.id)}
+                                            onKeyDown={(e) => {
+                                              if (e.key === 'Enter') {
+                                                e.preventDefault();
+                                                void commitRenameConversation(c.id);
+                                              } else if (e.key === 'Escape') {
+                                                setRenamingConvId(null);
+                                              }
+                                            }}
+                                            className="dl-input-bare flex-1 min-w-0 rounded-[5px] px-1.5 py-0.5 text-[13px] outline-none border focus:border-[var(--dl-border-strong)]"
+                                            style={{
+                                              background: 'var(--dl-card)',
+                                              borderColor: 'var(--dl-border-strong)',
+                                              color: 'var(--dl-text)',
+                                            }}
+                                          />
+                                        ) : (
+                                          <>
+                                            <span
+                                              onDoubleClick={(e) => {
+                                                if (batchMode) return;
+                                                e.stopPropagation();
+                                                setRenamingConvId(c.id);
+                                                setRenameDraft(c.title);
+                                              }}
+                                              className="truncate flex-1"
+                                              title={c.title}
+                                            >
+                                              {c.title}
+                                            </span>
+                                            {!batchMode && !c.running && (
+                                              <div
+                                                data-dl-popover-anchor
+                                                className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
+                                                  convMenuId === c.id
+                                                    ? 'opacity-100'
+                                                    : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+                                                }`}
+                                                onClick={(e) => e.stopPropagation()}
+                                              >
+                                                <IconButton
+                                                  size="xs"
+                                                  label="重命名会话"
+                                                  icon={<Pencil className="h-3 w-3" />}
+                                                  onClick={() => {
+                                                    setConvMenuId(null);
+                                                    setRenamingConvId(c.id);
+                                                    setRenameDraft(c.title);
+                                                  }}
+                                                />
+                                                <IconButton
+                                                  size="xs"
+                                                  danger
+                                                  label="删除会话"
+                                                  icon={<Trash2 className="h-3 w-3" />}
+                                                  onClick={(e) => {
+                                                    setConvMenuId(null);
+                                                    void handleQuickDeleteConv(c.id, e);
+                                                  }}
+                                                />
+                                                <IconButton
+                                                  size="xs"
+                                                  label="更多会话操作"
+                                                  active={convMenuId === c.id}
+                                                  icon={<MoreHorizontal className="h-3 w-3" />}
+                                                  onClick={() => setConvMenuId((cur) => (cur === c.id ? null : c.id))}
+                                                />
+                                                {convMenuId === c.id && (
+                                                  <div
+                                                    role="menu"
+                                                    className="dl-popover dl-pop-in absolute right-0 top-[30px] z-50 w-36 rounded-lg py-1 text-[12px]"
+                                                  >
+                                                    <button
+                                                      type="button"
+                                                      role="menuitem"
+                                                      onClick={() => {
+                                                        setConvMenuId(null);
+                                                        void handleToggleConvMeta(c, { pinned: !c.metadata?.pinned });
+                                                      }}
+                                                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-[var(--dl-hover)]"
+                                                      style={{ color: 'var(--dl-text)' }}
+                                                    >
+                                                      <Pin className="h-3.5 w-3.5" style={{ color: c.metadata?.pinned ? 'var(--dl-accent)' : 'var(--dl-text-muted)' }} />
+                                                      <span>{c.metadata?.pinned ? '取消置顶' : '置顶'}</span>
+                                                    </button>
+                                                    <button
+                                                      type="button"
+                                                      role="menuitem"
+                                                      onClick={() => {
+                                                        setConvMenuId(null);
+                                                        void handleToggleConvMeta(c, { favorite: !c.metadata?.favorite });
+                                                      }}
+                                                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-[var(--dl-hover)]"
+                                                      style={{ color: 'var(--dl-text)' }}
+                                                    >
+                                                      <Star className="h-3.5 w-3.5" style={{ color: c.metadata?.favorite ? 'var(--dl-status-warn)' : 'var(--dl-text-muted)' }} />
+                                                      <span>{c.metadata?.favorite ? '取消收藏' : '收藏'}</span>
+                                                    </button>
+                                                    <button
+                                                      type="button"
+                                                      role="menuitem"
+                                                      onClick={() => {
+                                                        setConvMenuId(null);
+                                                        const nextSt = c.metadata?.thread_status === 'done' ? 'active' : 'done';
+                                                        void handleToggleConvMeta(c, { thread_status: nextSt });
+                                                      }}
+                                                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-[var(--dl-hover)]"
+                                                      style={{ color: 'var(--dl-text)' }}
+                                                    >
+                                                      <CheckCircle2 className="h-3.5 w-3.5" style={{ color: c.metadata?.thread_status === 'done' ? 'var(--dl-status-ok)' : 'var(--dl-text-muted)' }} />
+                                                      <span>{c.metadata?.thread_status === 'done' ? '恢复进行中' : '标记完成'}</span>
+                                                    </button>
+                                                  </div>
+                                                )}
+                                              </div>
+                                            )}
+                                          </>
+                                        )}
+                                      </div>
+                                    );
+                                  });
+                                })()
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    },
+                  )}
+                </div>
+              </div>
+            </div>
           )}
 
-          {/* Bottom-Left Clean Settings Trigger */}
-          <div className="px-2.5 py-2 border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
-            <button
-              type="button"
-              onClick={() => {
-                setSettingsInitialTab(config && !config.chat.has_api_key ? 'chat' : 'appearance');
-                setSettingsOpen(true);
-              }}
-              className="w-full h-[30px] flex items-center justify-between px-2.5 rounded-lg text-[13px] transition hover:bg-[var(--dl-hover)]"
-              style={{ color: 'var(--dl-text-secondary)' }}
-            >
-              <span className="flex items-center gap-2">
-                <Settings className="h-[15px] w-[15px]" strokeWidth={1.75} />
+          {/* Band 3: Compact 40px Footer (Settings + Dispatch Pill + Key Hint) */}
+          <div
+            className="h-[40px] px-2 border-t flex items-center justify-between gap-1 shrink-0"
+            style={{ borderColor: 'var(--dl-border-soft)' }}
+          >
+            <div className="flex items-center gap-1 min-w-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsInitialTab(config && !config.chat.has_api_key ? 'chat' : 'appearance');
+                  setSettingsOpen(true);
+                }}
+                className="h-[28px] px-2 rounded-[7px] inline-flex items-center gap-1.5 text-[12.5px] transition hover:bg-[var(--dl-hover)] shrink-0"
+                style={{ color: 'var(--dl-text-secondary)' }}
+                title="系统设置 (Ctrl+,)"
+              >
+                <Settings className="h-[14px] w-[14px]" strokeWidth={1.75} />
                 <span>设置</span>
-              </span>
-              {config && !config.chat.has_api_key && (
+              </button>
+              <button
+                type="button"
+                data-testid="sidebar-dispatch-toggle"
+                onClick={() => setSidebarMode((m) => (m === 'dispatch' ? 'research' : 'dispatch'))}
+                className="dl-pill-quiet h-[24px] px-2 rounded-full inline-flex items-center gap-1 text-[11.5px] font-medium transition hover:opacity-90 shrink-0"
+                style={
+                  sidebarMode === 'dispatch'
+                    ? { backgroundColor: 'var(--dl-sel)', color: 'var(--dl-text)' }
+                    : undefined
+                }
+                title="多 Agent / CLI 实时调度监控台 (Ctrl+Shift+A)"
+              >
+                <Radio className="h-3 w-3 shrink-0" />
+                <span>调度台</span>
+                {dispatchNeedsCount > 0 ? (
+                  <span className="inline-flex items-center gap-0.5 dl-tabular" style={{ color: 'var(--dl-status-warn)' }}>
+                    <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: 'var(--dl-status-warn)' }} />
+                    {dispatchNeedsCount}
+                  </span>
+                ) : dispatchRunningCount > 0 ? (
+                  <span className="dl-tabular opacity-80">{dispatchRunningCount}</span>
+                ) : null}
+              </button>
+            </div>
+
+            {config && !config.chat.has_api_key && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsInitialTab('chat');
+                  setSettingsOpen(true);
+                }}
+                className="inline-flex items-center gap-1 px-1.5 h-[24px] rounded-md text-[11.5px] shrink-0 hover:bg-[var(--dl-hover)] transition"
+                style={{ color: 'var(--dl-text-muted)' }}
+                title="尚未配置对话大模型 API Key，点击前往配置"
+              >
                 <span
-                  className="inline-flex items-center gap-1.5 text-[11.5px] shrink-0"
-                  style={{ color: 'var(--dl-text-muted)' }}
-                  title="尚未配置对话大模型 API Key，点击前往配置"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="h-1.5 w-1.5 rounded-full shrink-0"
-                    style={{ backgroundColor: 'var(--dl-status-warn)' }}
-                  />
-                  <span>配置密钥</span>
-                </span>
-              )}
-            </button>
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 rounded-full shrink-0"
+                  style={{ backgroundColor: 'var(--dl-status-warn)' }}
+                />
+                <span>配置密钥</span>
+              </button>
+            )}
           </div>
         </div>
       </aside>
 
-      {/* Desktop Resizable Sidebar Handle (210px ~ 340px, double-click resets) */}
+      {/* Desktop Resizable 6px Floating Seam Handle (210px ~ 340px, double-click resets) */}
       {!isNarrowViewport && sidebarOpen && (
-        <SplitPaneHandle
-          orientation="vertical"
-          ariaLabel="拖拽调整侧边栏宽度"
-          valueNow={sidebarWidth}
-          valueMin={SIDEBAR_MIN_WIDTH}
-          valueMax={SIDEBAR_MAX_WIDTH}
-          onDragStart={() => setSidebarDragging(true)}
-          onDragDelta={(delta) => {
-            setSidebarWidth((w) => Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.round(w + delta))));
-          }}
-          onDragEnd={() => {
-            setSidebarDragging(false);
-            setSidebarWidth((w) => {
-              localStorage.setItem(SIDEBAR_WIDTH_KEY, String(w));
-              return w;
-            });
-          }}
-          onStep={(delta) => {
-            setSidebarWidth((w) => {
-              const next = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.round(w + delta)));
-              localStorage.setItem(SIDEBAR_WIDTH_KEY, String(next));
-              return next;
-            });
-          }}
-          onReset={() => {
-            setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
-            localStorage.setItem(SIDEBAR_WIDTH_KEY, String(SIDEBAR_DEFAULT_WIDTH));
-          }}
-        />
+        <div className="dl-pane-gap flex shrink-0">
+          <SplitPaneHandle
+            orientation="vertical"
+            ariaLabel="拖拽调整侧边栏宽度"
+            valueNow={sidebarWidth}
+            valueMin={SIDEBAR_MIN_WIDTH}
+            valueMax={SIDEBAR_MAX_WIDTH}
+            onDragStart={() => setSidebarDragging(true)}
+            onDragDelta={(delta) => {
+              setSidebarWidth((w) => Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.round(w + delta))));
+            }}
+            onDragEnd={() => {
+              setSidebarDragging(false);
+              setSidebarWidth((w) => {
+                localStorage.setItem(SIDEBAR_WIDTH_KEY, String(w));
+                return w;
+              });
+            }}
+            onStep={(delta) => {
+              setSidebarWidth((w) => {
+                const next = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.round(w + delta)));
+                localStorage.setItem(SIDEBAR_WIDTH_KEY, String(next));
+                return next;
+              });
+            }}
+            onReset={() => {
+              setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
+              localStorage.setItem(SIDEBAR_WIDTH_KEY, String(SIDEBAR_DEFAULT_WIDTH));
+            }}
+          />
+        </div>
       )}
 
-      {/* Right Main Column */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Ultra-minimal 40px Top Header (desktop <= 6 buttons; mobile title never truncates) */}
+      {/* Main + Flush Right Floating Workbench/Drawer Row */}
+      <div ref={workspaceRef} className="flex-1 min-w-0 h-full flex overflow-hidden relative">
+      {/* Center Floating Main Pane */}
+      <div className="dl-floating-pane flex-1 min-w-0 h-full flex flex-col overflow-hidden">
+        {/* Unified Single 42px Top Bar (supports <WorkspaceHeaderSlot> Portal) */}
         <header
-          className="h-[40px] px-2.5 flex items-center justify-between gap-2 shrink-0 select-none border-b"
+          data-testid="app-topbar"
+          className="h-[42px] px-2.5 flex items-center justify-between gap-2 shrink-0 select-none border-b"
           style={{
             borderColor:
               isEmptyChat && (view === 'focused' || view === 'auto_discovery')
@@ -3205,52 +3497,60 @@ export default function App() {
           }}
         >
           <div className="flex items-center gap-1 min-w-0 flex-1">
-            <IconButton
-              size="sm"
-              label="切换侧边栏"
-              aria-expanded={sidebarOpen}
-              active={!sidebarOpen}
-              icon={<PanelLeft className="h-[15px] w-[15px]" strokeWidth={1.75} />}
-              onClick={() => setUserSidebarOpen((v) => !v)}
-              title={sidebarOpen ? '收起侧边栏 (Ctrl+B)' : '展开侧边栏 (Ctrl+B)'}
-            />
-
-            <span className="hidden sm:inline-flex shrink-0">
-              <IconButton
-                size="sm"
-                label="全局搜索"
-                icon={<Search className="h-[15px] w-[15px]" strokeWidth={1.75} />}
-                onClick={() => setCommandOpen(true)}
-                title="搜索会话与功能 (Ctrl+K)"
-              />
-            </span>
-
-            <div className="flex items-center gap-2 pl-1.5 min-w-0 flex-1">
-              <span className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
-                {headerTitle}
-              </span>
-              {(view === 'focused' || view === 'auto_discovery') && Boolean(activeConv?.metadata?.isolated) && (
-                <Badge
-                  variant="neutral"
+            {(isNarrowViewport || !sidebarOpen) && (
+              <>
+                <IconButton
                   size="sm"
-                  className="hidden sm:inline-flex"
-                  icon={<EyeOff className="h-3 w-3" />}
-                  title="独立盲审隔离模式：本线程已屏蔽项目历史记忆与父线程先验结论"
-                >
-                  盲审隔离
-                </Badge>
-              )}
-              {isRunning && (
-                <span
-                  className="h-1.5 w-1.5 rounded-full animate-pulse shrink-0"
-                  style={{ background: 'var(--dl-accent)' }}
-                  title="任务运行中"
+                  label="切换侧边栏"
+                  aria-expanded={sidebarOpen}
+                  active={!sidebarOpen && !isNarrowViewport}
+                  icon={<PanelLeft className="h-[15px] w-[15px]" strokeWidth={1.75} />}
+                  onClick={() => setUserSidebarOpen((v) => !v)}
+                  title={sidebarOpen ? '收起侧边栏 (Ctrl+B)' : '展开侧边栏 (Ctrl+B)'}
                 />
-              )}
+                <span className="hidden sm:inline-flex shrink-0">
+                  <IconButton
+                    size="sm"
+                    label="全局搜索"
+                    icon={<Search className="h-[15px] w-[15px]" strokeWidth={1.75} />}
+                    onClick={() => setCommandOpen(true)}
+                    title="搜索会话与功能 (Ctrl+K)"
+                  />
+                </span>
+              </>
+            )}
+
+            {/* Back / Forward Navigation History */}
+            <div className="hidden sm:flex items-center gap-0.5 shrink-0 pr-0.5">
+              <IconButton
+                size="xs"
+                label="后退"
+                title="后退 (Alt+←)"
+                disabled={!navBounds.back}
+                icon={<ChevronLeft className="h-[14px] w-[14px]" strokeWidth={1.75} />}
+                onClick={goBack}
+              />
+              <IconButton
+                size="xs"
+                label="前进"
+                title="前进 (Alt+→)"
+                disabled={!navBounds.forward}
+                icon={<ChevronRight className="h-[14px] w-[14px]" strokeWidth={1.75} />}
+                onClick={goForward}
+              />
             </div>
+
+            <HeaderSlotBridge
+              fallbackTitle={headerTitle}
+              isChatView={view === 'focused' || view === 'auto_discovery'}
+              isolated={Boolean(activeConv?.metadata?.isolated)}
+              isRunning={isRunning}
+            />
           </div>
 
           <div className="flex items-center gap-1 shrink-0" data-dl-popover-anchor>
+            <HeaderRightSlotAnchor />
+
             {/* Desktop Privacy Status Dot */}
             <button
               type="button"
@@ -3537,7 +3837,7 @@ export default function App() {
 
         {/* Workspace Body */}
         <ErrorBoundary fallbackTitle="当前视图加载异常">
-        <div ref={workspaceRef} className="flex-1 min-h-0 flex overflow-hidden relative">
+        <div className="flex-1 min-h-0 flex overflow-hidden relative">
           {view === 'projects' ? (
             <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
               <LazyBoundary label="项目总控">
@@ -3757,167 +4057,169 @@ export default function App() {
                     data-testid="home-scroll"
                     className="flex-1 overflow-y-auto overflow-x-hidden flex flex-col items-center justify-start sm:justify-center px-4 sm:px-8 py-6 sm:py-10"
                   >
-                    <div className="w-full max-w-[820px] flex flex-col items-center dl-fade-up min-w-0">
+                    <div className="w-full max-w-[660px] flex flex-col items-center dl-fade-up min-w-0">
                       {/* Hero Headline */}
-                      <h1
-                        data-testid="home-hero-heading"
-                        className="text-[22px] sm:text-[30px] tracking-[-0.025em] leading-[1.3] text-center mb-6 select-none font-medium [text-wrap:balance]"
-                      >
-                        <span className="inline-block" style={{ color: 'var(--dl-text-muted)' }}>
-                          {appearance.brand_name || 'ProbeLab'}
-                        </span>{' '}
-                        <span className="inline-block" style={{ color: 'var(--dl-text)' }}>
-                          {view === 'auto_discovery'
-                            ? '自主探索，严谨验证'
-                            : !appearance.hero_slogan || LEGACY_HERO_SLOGANS.has(appearance.hero_slogan.trim())
-                              ? DEFAULT_HERO_SLOGAN
-                              : appearance.hero_slogan}
-                        </span>
-                      </h1>
+                      <div className="flex flex-col items-center gap-1.5 mb-5 select-none">
+                        <h1
+                          data-testid="home-hero-heading"
+                          className="text-[21px] sm:text-[26px] tracking-[-0.025em] leading-[1.3] text-center font-medium [text-wrap:balance]"
+                        >
+                          <span className="inline-block" style={{ color: 'var(--dl-text-muted)' }}>
+                            {appearance.brand_name || 'ProbeLab'}
+                          </span>{' '}
+                          <span className="inline-block" style={{ color: 'var(--dl-text)' }}>
+                            {view === 'auto_discovery'
+                              ? '自主探索，严谨验证'
+                              : !appearance.hero_slogan || LEGACY_HERO_SLOGANS.has(appearance.hero_slogan.trim())
+                                ? DEFAULT_HERO_SLOGAN
+                                : appearance.hero_slogan}
+                          </span>
+                        </h1>
+                      </div>
 
-                      {/* Floating Composer Card */}
-                      {renderComposerCard(false)}
+                      {/* Unified Context Micro-Bar Directly Attached Above Composer */}
+                      <div className="w-full flex flex-wrap items-center justify-between gap-2 px-1 pb-2 text-[12.5px] select-none">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {/* Project Switcher */}
+                          <div className="relative" data-dl-popover-anchor>
+                            <button
+                              type="button"
+                              data-testid="home-project-switcher"
+                              onClick={() => setOpenPopover((cur) => (cur === 'project' ? null : 'project'))}
+                              className="inline-flex items-center gap-1 h-[24px] px-2 rounded-md transition hover:bg-[var(--dl-hover)]"
+                              style={{ color: 'var(--dl-text-secondary)' }}
+                            >
+                              <Folder className="h-3 w-3 opacity-70" />
+                              <span>{DISPLAY_PROJECT_NAME(activeProject)}</span>
+                              <ChevronDown className="h-3 w-3 opacity-65" />
+                            </button>
 
-                      {/* Below-Composer Minimal Context Bar ("DeepLab ⌄ / ⎇ 专注科研 ⌄") */}
-                      <div className="mt-5 flex flex-wrap items-center justify-center gap-2 text-[13.5px] select-none">
-                        {/* Project Switcher */}
-                        <div className="relative" data-dl-popover-anchor>
-                          <button
-                            type="button"
-                            data-testid="home-project-switcher"
-                            onClick={() => setOpenPopover((cur) => (cur === 'project' ? null : 'project'))}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg transition hover:bg-[var(--dl-hover)]"
-                            style={{ color: 'var(--dl-text-secondary)' }}
-                          >
-                            <span>{DISPLAY_PROJECT_NAME(activeProject)}</span>
-                            <ChevronDown className="h-3.5 w-3.5 opacity-70" />
-                          </button>
-
-                          {openPopover === 'project' && (
-                            <div className="dl-popover dl-pop-in absolute left-1/2 -translate-x-1/2 top-9 z-40 w-56 rounded-2xl p-1.5 space-y-0.5">
-                              {projects.map((p) => (
-                                <button
-                                  key={p.id}
-                                  type="button"
-                                  onClick={() => {
-                                    selectProject(p.id);
-                                    setOpenPopover(null);
-                                  }}
-                                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)] transition"
-                                >
-                                  <span className="truncate">{DISPLAY_PROJECT_NAME(p)}</span>
-                                  {activeProjectId === p.id && (
-                                    <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
-                                  )}
-                                </button>
-                              ))}
-                              <div className="my-1 border-t" style={{ borderColor: 'var(--dl-border)' }} />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOpenPopover(null);
-                                  void handleCreateProject();
-                                }}
-                                className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)] transition"
-                                style={{ color: 'var(--dl-accent)' }}
-                              >
-                                <Plus className="h-3.5 w-3.5" /> 新建科研项目
-                              </button>
-                            </div>
-                          )}
-                        </div>
-
-                        <span style={{ color: 'var(--dl-border-strong)' }}>/</span>
-
-                        {/* Workspace / Mode Switcher */}
-                        <div className="relative" data-dl-popover-anchor>
-                          <button
-                            type="button"
-                            onClick={() => setOpenPopover((cur) => (cur === 'workspace' ? null : 'workspace'))}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition hover:bg-[var(--dl-hover)]"
-                            style={{ color: 'var(--dl-text-secondary)' }}
-                          >
-                            <GitBranch className="h-3.5 w-3.5 opacity-75" />
-                            <span>{view === 'auto_discovery' ? '自主探索' : '专注科研'}</span>
-                            <ChevronDown className="h-3.5 w-3.5 opacity-70" />
-                          </button>
-
-                          {openPopover === 'workspace' && (
-                            <div className="dl-popover dl-pop-in absolute left-1/2 -translate-x-1/2 top-9 z-40 w-56 rounded-2xl p-1.5 space-y-0.5">
-                              <button
-                                type="button"
-                                onClick={() => switchWorkspace('focused')}
-                                className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)]"
-                              >
-                                <span>专注科研</span>
-                                {view === 'focused' && <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => switchWorkspace('projects')}
-                                className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)]"
-                              >
-                                <FolderKanban className="h-3.5 w-3.5" /> 项目总控与知识代谢
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => switchWorkspace('brainstorm')}
-                                className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)]"
-                              >
-                                <Lightbulb className="h-3.5 w-3.5" /> 科研头脑风暴
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => switchWorkspace('auto_discovery')}
-                                className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)]"
-                              >
-                                <span>自主探索 (5-Agent)</span>
-                                {view === 'auto_discovery' && <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />}
-                              </button>
-                              {supportsReplication && (
+                            {openPopover === 'project' && (
+                              <div className="dl-popover dl-pop-in absolute left-0 top-7 z-40 w-56 rounded-xl p-1.5 space-y-0.5">
+                                {projects.map((p) => (
+                                  <button
+                                    key={p.id}
+                                    type="button"
+                                    onClick={() => {
+                                      selectProject(p.id);
+                                      setOpenPopover(null);
+                                    }}
+                                    className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)] transition"
+                                  >
+                                    <span className="truncate">{DISPLAY_PROJECT_NAME(p)}</span>
+                                    {activeProjectId === p.id && (
+                                      <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
+                                    )}
+                                  </button>
+                                ))}
+                                <div className="my-1 border-t" style={{ borderColor: 'var(--dl-border)' }} />
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setOpenPopover(null);
-                                    setLabSource(paperUrlInput || '');
+                                    void handleCreateProject();
                                   }}
-                                  className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)]"
+                                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)] transition"
+                                  style={{ color: 'var(--dl-accent)' }}
                                 >
-                                  <FlaskConical className="h-3.5 w-3.5" /> 全文与实验复现
+                                  <Plus className="h-3.5 w-3.5" /> 新建科研项目
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => switchWorkspace('paper')}
-                                className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[13.5px] hover:bg-[var(--dl-hover)]"
-                              >
-                                <BookOpen className="h-3.5 w-3.5" /> 论文工坊
-                              </button>
-                            </div>
-                          )}
+                              </div>
+                            )}
+                          </div>
+
+                          <span aria-hidden="true" style={{ color: 'var(--dl-border-strong)' }}>/</span>
+
+                          {/* Workspace / Mode Switcher */}
+                          <div className="relative" data-dl-popover-anchor>
+                            <button
+                              type="button"
+                              onClick={() => setOpenPopover((cur) => (cur === 'workspace' ? null : 'workspace'))}
+                              className="inline-flex items-center gap-1 h-[24px] px-2 rounded-md transition hover:bg-[var(--dl-hover)]"
+                              style={{ color: 'var(--dl-text-secondary)' }}
+                            >
+                              <GitBranch className="h-3 w-3 opacity-70" />
+                              <span>{view === 'auto_discovery' ? '自主探索' : '专注科研'}</span>
+                              <ChevronDown className="h-3 w-3 opacity-65" />
+                            </button>
+
+                            {openPopover === 'workspace' && (
+                              <div className="dl-popover dl-pop-in absolute left-0 top-7 z-40 w-56 rounded-xl p-1.5 space-y-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => switchWorkspace('focused')}
+                                  className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
+                                >
+                                  <span>专注科研</span>
+                                  {view === 'focused' && <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => switchWorkspace('projects')}
+                                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
+                                >
+                                  <FolderKanban className="h-3.5 w-3.5" /> 项目总控与知识代谢
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => switchWorkspace('brainstorm')}
+                                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
+                                >
+                                  <Lightbulb className="h-3.5 w-3.5" /> 科研头脑风暴
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => switchWorkspace('auto_discovery')}
+                                  className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
+                                >
+                                  <span>自主探索 (5-Agent)</span>
+                                  {view === 'auto_discovery' && <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />}
+                                </button>
+                                {supportsReplication && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenPopover(null);
+                                      setLabSource(paperUrlInput || '');
+                                    }}
+                                    className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
+                                  >
+                                    <FlaskConical className="h-3.5 w-3.5" /> 全文与实验复现
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => switchWorkspace('paper')}
+                                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
+                                >
+                                  <BookOpen className="h-3.5 w-3.5" /> 论文工坊
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         </div>
 
                         {caseGallery.length > 0 && (
-                          <>
-                            <span style={{ color: 'var(--dl-border-strong)' }}>·</span>
-                            <button
-                              type="button"
-                              onClick={() => setShowInspiration((v) => !v)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg transition hover:bg-[var(--dl-hover)]"
-                              style={{ color: showInspiration ? 'var(--dl-text)' : 'var(--dl-text-muted)' }}
-                            >
-                              <span>灵感案例</span>
-                              {showInspiration ? (
-                                <ChevronDown className="h-3.5 w-3.5" />
-                              ) : (
-                                <ChevronRight className="h-3.5 w-3.5" />
-                              )}
-                            </button>
-                          </>
+                          <button
+                            type="button"
+                            onClick={() => setShowInspiration((v) => !v)}
+                            className="inline-flex items-center gap-1 h-[24px] px-2 rounded-md transition hover:bg-[var(--dl-hover)]"
+                            style={{ color: showInspiration ? 'var(--dl-text)' : 'var(--dl-text-muted)' }}
+                          >
+                            <span>灵感案例</span>
+                            {showInspiration ? (
+                              <ChevronDown className="h-3 w-3" />
+                            ) : (
+                              <ChevronRight className="h-3 w-3" />
+                            )}
+                          </button>
                         )}
                       </div>
 
-                      {/* First-Use Model-Free Offline Replication Entry (no forced wizard or popup) */}
+                      {/* Focused 660px Hairline Composer */}
+                      {renderComposerCard(false)}
+
+                      {/* Borderless Single-Line Offline Replication Strip */}
                       {supportsReplication && view === 'focused' && (
                         <FirstUseStartCard
                           hasModelKey={Boolean(config?.chat.has_api_key)}
@@ -3929,7 +4231,7 @@ export default function App() {
 
                       {/* Auto-Discovery Exploration Tree Entry (only shown when in Auto-Discovery view) */}
                       {supportsTree && view === 'auto_discovery' && (
-                        <div className="w-full max-w-[820px] mt-6 dl-fade-up">
+                        <div className="w-full mt-5 dl-fade-up">
                           <LazyBoundary label="自主探索树" compact>
                             <Exploration
                               key={treeProject}
@@ -3961,7 +4263,7 @@ export default function App() {
 
                       {/* Optional Collapsible Research Inspiration Drawer (hidden by default for maximum serenity) */}
                       {showInspiration && (
-                        <div className="w-full max-w-[820px] mt-6 space-y-3 dl-fade-up">
+                        <div className="w-full mt-4 space-y-2.5 dl-fade-up">
                           {venues[0] && (
                             <div className="dl-card rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
                               <div className="text-[13.5px] truncate" style={{ color: 'var(--dl-text-secondary)' }}>
@@ -4009,9 +4311,13 @@ export default function App() {
                   <>
                     <div className="relative flex-1 min-h-0 flex flex-col">
                       <div
+                        aria-hidden="true"
+                        className="dl-chat-fade-top pointer-events-none absolute inset-x-0 top-0 h-4 z-10"
+                      />
+                      <div
                         ref={chatScrollRef}
                         onScroll={handleChatScroll}
-                        className="flex-1 overflow-y-auto px-4 sm:px-8 py-6"
+                        className="flex-1 overflow-y-auto px-4 sm:px-8 pt-6 pb-14"
                       >
                         <div className="max-w-[820px] mx-auto">
                           <LazyBoundary label="对话流" compact>
@@ -4040,9 +4346,13 @@ export default function App() {
                               }}
                             />
                           </LazyBoundary>
-                          <div ref={bottomRef} />
+                          <div ref={bottomRef} className="h-2" />
                         </div>
                       </div>
+                      <div
+                        aria-hidden="true"
+                        className="dl-chat-fade-bottom pointer-events-none absolute inset-x-0 bottom-0 h-6 z-10"
+                      />
 
                       {showJumpBottom && (
                         <button
@@ -4058,7 +4368,7 @@ export default function App() {
                       )}
                     </div>
 
-                    <div className="px-4 sm:px-8 pb-5 pt-2 shrink-0">
+                    <div className="px-4 sm:px-8 pb-4 pt-1 shrink-0">
                       {streamDown && (
                         <div className="max-w-[820px] mx-auto mb-2 text-[12.5px] rounded-lg border px-3 py-1.5 dl-status-warn">
                           正在恢复实时任务流连接…
@@ -4069,104 +4379,130 @@ export default function App() {
                   </>
                 )}
               </main>
-
-              {/* Ephemeral Side Chat Drawer (only mounted when open so chunk stays deferred) */}
-              {sideChatOpen && (
-                <LazyBoundary label="侧边快问" compact>
-                  <SideChatDrawer
-                    open={sideChatOpen}
-                    conversationId={activeConv?.id || null}
-                    conversationTitle={activeConv?.title || '新会话'}
-                    config={config}
-                    onClose={() => setSideChatOpen(false)}
-                    onInsertToComposer={(txt) => setInputText((old) => (old ? `${old}\n${txt}` : txt))}
-                    onShowToast={showToast}
-                  />
-                </LazyBoundary>
-              )}
-
-              {/* Lead Multi-Agent & Blind-Review Coordinator Drawer */}
-              {leadDrawerOpen && (
-                <LazyBoundary label="多智能体主控抽屉" compact>
-                  <LeadDrawer
-                    open={leadDrawerOpen}
-                    conversationId={activeConv?.id || null}
-                    conversationTitle={activeConv?.title || '新会话'}
-                    config={config}
-                    cliAgents={cliAgents}
-                    onClose={() => setLeadDrawerOpen(false)}
-                    onOpenChildConversation={(cid) => {
-                      setLeadDrawerOpen(false);
-                      void openConversation(cid);
-                    }}
-                    onInjectReportToComposer={(reportMd) => {
-                      setInputText((old) => (old ? `${old}\n\n${reportMd}` : `请综合以下各子线程与盲审汇报，给出最终收敛结论：\n\n${reportMd}`));
-                      textareaRef.current?.focus();
-                    }}
-                    onRefreshConversations={() => void refreshConversations()}
-                    onShowToast={showToast}
-                  />
-                </LazyBoundary>
-              )}
-
-              {/* Resizable Split-Pane Scientific File Workbench */}
-              {splitOpen && activeConv && (
-                <>
-                  <SplitPaneHandle
-                    orientation="vertical"
-                    ariaLabel="拖拽调整分屏工作台宽度"
-                    valueNow={Math.round(splitRatio * 100)}
-                    valueMin={28}
-                    valueMax={78}
-                    onDragDelta={(delta) => {
-                      const host = workspaceRef.current;
-                      if (!host) return;
-                      const width = host.getBoundingClientRect().width;
-                      if (width <= 0) return;
-                      setSplitRatio((cur) => Math.max(0.28, Math.min(0.78, cur - delta / width)));
-                    }}
-                    onDragEnd={() => {
-                      setSplitRatio((cur) => {
-                        localStorage.setItem(SPLIT_PREF_KEY, String(cur));
-                        return cur;
-                      });
-                    }}
-                    onStep={(delta) => {
-                      const host = workspaceRef.current;
-                      const width = host?.getBoundingClientRect().width || 1200;
-                      setSplitRatio((cur) => {
-                        const next = Math.max(0.28, Math.min(0.78, cur - delta / width));
-                        localStorage.setItem(SPLIT_PREF_KEY, String(next));
-                        return next;
-                      });
-                    }}
-                    onReset={() => {
-                      setSplitRatio(0.48);
-                      localStorage.setItem(SPLIT_PREF_KEY, '0.48');
-                    }}
-                  />
-                  <section
-                    style={{ width: `${Math.round(splitRatio * 100)}%` }}
-                    className="min-w-[360px] max-w-[78%] h-full shrink-0"
-                  >
-                    <LazyBoundary label="科学分屏工作台">
-                      <SplitFileWorkbench
-                        key={activeConv.id}
-                        conversationId={activeConv.id}
-                        selectedPath={selectedFile}
-                        onSelectPath={setSelectedFile}
-                        onClose={() => setSplitOpen(false)}
-                        refreshSignal={fileRefreshSignal}
-                        initialTab={splitTab}
-                      />
-                    </LazyBoundary>
-                  </section>
-                </>
-              )}
             </>
           )}
         </div>
         </ErrorBoundary>
+      </div>
+
+      {/* Right Floating Sibling Drawers & Split Workbench (flush with top of main 42px topbar on desktop; overlay sheet on mobile) */}
+      {(view === 'focused' || view === 'auto_discovery') && sideChatOpen && (
+        <>
+          <div
+            aria-hidden="true"
+            onClick={() => setSideChatOpen(false)}
+            className="md:hidden fixed inset-0 z-30 bg-black/30"
+          />
+          <div className="hidden md:block w-[6px] shrink-0" />
+          <div className="dl-floating-pane fixed inset-y-0 right-0 z-40 max-w-[92vw] md:static md:inset-auto md:z-auto md:max-w-none h-full shrink-0 overflow-hidden [&>aside]:border-l-0 max-md:shadow-2xl">
+            <LazyBoundary label="侧边快问" compact>
+              <SideChatDrawer
+                open={sideChatOpen}
+                conversationId={activeConv?.id || null}
+                conversationTitle={activeConv?.title || '新会话'}
+                config={config}
+                onClose={() => setSideChatOpen(false)}
+                onInsertToComposer={(txt) => setInputText((old) => (old ? `${old}\n${txt}` : txt))}
+                onShowToast={showToast}
+              />
+            </LazyBoundary>
+          </div>
+        </>
+      )}
+
+      {(view === 'focused' || view === 'auto_discovery') && leadDrawerOpen && (
+        <>
+          <div
+            aria-hidden="true"
+            onClick={() => setLeadDrawerOpen(false)}
+            className="md:hidden fixed inset-0 z-30 bg-black/30"
+          />
+          <div className="hidden md:block w-[6px] shrink-0" />
+          <div className="dl-floating-pane fixed inset-y-0 right-0 z-40 max-w-[94vw] md:static md:inset-auto md:z-auto md:max-w-none h-full shrink-0 overflow-hidden [&>aside]:border-l-0 max-md:shadow-2xl">
+            <LazyBoundary label="多智能体主控抽屉" compact>
+              <LeadDrawer
+                open={leadDrawerOpen}
+                conversationId={activeConv?.id || null}
+                conversationTitle={activeConv?.title || '新会话'}
+                config={config}
+                cliAgents={cliAgents}
+                onClose={() => setLeadDrawerOpen(false)}
+                onOpenChildConversation={(cid) => {
+                  setLeadDrawerOpen(false);
+                  void openConversation(cid);
+                }}
+                onInjectReportToComposer={(reportMd) => {
+                  setInputText((old) => (old ? `${old}\n\n${reportMd}` : `请综合以下各子线程与盲审汇报，给出最终收敛结论：\n\n${reportMd}`));
+                  textareaRef.current?.focus();
+                }}
+                onRefreshConversations={() => void refreshConversations()}
+                onShowToast={showToast}
+              />
+            </LazyBoundary>
+          </div>
+        </>
+      )}
+
+      {(view === 'focused' || view === 'auto_discovery') && splitOpen && activeConv && (
+        <>
+          <div
+            aria-hidden="true"
+            onClick={() => setSplitOpen(false)}
+            className="md:hidden fixed inset-0 z-30 bg-black/30"
+          />
+          <div className="hidden md:flex dl-pane-gap shrink-0">
+            <SplitPaneHandle
+              orientation="vertical"
+              ariaLabel="拖拽调整分屏工作台宽度"
+              valueNow={Math.round(splitRatio * 100)}
+              valueMin={28}
+              valueMax={78}
+              onDragDelta={(delta) => {
+                const host = workspaceRef.current;
+                if (!host) return;
+                const width = host.getBoundingClientRect().width;
+                if (width <= 0) return;
+                setSplitRatio((cur) => Math.max(0.28, Math.min(0.78, cur - delta / width)));
+              }}
+              onDragEnd={() => {
+                setSplitRatio((cur) => {
+                  localStorage.setItem(SPLIT_PREF_KEY, String(cur));
+                  return cur;
+                });
+              }}
+              onStep={(delta) => {
+                const host = workspaceRef.current;
+                const width = host?.getBoundingClientRect().width || 1200;
+                setSplitRatio((cur) => {
+                  const next = Math.max(0.28, Math.min(0.78, cur - delta / width));
+                  localStorage.setItem(SPLIT_PREF_KEY, String(next));
+                  return next;
+                });
+              }}
+              onReset={() => {
+                setSplitRatio(0.48);
+                localStorage.setItem(SPLIT_PREF_KEY, '0.48');
+              }}
+            />
+          </div>
+          <section
+            style={{ width: isNarrowViewport ? 'min(94vw, 480px)' : `${Math.round(splitRatio * 100)}%` }}
+            className="dl-floating-pane fixed inset-y-0 right-0 z-40 md:static md:inset-auto md:z-auto md:min-w-[340px] md:max-w-[78%] h-full shrink-0 overflow-hidden max-md:shadow-2xl"
+          >
+            <LazyBoundary label="科学分屏工作台">
+              <SplitFileWorkbench
+                key={activeConv.id}
+                conversationId={activeConv.id}
+                selectedPath={selectedFile}
+                onSelectPath={setSelectedFile}
+                onClose={() => setSplitOpen(false)}
+                refreshSignal={fileRefreshSignal}
+                initialTab={splitTab}
+              />
+            </LazyBoundary>
+          </section>
+        </>
+      )}
       </div>
 
       {/* Global Command Palette (Ctrl+K) */}
@@ -4371,5 +4707,6 @@ export default function App() {
         </div>
       )}
     </div>
+    </WorkspaceChromeProvider>
   );
 }
