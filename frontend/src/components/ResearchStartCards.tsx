@@ -1,9 +1,10 @@
 import React from 'react';
-import { BookOpen, FileCheck2, FlaskConical, Lightbulb } from 'lucide-react';
+import { ArrowRight, BookOpen, FileCheck2, FlaskConical, Lightbulb } from 'lucide-react';
 import type { CanonicalModeId } from '../workflowModes';
 
 interface ResearchStartCardsProps {
   onPick: (mode: CanonicalModeId, prompt: string) => void;
+  onOpenLibrary?: () => void;
   disabled?: boolean;
 }
 
@@ -50,33 +51,48 @@ const START_CARDS: StartCard[] = [
   },
 ];
 
-export const ResearchStartCards: React.FC<ResearchStartCardsProps> = ({ onPick, disabled = false }) => (
+export const ResearchStartCards: React.FC<ResearchStartCardsProps> = ({ onPick, onOpenLibrary, disabled = false }) => (
   <div
     data-testid="research-start-cards"
     className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full"
     aria-label="科研任务快速开始"
   >
     {START_CARDS.map((card) => (
-      <button
+      <div
         key={card.id}
-        type="button"
         data-testid={`research-start-card-${card.id}`}
-        disabled={disabled}
-        onClick={() => onPick(card.id, card.prompt)}
-        className="dl-card rounded-2xl px-3.5 py-3 text-left transition hover:border-[var(--dl-border-strong)] disabled:opacity-50 disabled:cursor-not-allowed"
+        className="dl-card rounded-2xl px-3.5 py-3 text-left transition hover:border-[var(--dl-border-strong)] flex flex-col"
       >
-        <span className="flex items-center gap-2 min-w-0">
-          <span className="shrink-0 flex items-center" style={{ color: 'var(--dl-text-secondary)' }}>
-            {card.icon}
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onPick(card.id, card.prompt)}
+          className="text-left disabled:opacity-50 disabled:cursor-not-allowed w-full"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <span className="shrink-0 flex items-center" style={{ color: 'var(--dl-text-secondary)' }}>
+              {card.icon}
+            </span>
+            <span className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+              {card.title}
+            </span>
           </span>
-          <span className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
-            {card.title}
+          <span className="block mt-1 text-[12px] leading-relaxed" style={{ color: 'var(--dl-text-muted)' }}>
+            {card.description}
           </span>
-        </span>
-        <span className="block mt-1 text-[12px] leading-relaxed" style={{ color: 'var(--dl-text-muted)' }}>
-          {card.description}
-        </span>
-      </button>
+        </button>
+        {card.id === 'literature_research' && onOpenLibrary && (
+          <button
+            type="button"
+            data-testid="research-start-open-library"
+            onClick={onOpenLibrary}
+            className="mt-1.5 self-start inline-flex items-center gap-1 text-[12px] font-medium rounded px-1 py-0.5 hover:bg-[var(--dl-hover)]"
+            style={{ color: 'var(--dl-text-secondary)' }}
+          >
+            先建项目文献库 <ArrowRight className="h-3 w-3" />
+          </button>
+        )}
+      </div>
     ))}
   </div>
 );

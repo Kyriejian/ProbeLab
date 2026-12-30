@@ -7,6 +7,7 @@ import {
   BarChart3,
   Blocks,
   BookOpen,
+  BookMarked,
   Check,
   CheckCircle2,
   CheckSquare,
@@ -67,6 +68,7 @@ import { api } from './api';
 import { ContextRingButton } from './components/ContextRingButton';
 import { FirstUseStartCard } from './components/FirstUseStartCard';
 import { LazyBoundary } from './components/LazyBoundary';
+import { LiteratureLibrary } from './components/LiteratureLibrary';
 import { ReferencePicker } from './components/ReferencePicker';
 import { ResearchStartCards } from './components/ResearchStartCards';
 import {
@@ -1704,7 +1706,9 @@ export default function App() {
   const headerTitle =
     view === 'projects'
       ? '项目证据'
-      : view === 'boards'
+      : view === 'library'
+        ? '文献库'
+        : view === 'boards'
         ? '科研看板'
         : view === 'missions'
           ? '科研冲刺'
@@ -2863,7 +2867,7 @@ export default function App() {
             </div>
           ) : (
             <div className="flex-1 min-h-0 flex flex-col">
-              {/* Band 2A: Four Core Research Entries */}
+              {/* Band 2A: Five Core Research Entries */}
               <nav aria-label="核心导航" className="px-2 pb-1.5 space-y-0.5 shrink-0">
                 <button
                   type="button"
@@ -2888,6 +2892,20 @@ export default function App() {
                       草稿
                     </span>
                   )}
+                </button>
+                <button
+                  type="button"
+                  data-testid="nav-library"
+                  onClick={() => switchWorkspace('library')}
+                  className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-[7px] text-[13px] transition hover:bg-[var(--dl-hover)]"
+                  style={{
+                    color: view === 'library' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                    backgroundColor: view === 'library' ? 'var(--dl-sel)' : undefined,
+                    fontWeight: view === 'library' ? 500 : 400,
+                  }}
+                >
+                  <BookMarked className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />
+                  <span>文献库</span>
                 </button>
                 <button
                   type="button"
@@ -4023,6 +4041,19 @@ export default function App() {
                 />
               </LazyBoundary>
             </div>
+          ) : view === 'library' ? (
+            <div className="flex-1 min-w-0 h-full flex overflow-hidden dl-fade-up">
+              <LiteratureLibrary
+                projectId={activeProjectId}
+                projectName={projects.find((p) => p.id === activeProjectId)?.name}
+                hasModelKey={Boolean(config?.chat.has_api_key)}
+                onOpenSettings={(tab) => {
+                  setSettingsInitialTab((tab as SettingsTab) || 'chat');
+                  setSettingsOpen(true);
+                }}
+                onShowToast={showToast}
+              />
+            </div>
           ) : view === 'replication' ? (
             <div className="flex-1 min-w-0 h-full overflow-hidden dl-fade-up">
               <LazyBoundary label="文献复算">
@@ -4256,6 +4287,16 @@ export default function App() {
                                 </button>
                                 <button
                                   type="button"
+                                  data-testid="home-switch-library"
+                                  onClick={() => switchWorkspace('library')}
+                                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
+                                >
+                                  <span className="flex items-center gap-2">
+                                    <BookMarked className="h-3.5 w-3.5" /> 文献库
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => switchWorkspace('replication')}
                                   className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
                                 >
@@ -4350,6 +4391,7 @@ export default function App() {
                           </div>
                           <ResearchStartCards
                             disabled={disabled}
+                            onOpenLibrary={() => switchWorkspace('library')}
                             onPick={(mode, prompt) => {
                               setWorkflowMode(mode);
                               setInputText(prompt);

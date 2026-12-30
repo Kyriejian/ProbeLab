@@ -69,15 +69,16 @@ MARKETING_PHRASES = (
 # Core sidebar views: (visible label, expected testid/selector, expected visible title hint).
 CORE_VIEWS = (
     ("研究对话", '[data-testid="sidebar-nav-chat"]', ("ProbeLab", "严谨")),
+    ("文献库", '[data-testid="nav-library"]', ("文献库", "自动检索建库")),
     ("文献复现", '[data-testid="sidebar-nav-replication"]', ("文献", "复现")),
     ("论文工坊", '[data-testid="sidebar-nav-paper"]', ("论文",)),
     ("项目证据", '[data-testid="sidebar-nav-projects"]', ("项目", "证据", "知识")),
 )
-# Keep D1-D3 and D4/D5 codes stable; the 4th core entry gets its own code.
-CORE_VIEW_CODES = ("D1", "D2", "D3", "D3b")
+# Keep D1-D3 and D4/D5 codes stable; the extra core entries get their own codes.
+CORE_VIEW_CODES = ("D1", "D2", "D2b", "D3", "D3b")
 
 LABS_STORAGE_KEY = "probelab_experimental_labs"
-EXPECTED_CORE_NAV = ["研究对话", "文献复现", "论文工坊", "项目证据"]
+EXPECTED_CORE_NAV = ["研究对话", "文献库", "文献复现", "论文工坊", "项目证据"]
 EXPECTED_CANONICAL_MODES = ("auto", "literature_research", "gap_hypothesis", "data_experiment", "verify_manuscript")
 EXPECTED_CANONICAL_MODE_NAMES = ("智能默认", "文献深研与综述", "创新点与空白查新", "实验数据与表征分析", "复现核验与论文核查")
 EXPECTED_CORE_SETTINGS_TABS = ["chat", "workspace", "privacy", "appearance"]
@@ -699,7 +700,7 @@ def main() -> int:
             core_nav = sidebar.locator('nav[aria-label="核心导航"] button')
             core_nav_labels = [((core_nav.nth(i).inner_text() or "").strip()) for i in range(core_nav.count())]
             missing_core = [g for g in EXPECTED_CORE_NAV if g not in sidebar_txt]
-            core_nav_ok = len(core_nav_labels) == 4 and all(lbl in core_nav_labels for lbl in EXPECTED_CORE_NAV)
+            core_nav_ok = len(core_nav_labels) == 5 and core_nav_labels == EXPECTED_CORE_NAV
             has_projects_section = "项目与会话" in sidebar_txt
             has_footer_settings = "设置" in sidebar_txt
             dispatch_toggle = sidebar.locator('[data-testid="sidebar-dispatch-toggle"]')
@@ -731,7 +732,7 @@ def main() -> int:
             )
             audit.check(
                 "D0b",
-                "默认侧栏仅保留 4 个核心科研入口（研究对话/文献复现/论文工坊/项目证据），无 看板/冲刺/方案编排/调度台",
+                "默认侧栏仅保留 5 个核心科研入口（研究对话/文献库/文献复现/论文工坊/项目证据），无 看板/冲刺/方案编排/调度台",
                 d0b_ok,
                 f"coreNav={core_nav_labels}, missingCore={missing_core}, projects={has_projects_section}, "
                 f"settings={has_footer_settings}, dispatch={has_footer_dispatch}, studiosToggle={has_studios_toggle}, "
@@ -751,7 +752,7 @@ def main() -> int:
                     page.wait_for_function(
                         """() => {
                             const roots = [...document.querySelectorAll(
-                                'main, [data-testid="project-hub-scroll"], [data-testid="replication-scroll"], [data-testid="home-scroll"], [data-testid="paper-studio"]'
+                                'main, [data-testid="project-hub-scroll"], [data-testid="replication-scroll"], [data-testid="home-scroll"], [data-testid="paper-studio"], [data-testid="literature-library"]'
                             )];
                             return roots.some(r => r.getBoundingClientRect().height >= 200);
                         }""",
@@ -764,7 +765,7 @@ def main() -> int:
                 content_nodes = page.evaluate(
                     """() => {
                         const roots = [...document.querySelectorAll(
-                            'main, [data-testid="project-hub-scroll"], [data-testid="replication-scroll"], [data-testid="home-scroll"], [data-testid="paper-studio"]'
+                            'main, [data-testid="project-hub-scroll"], [data-testid="replication-scroll"], [data-testid="home-scroll"], [data-testid="paper-studio"], [data-testid="literature-library"]'
                         )];
                         return Math.round(Math.max(0, ...roots.map(r => r.getBoundingClientRect().height)));
                     }"""
@@ -791,6 +792,84 @@ def main() -> int:
             audit.check("D4", "设置中心弹窗正常打开且有清晰标题与主内容区",
                         "设置" in settings_text and len(settings_text) > 80,
                         f"dialogTextLen={len(settings_text)}")
+
+            # ---- R2. Round 2 literature library UI (on main backend: graceful 404 degradation) ----
+            page.keyboard.press("Escape")
+            try:
+                settings_dialog.wait_for(state="hidden", timeout=6000)
+            except Exception:
+                pass
+            page.locator('[data-testid="nav-library"]').first.click()
+            page.wait_for_timeout(500)
+            lib_root = page.locator('[data-testid="literature-library"]')
+            lib_root.wait_for(state="visible", timeout=8000)
+            lib_text = lib_root.inner_text() or ""
+            required_actions = (
+                "自动检索建库",
+                "上传本地 PDF",
+                "导出 BibTeX",
+                "从 Zotero 导入（可选）",
+            )
+            missing_actions = [a for a in required_actions if a not in lib_text]
+            has_collect = page.locator('[data-testid="library-collect-input"]').count() > 0
+            has_upload = page.locator('[data-testid="library-upload-btn"]').count() > 0
+            has_empty = page.locator('[data-testid="library-papers-view"]').count() > 0
+            subview_tabs = page.locator('[role="tablist"][aria-label="文献库工作视图"] [role="tab"]')
+            subview_labels = [((subview_tabs.nth(i).inner_text() or "").strip()) for i in range(subview_tabs.count())]
+            missing_subviews = [s for s in ("项目文献列表", "对比矩阵", "全文问答检索") if s not in subview_labels]
+            audit.check(
+                "R2.1",
+                "文献库空态与极简操作栏（自动检索建库 / 上传 PDF / BibTeX / Zotero 可选 / 3 子视图）正常渲染且无未捕获异常",
+                has_collect
+                and has_upload
+                and has_empty
+                and not missing_actions
+                and not missing_subviews
+                and not console_errors
+                and not page_errors,
+                f"missing={missing_actions}, missingSubviews={missing_subviews}, collect={has_collect}, "
+                f"upload={has_upload}, errors={len(console_errors) + len(page_errors)}",
+            )
+
+            # Sub-view switching: matrix + evidence query, no 404 noise on pre-Track-2B backend.
+            page.locator('[role="tab"]', has_text="对比矩阵").first.click()
+            page.wait_for_timeout(220)
+            matrix_view = page.locator('[data-testid="library-matrix-view"]')
+            matrix_ok = matrix_view.count() > 0 and matrix_view.first.is_visible()
+            if matrix_ok:
+                page.locator('[data-testid="library-matrix-columns-btn"]').click()
+                page.wait_for_timeout(160)
+                col_editor = page.locator('[data-testid="library-matrix-column-editor"]')
+                matrix_ok = col_editor.count() > 0 and all(
+                    c in (col_editor.inner_text() or "") for c in ("研究体系/对象", "核心方法/模型", "表征/数据集", "关键性能指标", "主要局限性")
+                )
+            page.locator('[role="tab"]', has_text="全文问答检索").first.click()
+            page.wait_for_timeout(220)
+            query_view = page.locator('[data-testid="library-query-view"]')
+            query_ok = query_view.count() > 0 and query_view.first.is_visible()
+            audit.check(
+                "R2.2",
+                "对比矩阵（默认 5 列可增删）与全文问答检索子视图可切换，且后端未合入时零未捕获异常",
+                matrix_ok and query_ok and not console_errors and not page_errors,
+                f"matrix={matrix_ok}, query={query_ok}, errors={len(console_errors) + len(page_errors)}",
+            )
+
+            # Zotero optional: when backend is absent, show a restrained honest notice, never window.alert.
+            page.locator('[data-testid="library-zotero-btn"]').click()
+            page.wait_for_timeout(220)
+            zotero_notice = page.locator('[data-testid="library-notice"]')
+            zotero_txt = zotero_notice.inner_text() if zotero_notice.count() else ""
+            audit.check(
+                "R2.3",
+                "Zotero 未就绪时以克制提示条诚实说明，不弹原生 alert/confirm",
+                zotero_notice.count() > 0 and "Zotero" in zotero_txt and not native_dialogs_triggered,
+                f"notice={zotero_txt[:120]}, dialogs={native_dialogs_triggered[:2]}",
+            )
+
+            # Back to chat home so subsequent E1.light / labs-toggle checks match the original flow.
+            page.locator('[data-testid="sidebar-nav-chat"]').first.click()
+            page.wait_for_timeout(260)
+            settings_dialog = _open_settings(page)
 
             # ---- R1.3 Default settings surface: 4 tabs + inline model sub-sections ----
             tab_btns = settings_dialog.locator('[data-testid^="settings-tab-"]')
@@ -1130,7 +1209,7 @@ def main() -> int:
             # Also check core views at narrow width. On narrow screens the sidebar is
             # collapsed by default, so open it with the header toggle before each click.
             sidebar_toggle = page.locator('button[aria-label="切换侧边栏"]')
-            for idx, (label, selector, _hints) in enumerate(CORE_VIEWS, start=1):
+            for idx, (label, selector, _hints) in enumerate(CORE_VIEWS):
                 if sidebar_toggle.count() and sidebar_toggle.is_visible():
                     expanded = sidebar_toggle.first.get_attribute("aria-expanded") == "true"
                     if not expanded:
@@ -1147,7 +1226,7 @@ def main() -> int:
                     over_v <= 2,
                     f"{detail_v}, over={over_v}px",
                 )
-                if label in ("项目证据", "文献复现"):
+                if label in ("项目证据", "文献复现", "文献库"):
                     clipped = page.evaluate(
                         """() => {
                             const vw = window.innerWidth;

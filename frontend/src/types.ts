@@ -7,6 +7,7 @@ export type AppView =
   | 'replication'
   | 'brainstorm'
   | 'focused'
+  | 'library'
   | 'paper'
   | 'images'
   | 'skills';
@@ -2394,4 +2395,143 @@ export interface ReplicationCompareResponse {
     component_diffs: { label: string; value_a: number; value_b: number; diff: number; unit?: string; diff_unit?: string }[];
     sensitivity_comparison: { n_a: number; n_b: number; value_a: number; value_b: number; diff: number; unit?: string; diff_unit?: string } | null;
   } | null;
+}
+
+
+// ---- Round 2 Track 2C: Project Literature Library & Page-Level Provenance ----
+
+export interface LibraryPaper {
+  id: string;
+  title: string;
+  authors?: string | string[];
+  year?: number | string | null;
+  journal?: string;
+  venue?: string;
+  doi?: string;
+  citation_count?: number | null;
+  abstract?: string;
+  source_scope?: string;
+  source?: string;
+  local_pdf_path?: string;
+  pdf_path?: string;
+  has_pdf?: boolean;
+  fulltext_status?: string;
+  page_count?: number;
+  chunk_count?: number;
+  added_at?: string;
+  [key: string]: unknown;
+}
+
+export interface LibraryStats {
+  total: number;
+  with_abstract: number;
+  with_fulltext: number;
+  chunk_count: number;
+}
+
+export interface LibraryListResponse {
+  papers: LibraryPaper[];
+  total?: number;
+  stats?: LibraryStats;
+}
+
+export interface LibraryCollectResponse {
+  ok: boolean;
+  added: number;
+  updated: number;
+  pdfs_indexed: number;
+  warnings?: string[];
+  papers?: LibraryPaper[];
+}
+
+export interface LibraryUploadResponse {
+  ok: boolean;
+  paper?: LibraryPaper;
+  error?: string;
+}
+
+export interface LibraryImportZoteroResponse {
+  ok: boolean;
+  zotero_reachable: boolean;
+  imported?: number;
+  error?: string;
+}
+
+export interface LibraryChunk {
+  page_number: number;
+  section?: string;
+  source_scope?: string;
+  text: string;
+}
+
+export interface LibraryChunksResponse {
+  chunks: LibraryChunk[];
+  page_number?: number;
+  total?: number;
+}
+
+export interface LibraryQueryHit {
+  paper_id: string;
+  title: string;
+  year?: number | string | null;
+  doi?: string;
+  page_number?: number;
+  section?: string;
+  quote: string;
+  score?: number;
+  rcs_summary?: string;
+  rcs_score?: number;
+  source_scope?: string;
+}
+
+export interface LibraryQueryResponse {
+  ok: boolean;
+  mode: 'rcs' | 'bm25_only' | string;
+  warning?: string;
+  hits: LibraryQueryHit[];
+  synthesis?: string;
+}
+
+export interface LibraryMatrixCell {
+  value: string;
+  page_number?: number | null;
+  exact_quote?: string;
+  quote_verified?: boolean;
+  match_score?: number;
+  source_scope?: string;
+}
+
+export interface LibraryMatrixRow {
+  paper_id: string;
+  title: string;
+  year?: number | string | null;
+  doi?: string;
+  fulltext_status?: string;
+  cells: Record<string, LibraryMatrixCell>;
+}
+
+export interface LibraryMatrix {
+  id: string;
+  title: string;
+  columns: string[];
+  extraction_mode?: string;
+  requires_model?: boolean;
+  model_error?: string;
+  rows: LibraryMatrixRow[];
+  verification_summary?: {
+    total?: number;
+    verified?: number;
+    abstract_only?: number;
+    unverified?: number;
+    [key: string]: unknown;
+  };
+}
+
+export interface LibraryMatrixResponse {
+  ok?: boolean;
+  matrix: LibraryMatrix;
+}
+
+export interface LibraryMatricesResponse {
+  matrices: LibraryMatrix[];
 }

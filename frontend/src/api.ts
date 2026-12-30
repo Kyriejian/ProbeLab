@@ -27,6 +27,15 @@ import type {
   KnowledgeContextPreview,
   KnowledgeMetabolizeStats,
   LeadStatusResponse,
+  LibraryChunksResponse,
+  LibraryCollectResponse,
+  LibraryImportZoteroResponse,
+  LibraryListResponse,
+  LibraryMatricesResponse,
+  LibraryMatrixResponse,
+  LibraryPaper,
+  LibraryQueryResponse,
+  LibraryUploadResponse,
   LifecycleHookItem,
   McpPresetItem,
   McpServerItem,
@@ -1528,4 +1537,84 @@ export const api = {
     if (runId) params.set('run_id', runId);
     return `/api/projects/${encodeURIComponent(projectId)}/research-runs/${encodeURIComponent(conversationId)}/verification-summary?${params.toString()}`;
   },
+
+  // ---- Round 2 Track 2C: Project Literature Library & Page-Level Provenance ----
+  libraryBase: (projectId: string) => `/api/projects/${encodeURIComponent(projectId)}/library`,
+
+  listLibraryPapers: (projectId: string) =>
+    req<LibraryListResponse>(`/api/projects/${encodeURIComponent(projectId)}/library/papers`),
+
+  collectLibrary: (
+    projectId: string,
+    payload: { query: string; sources?: string[]; limit?: number; auto_fetch_pdf?: boolean; max_pdfs?: number },
+  ) =>
+    req<LibraryCollectResponse>(`/api/projects/${encodeURIComponent(projectId)}/library/collect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  uploadLibraryPdf: (projectId: string, file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return req<LibraryUploadResponse>(`/api/projects/${encodeURIComponent(projectId)}/library/upload-pdf`, {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  importLibraryZotero: (projectId: string) =>
+    req<LibraryImportZoteroResponse>(`/api/projects/${encodeURIComponent(projectId)}/library/import-zotero`, {
+      method: 'POST',
+    }),
+
+  fetchLibraryFulltext: (projectId: string, paperId: string) =>
+    req<{ ok?: boolean; paper?: LibraryPaper; pages?: number; message?: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/library/papers/${encodeURIComponent(paperId)}/fetch-fulltext`,
+      { method: 'POST' },
+    ),
+
+  getLibraryChunks: (projectId: string, paperId: string, page?: number) => {
+    const qs = page && page > 0 ? `?page=${encodeURIComponent(String(page))}` : '';
+    return req<LibraryChunksResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/library/papers/${encodeURIComponent(paperId)}/chunks${qs}`,
+    );
+  },
+
+  libraryPdfUrl: (projectId: string, paperId: string, page?: number) =>
+    `/api/projects/${encodeURIComponent(projectId)}/library/papers/${encodeURIComponent(paperId)}/pdf${
+      page && page > 0 ? `#page=${page}` : ''
+    }`,
+
+  deleteLibraryPaper: (projectId: string, paperId: string) =>
+    req<{ ok?: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/library/papers/${encodeURIComponent(paperId)}`,
+      { method: 'DELETE' },
+    ),
+
+  queryLibrary: (
+    projectId: string,
+    payload: { question: string; top_k?: number; use_rcs?: boolean; paper_ids?: string[] },
+  ) =>
+    req<LibraryQueryResponse>(`/api/projects/${encodeURIComponent(projectId)}/library/query`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  listLibraryMatrices: (projectId: string) =>
+    req<LibraryMatricesResponse>(`/api/projects/${encodeURIComponent(projectId)}/library/matrices`),
+
+  generateLibraryMatrix: (
+    projectId: string,
+    payload: { title?: string; paper_ids?: string[]; columns?: string[] },
+  ) =>
+    req<LibraryMatrixResponse>(`/api/projects/${encodeURIComponent(projectId)}/library/matrices/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  libraryBibtexUrl: (projectId: string) =>
+    `/api/projects/${encodeURIComponent(projectId)}/library/bibtex`,
 };
