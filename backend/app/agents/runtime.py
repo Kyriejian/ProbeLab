@@ -16,7 +16,7 @@ from .. import storage
 from ..config import load_config, resolve_model_profile
 from ..skills.manager import resolve_turn_skills
 from ..sse.bus import ActiveRunState, event_bus
-from .context import compact, history_messages
+from .context import compact_messages, history_messages
 from .research import artifact_events, checkpoint, direct_command, request_execution, search_event
 from .llm_client import ProviderBusy, complete_chat
 from .privacy import is_local_url
@@ -543,7 +543,7 @@ async def execute_conversation_turn(
     # Handle /compact command directly
     if re.match(r"^\s*/compact(?:\s|$)", user_text, re.I):
         user = storage.add_message(conversation_id, "user", user_text)
-        summary_note = compact(existing_msgs)
+        summary_note = compact_messages(existing_msgs)
         msg = storage.add_message(
             conversation_id,
             "assistant",

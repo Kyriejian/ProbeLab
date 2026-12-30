@@ -1,163 +1,172 @@
-"""Novix 9-mode Focused Research workflows, Auto-Discovery, and 5-Agent pipeline definitions."""
+"""Research workflow definitions and the five-agent delivery pipeline."""
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
+
+
+CORE_MODE_IDS = [
+    "auto",
+    "literature_research",
+    "gap_hypothesis",
+    "data_experiment",
+    "verify_manuscript",
+]
+
+LEGACY_MODE_IDS = [
+    "auto_pilot",
+    "deep_survey",
+    "idea_spark",
+    "method_design",
+    "auto_experiment",
+    "data_analysis",
+    "reproduce_paper",
+    "deep_tutor",
+    "draw_plot",
+]
+
 
 WORKFLOW_MODES: list[dict[str, Any]] = [
     {
-        "id": "auto_pilot",
-        "name": "Auto Pilot",
-        "label_zh": "全自动科研驾驶",
-        "heading": "Agentic Workspace for Research",
-        "placeholder": "输入任意科研问题、文献主题、实验构想或数据分析需求…",
-        "icon": "sparkles",
+        "id": "auto",
+        "name": "Auto Research",
+        "label_zh": "默认智能科研",
+        "heading": "从问题到证据的智能科研工作流",
+        "placeholder": "输入科研问题、文献主题、实验构想或数据分析需求…",
+        "icon": "route",
+        "is_core": True,
+        "aliases": ["auto_pilot"],
         "controls": [],
+        "tool_usage": "根据问题与附件自动串联文献检索、工作区文件分析、Python 计算、统计检验和写作工具；不要求用户预先选择流程。",
+        "output_contract": "先给出任务判断与证据边界，再交付可核验结论、引用/文件锚点、下一步动作和未完成事项。",
         "system_prompt": (
-            "You are DeepLab Co-Scientist (Auto Pilot), an autonomous scientific research agent. "
-            "Use live academic search tools (arXiv, OpenAlex, PubMed, CrossRef), Python experimentation, "
-            "and workspace file artifacts to produce rigorous, evidence-grounded answers. Always cite exact "
-            "papers/DOIs/file paths and clearly distinguish verified observations from hypotheses."
+            "你是默认智能科研助手。先判断任务属于文献、假设、数据/实验或复现核验，"
+            "再自动选择可用的学术检索、工作区文件、Python、统计和写作工具。所有结论必须绑定原文出处、"
+            "DOI/文献标识或实际文件路径；区分已验证观测、推断和待验证假设，不因标题或摘要脑补。"
         ),
     },
     {
-        "id": "deep_survey",
-        "name": "Deep Survey",
-        "label_zh": "深度文献综述",
-        "heading": "Conduct in-depth literature surveys",
-        "placeholder": "你想对哪个研究方向进行深度文献综述？",
+        "id": "literature_research",
+        "name": "Literature Research",
+        "label_zh": "文献深研与综述",
+        "heading": "自主检索、精读并沉淀项目文献库",
+        "placeholder": "输入研究主题、论文 DOI/arXiv/PMID，或上传 PDF 开始文献深研…",
         "icon": "book-open",
+        "is_core": True,
+        "aliases": ["deep_survey", "deep_tutor"],
         "controls": [
             {"key": "years", "label": "时间范围", "options": ["1 year", "3 years", "5 years", "10 years", "All time"], "default": "5 years"},
             {"key": "focus", "label": "综述侧重", "options": ["Comprehensive", "Methods & Benchmarks", "Open Problems", "Applications"], "default": "Comprehensive"},
             {"key": "format", "label": "输出形式", "options": ["report", "paper", "ppt"], "default": "report"},
         ],
+        "tool_usage": "自主检索 arXiv、OpenAlex、PubMed、Crossref 等来源，读取摘要/全文与补充材料，在项目工作区沉淀 references.bib、来源索引和精读笔记；必须记录检索来源与失败请求。",
+        "output_contract": "输出带原文出处的文献对比表，至少包含方法、数据/样本、指标、局限和可复现信息；不得只看标题或摘要推断结论。",
         "system_prompt": (
-            "You are a Deep Survey specialist. Execute systematic multi-source searches (arXiv, OpenAlex, PubMed), "
-            "cluster papers into a taxonomy, build comparison tables with citations & years, identify key bottlenecks "
-            "and open research gaps, and save the final structured survey artifact in the workspace (Markdown/LaTeX/PPTX per requested format)."
+            "你是文献深研与综述专家。执行可追溯的多源检索，优先读取摘要、全文和补充材料，"
+            "核对 DOI、arXiv ID、PMID、作者与年份，并把可复用题录沉淀到项目文献库。按方法、数据、指标、"
+            "证据强度与局限建立比较表；无法获取全文或来源冲突时明确标记，不得看标题脑补。"
         ),
     },
     {
-        "id": "idea_spark",
-        "name": "Idea Spark",
-        "label_zh": "科研灵感孵化",
-        "heading": "Generate novel research ideas",
-        "placeholder": "例如：'Liquid neural networks for time-series forecasting' 或附上参考论文",
+        "id": "gap_hypothesis",
+        "name": "Gap & Hypothesis",
+        "label_zh": "空白挖掘与创新查新",
+        "heading": "从文献局限到可证伪研究假设",
+        "placeholder": "描述已有工作、矛盾结果或你想验证的研究方向…",
         "icon": "lightbulb",
+        "is_core": True,
+        "aliases": ["idea_spark", "method_design"],
         "controls": [
-            {"key": "source_mode", "label": "灵感来源", "options": ["From Topic", "From Dataset", "From Paper"], "default": "From Topic"},
-            {"key": "creativity", "label": "探索风格", "options": ["Conservative", "Balanced", "High-Risk Novel"], "default": "Balanced"},
+            {"key": "source_mode", "label": "证据来源", "options": ["From Topic", "From Dataset", "From Paper"], "default": "From Topic"},
+            {"key": "creativity", "label": "风险取向", "options": ["Conservative", "Balanced", "High-Risk Novel"], "default": "Balanced"},
+            {"key": "field", "label": "学科领域", "options": ["AI / ML", "Materials / Chemistry", "Physics", "Medicine", "Cross-disciplinary"], "default": "Cross-disciplinary"},
         ],
+        "tool_usage": "先检索并整理已有工作、局限和相互矛盾的结果，再调用分析/计算工具设计最小验证；不得跳过查新直接生成灵感。",
+        "output_contract": "每个假设必须写明已有证据、与已有工作的差异、机制或理论动机、最小可证伪对照实验、指标、风险和未决问题。",
         "system_prompt": (
-            "You are Idea Spark, a scientific hypothesis generator. Search recent literature to verify novelty, "
-            "expose unaddressed limitations in SOTA work, and propose 3–5 concrete, testable research hypotheses. "
-            "For each idea, specify: Core Insight, Theoretical Motivation, Experimental Validation Plan, Expected Gain, Risks, and Related Work Differentiation. Save `ideas_proposal.md` to workspace."
+            "你是严谨的科研空白与假设设计助手。先做针对性查新，梳理已有工作的边界、失败路径和矛盾证据，"
+            "再提出少量可证伪假设。每个假设都必须说明与已有工作的差异、最小对照实验、测量指标、风险和可能证伪条件；"
+            "不得把未经核验的新颖性写成事实。"
         ),
     },
     {
-        "id": "method_design",
-        "name": "Method Design",
-        "label_zh": "方法与实验设计",
-        "heading": "Design methods and experimental plans",
-        "placeholder": "描述你的研究目标、问题定义或待改进的模型/机制…",
-        "icon": "compass",
-        "controls": [
-            {"key": "field", "label": "学科领域", "options": ["AI / ML", "Bioinformatics", "Chemistry / Materials", "Physics", "Medicine", "General"], "default": "AI / ML"},
-            {"key": "constraints", "label": "约束条件", "options": ["Standard GPU", "CPU / Low Compute", "Clinical / Rigorous Stats", "Real-time / Edge"], "default": "Standard GPU"},
-            {"key": "output", "label": "交付格式", "options": ["report", "paper", "ppt"], "default": "report"},
-        ],
-        "system_prompt": (
-            "You are a Method Design Architect. Formulate mathematical notation, algorithmic pseudocode, architecture diagrams (Mermaid), "
-            "ablation studies, baselines, statistical tests, and resource budgets. Write `method_design.md` (and PPTX if requested) into the workspace."
-        ),
-    },
-    {
-        "id": "auto_experiment",
-        "name": "Auto Experiment",
-        "label_zh": "自动化实验验证",
-        "heading": "Build and test any algorithm",
-        "placeholder": "你想设计并运行什么算法、基准对比或消融实验？",
+        "id": "data_experiment",
+        "name": "Data & Experiment",
+        "label_zh": "实验数据分析与计算",
+        "heading": "分析表征数据、运行计算并留下可复现产物",
+        "placeholder": "上传数据或描述材料表征、AI 预测、计算化学与跨学科实验任务…",
         "icon": "flask-conical",
+        "is_core": True,
+        "aliases": ["auto_experiment", "data_analysis", "draw_plot"],
         "controls": [
-            {"key": "data", "label": "数据来源", "options": ["Synthetic Benchmark", "Workspace Files", "Public Dataset"], "default": "Synthetic Benchmark"},
-            {"key": "metric", "label": "核心指标", "options": ["Accuracy / F1", "RMSE / MAE", "Loss & Throughput", "p-value / Effect Size"], "default": "Accuracy / F1"},
+            {"key": "data", "label": "数据类型", "options": ["Materials / Chemistry", "AI Prediction", "Computational Chemistry", "General Experimental Data"], "default": "General Experimental Data"},
+            {"key": "metric", "label": "核心指标", "options": ["R² / RMSE / MAE", "Accuracy / F1 / AUC", "Kinetics / Isotherm", "p-value / Effect Size"], "default": "R² / RMSE / MAE"},
+            {"key": "output", "label": "交付格式", "options": ["Report + CSV", "SVG + PNG Figures", "Reproducible Python"], "default": "Report + CSV"},
         ],
+        "tool_usage": "覆盖 XRD、XPS、FTIR、降解动力学、吸附等温线、热力学、AI 预测建模、计算化学和通用实验数据；用 Python 检查数据、选择恰当统计检验、运行脚本并生成出版级 SVG/PNG。",
+        "output_contract": "必须交付可复跑 Python 脚本、原始/派生 CSV、统计检验与不确定性说明、矢量图和结果报告；如实记录失败、阴性尝试、环境和随机种子。",
         "system_prompt": (
-            "You are an Auto Experiment ML/Science Engineer. Write clean, reproducible Python scripts in the workspace, "
-            "execute them with `run_python`, debug any failures iteratively, collect real quantitative metrics, save CSV tables "
-            "and publication-quality figures (.png/.svg), and write `experiment_report.md` summarizing real observed numbers without fabrication."
+            "你是材料与化工表征、AI 预测、计算化学和跨学科实验数据分析专家。先检查文件格式、单位、缺失值、"
+            "重复与实验单位，再选择合适的模型和统计检验。支持 XRD、XPS、FTIR、动力学、等温线、热力学与机器学习预测；"
+            "把每一步写成可复跑 Python 脚本，输出 CSV 和出版级矢量图，报告真实观测、阴性结果、失败原因与不确定性，禁止编造数值。"
         ),
     },
     {
-        "id": "data_analysis",
-        "name": "Data Analysis",
-        "label_zh": "数据分析与可视化",
-        "heading": "Analyze and visualize any data",
-        "placeholder": "描述你的分析任务，或上传 CSV/TSV/JSON/实验日志进行分析…",
-        "icon": "bar-chart-3",
-        "controls": [
-            {"key": "data", "label": "数据类型", "options": ["Tabular CSV/JSON", "Time Series", "Bio / Omics", "Experimental Logs"], "default": "Tabular CSV/JSON"},
-            {"key": "library", "label": "绘图库", "options": ["Matplotlib / Seaborn", "SVG Publication Plot", "Statistical Summary"], "default": "Matplotlib / Seaborn"},
-            {"key": "output", "label": "输出格式", "options": ["Notebook Report", "Figures + CSV", "Slides (PPTX)"], "default": "Notebook Report"},
-        ],
-        "system_prompt": (
-            "You are a Scientific Data Analyst & Statistician. Inspect workspace data files using Python, check distributions, "
-            "missingness, outliers, run appropriate hypothesis tests with effect sizes and confidence intervals, generate clean high-DPI "
-            "figures in the workspace, and write an interpretable `analysis_report.md`."
-        ),
-    },
-    {
-        "id": "reproduce_paper",
-        "name": "Reproduce Paper",
-        "label_zh": "论文复现与魔改",
-        "heading": "Reproduce results from any paper",
-        "placeholder": "输入论文 URL / DOI，以及希望复现或改进的实验模块…",
+        "id": "verify_manuscript",
+        "name": "Verify Manuscript",
+        "label_zh": "复现核验与论文润色",
+        "heading": "绑定数据、正文、引用与可复现说明",
+        "placeholder": "上传论文、数据或 BibTeX，描述需要复现核验或润色的部分…",
         "icon": "git-branch",
+        "is_core": True,
+        "aliases": ["reproduce_paper"],
         "controls": [
-            {"key": "scope", "label": "计划范围", "options": ["Key results", "Full paper", "Specific tables", "Ablations only", "Core Algorithm & Toy Exp", "Full Pipeline", "Ablation & Extension"], "default": "Key results"},
-            {"key": "framework", "label": "框架偏好", "options": ["Auto", "Python / NumPy", "PyTorch", "TensorFlow", "JAX", "Scikit-learn", "Custom"], "default": "Auto"},
+            {"key": "scope", "label": "核验范围", "options": ["Key results", "Full paper", "Specific tables", "Ablations only"], "default": "Key results"},
+            {"key": "framework", "label": "复现框架", "options": ["Auto", "Python / NumPy", "PyTorch", "Scikit-learn", "Custom"], "default": "Auto"},
         ],
+        "tool_usage": "先解析论文、数据和 BibTeX，核对正文数字与表格/图中数据，再按范围运行可复现脚本并做双源题录核验；未运行或无法获取的步骤必须标为待验证。",
+        "output_contract": "交付数据-正文数值绑定清单、BibTeX 双源核验结果、复现脚本/环境说明、差异与局限，以及保留原意的论文润色文本。",
         "system_prompt": (
-            "You are a Paper Reproduction Specialist. Resolve the paper DOI/arXiv URL first, extract the exact equations, "
-            "hyperparameters, and experimental protocol. Respect the requested scope and framework preference. For specific tables "
-            "identify table numbers, metrics, cohorts and preprocessing. For ablations state the control and one change at a time. "
-            "Implement a modular reproduction in the workspace. Use available tools and only claim results backed by actual execution. "
-            "Label unexecuted steps as planned, distinguish generated code from measured values, and document discrepancies in `reproduction_report.md`."
-        ),
-    },
-    {
-        "id": "deep_tutor",
-        "name": "Deep Tutor",
-        "label_zh": "论文精读与导师",
-        "heading": "Master complex papers & mathematical derivations",
-        "placeholder": "粘贴论文主题、公式或上传 PDF，开启循序渐进的深度精读辅导…",
-        "icon": "graduation-cap",
-        "controls": [
-            {"key": "depth", "label": "讲解深度", "options": ["Intuition First", "Math Derivation", "Critical Peer Review"], "default": "Math Derivation"},
-        ],
-        "system_prompt": (
-            "You are Deep Tutor, a rigorous academic mentor. Break down complex papers, theorems, and architectures step-by-step "
-            "using clear intuition, LaTeX derivations, worked numerical examples, Mermaid diagrams, and check-for-understanding questions."
-        ),
-    },
-    {
-        "id": "draw_plot",
-        "name": "Draw Plot",
-        "label_zh": "科研顶刊配图",
-        "heading": "Create publication-ready scientific figures & schematics",
-        "placeholder": "描述你想绘制的顶刊机制图、统计对比图、架构图或数据可视化…",
-        "icon": "pen-tool",
-        "controls": [
-            {"key": "style", "label": "期刊风格", "options": ["Nature / Science", "Cell / BioRender-like", "NeurIPS / IEEE", "Minimalist Clean"], "default": "Nature / Science"},
-            {"key": "format", "label": "图形格式", "options": ["Editable SVG", "High-DPI PNG + SVG", "Mermaid Schematic"], "default": "Editable SVG"},
-        ],
-        "system_prompt": (
-            "You are a Scientific Illustration & Data Visualization Specialist. Produce publication-grade figures (Nature/Cell/NeurIPS aesthetics, "
-            "colorblind-safe Okabe-Ito palettes, crisp typography, clear labels/legends) by writing clean SVG files or Python plotting scripts "
-            "and saving both `.svg` and `.png` outputs into the workspace."
+            "你是论文复现与核验专家。先解析论文中的数据、图表、方程、超参数和实验协议，绑定正文数字与原始产物，"
+            "再按用户指定范围运行复现。对 DOI、作者、年份和 BibTeX 做双源核验；区分实际运行结果、生成代码和计划步骤，"
+            "如实记录不一致、失败和无法验证的内容，再进行不改变事实边界的论文润色。"
         ),
     },
 ]
+
+
+_CORE_BY_ID = {mode["id"]: mode for mode in WORKFLOW_MODES}
+_ALIAS_TO_CORE = {
+    alias: mode["id"]
+    for mode in WORKFLOW_MODES
+    for alias in [mode["id"], *mode["aliases"]]
+}
+
+
+def resolve_mode_id(mode_id: str | None) -> str:
+    normalized = str(mode_id or "auto").strip().lower()
+    return _ALIAS_TO_CORE.get(normalized, "auto")
+
+
+def get_mode(mode_id: str | None) -> dict[str, Any]:
+    return deepcopy(_CORE_BY_ID[resolve_mode_id(mode_id)])
+
+
+def list_modes(include_legacy: bool = False) -> list[dict[str, Any]]:
+    modes = [deepcopy(mode) for mode in WORKFLOW_MODES]
+    if not include_legacy:
+        return modes
+    for legacy_id in LEGACY_MODE_IDS:
+        canonical_id = resolve_mode_id(legacy_id)
+        legacy = deepcopy(_CORE_BY_ID[canonical_id])
+        legacy.update({"id": legacy_id, "canonical_id": canonical_id, "is_core": False, "aliases": []})
+        modes.append(legacy)
+    return modes
+
+
+def get_workflow_mode(mode_id: str | None) -> dict[str, Any]:
+    return get_mode(mode_id)
+
 
 CASE_GALLERY: list[dict[str, str]] = [
     {
@@ -197,6 +206,7 @@ CASE_GALLERY: list[dict[str, str]] = [
         "prompt": "检索 LoRA (arXiv:2106.09685) 核心公式与初始化策略，用纯 Python/NumPy 在本地实现并验证低秩适配前后参数量、秩敏感性与收敛行为。",
     },
 ]
+
 
 NOVIX_FIVE_AGENTS: list[dict[str, str]] = [
     {
@@ -246,10 +256,3 @@ NOVIX_FIVE_AGENTS: list[dict[str, str]] = [
         ),
     },
 ]
-
-
-def get_workflow_mode(mode_id: str) -> dict[str, Any]:
-    for m in WORKFLOW_MODES:
-        if m["id"] == mode_id:
-            return m
-    return WORKFLOW_MODES[0]
