@@ -856,8 +856,8 @@ def main() -> int:
 
             # Zotero optional: when backend is absent, show a restrained honest notice, never window.alert.
             page.locator('[data-testid="library-zotero-btn"]').click()
-            page.wait_for_timeout(220)
             zotero_notice = page.locator('[data-testid="library-notice"]')
+            zotero_notice.wait_for(state="visible", timeout=5000)
             zotero_txt = zotero_notice.inner_text() if zotero_notice.count() else ""
             audit.check(
                 "R2.3",
