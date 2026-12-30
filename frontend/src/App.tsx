@@ -68,6 +68,7 @@ import { ContextRingButton } from './components/ContextRingButton';
 import { FirstUseStartCard } from './components/FirstUseStartCard';
 import { LazyBoundary } from './components/LazyBoundary';
 import { ReferencePicker } from './components/ReferencePicker';
+import { ResearchStartCards } from './components/ResearchStartCards';
 import {
   Badge,
   ErrorBoundary,
@@ -82,6 +83,7 @@ import type { LoopOptions } from './components/ResearchLoop';
 import { CliKindGlyph, RuntimeModelPicker, type ActiveRuntimeSelection } from './components/RuntimeModelPicker';
 import type { SettingsTab } from './components/SettingsModal';
 import { SplashIntro } from './components/SplashIntro';
+import { useLabsEnabled } from './labs';
 import {
   DEFAULT_APPEARANCE,
   applyAppearanceToDOM,
@@ -90,6 +92,12 @@ import {
   saveStoredAppearance,
   type ThemeMode,
 } from './theme';
+import {
+  CANONICAL_WORKFLOW_MODES,
+  canonicalModeId,
+  resolveBackendModeId,
+  type CanonicalModeId,
+} from './workflowModes';
 import type {
   AppView,
   AppearanceSettings,
@@ -213,6 +221,23 @@ const STUDIO_VIEWS = new Set<AppView>([
   'skills',
   'auto_discovery',
 ]);
+// Heavy software-engineering orchestration views hidden behind the "实验室 / 高级编排功能" toggle.
+const ADVANCED_VIEWS = new Set<AppView>([
+  'boards',
+  'missions',
+  'plans',
+  'brainstorm',
+  'images',
+  'skills',
+  'auto_discovery',
+]);
+const CANONICAL_MODE_ICONS: Record<string, React.ReactNode> = {
+  sparkles: <SlidersHorizontal className="h-4 w-4" />,
+  'book-open': <BookOpen className="h-4 w-4" />,
+  lightbulb: <Lightbulb className="h-4 w-4" />,
+  'flask-conical': <FlaskConical className="h-4 w-4" />,
+  'file-check': <FileCheck2 className="h-4 w-4" />,
+};
 
 type NavEntry = { view: AppView; convId: string | null };
 
@@ -328,6 +353,8 @@ export default function App() {
   const [isDark, setIsDark] = useState(() => applyAppearanceToDOM(initialTheme.mode, initialTheme.appearance));
   const [splashVisible, setSplashVisible] = useState(() => Boolean(initialTheme.appearance.splash_enabled));
   const splashMountTimeRef = useRef<number>(Date.now());
+  // Round 1: "实验室 / 高级编排功能" toggle (default off, persisted in localStorage)
+  const [labsEnabled, setLabsEnabled] = useLabsEnabled();
 
   // Navigation & shell state
   const [isNarrowViewport, setIsNarrowViewport] = useState(() => window.innerWidth < SIDEBAR_NARROW_BREAKPOINT);
@@ -470,7 +497,7 @@ export default function App() {
   const [appVersion, setAppVersion] = useState('1.1.0');
 
   // Composer state
-  const [workflowMode, setWorkflowMode] = useState('auto_pilot');
+  const [workflowMode, setWorkflowMode] = useState<CanonicalModeId>('auto');
   const [modeParams, setModeParams] = useState<Record<string, string>>({});
   const [paperUrlInput, setPaperUrlInput] = useState('');
   const [inputText, setInputTextState] = useState('');
@@ -660,6 +687,7 @@ export default function App() {
       } else if (e.key === 'Escape' && isNarrowViewport && sidebarOpen) {
         setSidebarOpen(false);
       } else if (mod && e.shiftKey && !e.altKey && k === 'a') {
+        if (!labsEnabled) return;
         e.preventDefault();
         setSidebarOpen(true);
         setSidebarMode((m) => (m === 'research' ? 'dispatch' : 'research'));
@@ -699,7 +727,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeConv, view, splitOpen, splitTab, openSplitWorkbench, isNarrowViewport, sidebarOpen, setUserSidebarOpen]);
+  }, [activeConv, view, splitOpen, splitTab, openSplitWorkbench, isNarrowViewport, sidebarOpen, setUserSidebarOpen, labsEnabled]);
 
   // Click outside composer/popover/conv menu closes popovers
   useEffect(() => {
@@ -813,10 +841,16 @@ export default function App() {
     refreshConversations().catch(() => {});
   }, [refreshConversations]);
 
+  // Resolve canonical research mode -> backend-known mode id at the API boundary
+  const backendModeId = useCallback(
+    (mode: CanonicalModeId | string) => resolveBackendModeId(mode, workflowModes),
+    [workflowModes],
+  );
+
   // Sync mode default params when workflowMode changes
   const activeModeObj = useMemo(
-    () => workflowModes.find((m) => m.id === workflowMode) || workflowModes[0],
-    [workflowModes, workflowMode],
+    () => workflowModes.find((m) => m.id === backendModeId(workflowMode)) || workflowModes[0],
+    [workflowModes, workflowMode, backendModeId],
   );
 
   useEffect(() => {
@@ -860,7 +894,7 @@ export default function App() {
       setActiveProjectId(res.conversation.project_id || 'default');
       setMessages(res.messages);
       setIsRunning(Boolean(res.conversation.running));
-      setWorkflowMode(res.conversation.workflow_mode || 'auto_pilot');
+      setWorkflowMode(canonicalModeId(res.conversation.workflow_mode || 'auto_pilot'));
       setExecutionStyle(res.conversation.execution_style || 'auto');
       const last = [...res.messages].reverse().find((msg) => msg.role === 'user' && msg.metadata.mode_params);
       setCandidate(undefined);
@@ -988,7 +1022,11 @@ export default function App() {
   }, [activeConv?.id]);
 
   const startNewTask = useCallback(
-    (targetView: AppView = 'focused', modeId = 'auto_pilot', projectIdOverride?: string) => {
+    (targetView: AppView = 'focused', modeId: CanonicalModeId | string = 'auto', projectIdOverride?: string) => {
+      if (!labsEnabled && ADVANCED_VIEWS.has(targetView)) {
+        showToast('该功能属于实验室高级编排，可在 设置 › 外观与偏好 中开启「实验室 / 高级编排功能」');
+        return;
+      }
       session.current++;
       const targetPid = normalizeProjectId(projectIdOverride ?? activeProjectId);
       const chatMode: 'focused' | 'auto_discovery' = targetView === 'auto_discovery' ? 'auto_discovery' : 'focused';
@@ -1013,7 +1051,7 @@ export default function App() {
       setOpenPopover(null);
       pushNavHistory({ view: targetView, convId: null });
       setView(targetView);
-      setWorkflowMode(modeId);
+      setWorkflowMode(canonicalModeId(modeId));
       setLoopOptions(initialOptions);
       setChecks([]);
       setCandidate(undefined);
@@ -1024,7 +1062,7 @@ export default function App() {
         setSidebarOpen(false);
       }
     },
-    [activeProjectId, switchDraftContext, pushNavHistory],
+    [activeProjectId, switchDraftContext, pushNavHistory, labsEnabled, showToast],
   );
 
   const selectProject = useCallback(
@@ -1064,6 +1102,10 @@ export default function App() {
   const switchWorkspace = useCallback(
     (next: AppView) => {
       setOpenPopover(null);
+      if (!labsEnabled && ADVANCED_VIEWS.has(next)) {
+        showToast('该功能属于实验室高级编排，可在 设置 › 外观与偏好 中开启「实验室 / 高级编排功能」');
+        return;
+      }
       if (next !== 'focused' && next !== 'auto_discovery') {
         setSideChatOpen(false);
         setLeadDrawerOpen(false);
@@ -1090,8 +1132,16 @@ export default function App() {
       });
       setView(next);
     },
-    [activeConv, activeProjectId, startNewTask, switchDraftContext, pushNavHistory],
+    [activeConv, activeProjectId, startNewTask, switchDraftContext, pushNavHistory, labsEnabled, showToast],
   );
+
+  // When the labs toggle is turned off, quietly fall back to the core research surface
+  useEffect(() => {
+    if (labsEnabled) return;
+    if (ADVANCED_VIEWS.has(view)) setView('focused');
+    setSidebarMode((m) => (m === 'dispatch' ? 'research' : m));
+    setLeadDrawerOpen(false);
+  }, [labsEnabled, view]);
 
   const applyNavEntry = useCallback(
     async (entry: NavEntry) => {
@@ -1130,7 +1180,7 @@ export default function App() {
   useEffect(() => {
     goBackRef.current = goBack;
     goForwardRef.current = goForward;
-    newTaskShortcutRef.current = () => startNewTask('focused', 'auto_pilot');
+    newTaskShortcutRef.current = () => startNewTask('focused', 'auto');
   }, [goBack, goForward, startNewTask]);
 
   const ensureConversation = async (): Promise<ConversationItem> => {
@@ -1139,11 +1189,11 @@ export default function App() {
     const res = await api.createConversation({
       project_id: activeProjectId === 'all' ? 'default' : activeProjectId,
       workspace_mode: view === 'auto_discovery' ? 'auto_discovery' : 'focused',
-      workflow_mode: workflowMode,
+      workflow_mode: backendModeId(workflowMode),
       model: modelOverride.trim(),
-      execution_style: executionStyle,
-      topology: view === 'auto_discovery' ? 'novix_5_agent' : topology,
-      compute_target: computeTarget,
+      execution_style: labsEnabled ? executionStyle : 'auto',
+      topology: labsEnabled ? (view === 'auto_discovery' ? 'novix_5_agent' : topology) : 'single',
+      compute_target: labsEnabled ? computeTarget : 'cpu',
     });
     if (current !== session.current) throw new Error('已切换会话');
     const oldKey = currentDraftKeyRef.current;
@@ -1179,9 +1229,12 @@ export default function App() {
     }
   };
 
-  const isDiscovery = view === 'auto_discovery' || (topology === 'novix_5_agent' && executionStyle !== 'loop');
-  const master = scheduling && topology === 'master_worker' && executionStyle !== 'loop' && !isDiscovery;
-  const researchEnabled = activeConv?.workspace_mode !== 'paper' && (isDiscovery || executionStyle === 'loop' || master);
+  const isDiscovery =
+    labsEnabled && (view === 'auto_discovery' || (topology === 'novix_5_agent' && executionStyle !== 'loop'));
+  const master =
+    labsEnabled && scheduling && topology === 'master_worker' && executionStyle !== 'loop' && !isDiscovery;
+  const researchEnabled =
+    labsEnabled && activeConv?.workspace_mode !== 'paper' && (isDiscovery || executionStyle === 'loop' || master);
   const callLimit = Math.max(1, Math.min(160, config?.chat.max_turns ?? 40));
   const treeProject = activeConv?.project_id || (activeProjectId === 'all' ? 'default' : activeProjectId);
 
@@ -1242,8 +1295,15 @@ export default function App() {
       const seed = raw.replace(/^\/brainstorm\s*/i, '').trim();
       setInputText('');
       setOpenPopover(null);
-      if (seed) setBrainstormSeed(seed);
-      setView('brainstorm');
+      if (labsEnabled) {
+        if (seed) setBrainstormSeed(seed);
+        setView('brainstorm');
+        return;
+      }
+      // Labs off: route the slash command into the research-first "创新查新" chat mode
+      setWorkflowMode('gap_hypothesis');
+      if (seed) setInputText(seed);
+      showToast('已切换为「创新查新」研究模式；如需头脑风暴工作台，可在 设置 › 外观与偏好 开启实验室功能');
       return;
     }
     if (instance === 'legacy' && /^\/(search|analyze|compact)(\s|$)/i.test(raw)) {
@@ -1251,7 +1311,7 @@ export default function App() {
       return;
     }
     const baseText =
-      !raw.startsWith('/') && (overrideMode || workflowMode) === 'reproduce_paper' && paperUrlInput.trim()
+      !raw.startsWith('/') && canonicalModeId(overrideMode || workflowMode) === 'verify_manuscript' && paperUrlInput.trim()
         ? `目标论文 URL/DOI：${paperUrlInput.trim()}\n\n${raw || '请解析该论文核心方法并在本地复现关键实验与指标。'}`
         : raw;
     const refTokens =
@@ -1283,14 +1343,14 @@ export default function App() {
     setOpenPopover(null);
 
     try {
-      const chosenMode = overrideMode || workflowMode;
+      const chosenMode = backendModeId(overrideMode || workflowMode);
       const initial = await ensureConversation();
       if (current !== session.current) return;
       const { conversation: conv } = await api.updateConversation(initial.id, {
         workflow_mode: chosenMode,
-        execution_style: executionStyle,
-        topology: view === 'auto_discovery' ? 'novix_5_agent' : topology,
-        compute_target: computeTarget,
+        execution_style: labsEnabled ? executionStyle : 'auto',
+        topology: labsEnabled ? (view === 'auto_discovery' ? 'novix_5_agent' : topology) : 'single',
+        compute_target: labsEnabled ? computeTarget : 'cpu',
         model: modelOverride.trim(),
       });
       if (current !== session.current) return;
@@ -1421,7 +1481,7 @@ export default function App() {
       useWorktree: false,
     });
     setRoundtableEnabled(false);
-    startNewTask('focused', 'auto_pilot');
+    startNewTask('focused', 'auto');
     showToast(`已切换至 ${target?.name || cliId}，直接输入科研指令即可启动`);
     window.setTimeout(() => textareaRef.current?.focus(), 60);
   };
@@ -1446,7 +1506,7 @@ export default function App() {
         title: `${venue.short_name} · ${action === 'draft' ? '论文起草' : '会议改排'}`,
         project_id: activeProjectId === 'all' ? 'default' : activeProjectId,
         workspace_mode: 'paper',
-        workflow_mode: 'auto_pilot',
+        workflow_mode: backendModeId('auto'),
         execution_style: 'loop',
         topology: 'novix_5_agent',
         compute_target: computeTarget,
@@ -1465,7 +1525,7 @@ export default function App() {
       setAttachments([]);
       lastChatViewRef.current = 'focused';
       switchDraftContext(`conv:${conv.id}`, '');
-      setWorkflowMode('auto_pilot');
+      setWorkflowMode('auto');
       setActiveConv(conv);
       setMessages([]);
       setView('focused');
@@ -1505,7 +1565,7 @@ export default function App() {
       setExpandedProjects((e) => ({ ...e, [res.project.id]: true }));
       if (!stayInView) {
         setActiveProjectId(res.project.id);
-        startNewTask('focused', 'auto_pilot', res.project.id);
+        startNewTask('focused', 'auto', res.project.id);
       } else {
         selectProject(res.project.id);
       }
@@ -1613,7 +1673,10 @@ export default function App() {
                 ? '执行'
                 : effortDisplay;
 
-  const modeTriggerLabel = workflowMode === 'auto_pilot' ? '默认' : activeModeObj?.label_zh || '默认';
+  const modeTriggerLabel =
+    workflowMode === 'auto'
+      ? '智能默认'
+      : CANONICAL_WORKFLOW_MODES.find((m) => m.id === workflowMode)?.label || '智能默认';
 
   const filteredSkills = useMemo(
     () =>
@@ -1628,17 +1691,19 @@ export default function App() {
   const slashCommands = useMemo(() => {
     if (slashQuery === null) return [];
     const base = [
-      { cmd: '/brainstorm ', label: '科研头脑风暴', desc: '进入假说发散、审稿对抗与 brainstorm.md 孵化工作台' },
+      ...(labsEnabled
+        ? [{ cmd: '/brainstorm ', label: '科研头脑风暴', desc: '进入假说发散、审稿对抗与 brainstorm.md 孵化工作台' }]
+        : []),
       { cmd: '/search ', label: '公开文献检索', desc: '直接检索 OpenAlex / arXiv / PubMed / Crossref（免密钥）' },
       { cmd: '/analyze', label: '本地数据统计', desc: '对已上传的 CSV / TSV 执行本地描述统计（免密钥）' },
       { cmd: '/compact', label: '压缩上下文', desc: '总结当前对话释放上下文窗口' },
     ];
     return base.filter((c) => c.cmd.toLowerCase().includes(slashQuery) || c.label.includes(slashQuery));
-  }, [slashQuery]);
+  }, [slashQuery, labsEnabled]);
 
   const headerTitle =
     view === 'projects'
-      ? '项目总控'
+      ? '项目证据'
       : view === 'boards'
         ? '科研看板'
         : view === 'missions'
@@ -1646,7 +1711,7 @@ export default function App() {
           : view === 'plans'
             ? '方案编排'
             : view === 'replication'
-              ? '文献复算'
+              ? '文献复现'
               : view === 'brainstorm'
               ? '头脑风暴'
               : view === 'paper'
@@ -1657,7 +1722,9 @@ export default function App() {
                     ? '技能中心'
                     : activeConv?.title || (view === 'auto_discovery' ? '自主探索' : '新会话');
 
-  const canSubmit = !disabled && (Boolean(inputText.trim()) || (workflowMode === 'reproduce_paper' && Boolean(paperUrlInput.trim())));
+  const canSubmit =
+    !disabled &&
+    (Boolean(inputText.trim()) || (workflowMode === 'verify_manuscript' && Boolean(paperUrlInput.trim())));
 
   // Reusable flat hairline composer card (used on Home Hero 660px & Bottom of Active Chat 820px)
   const renderComposerCard = (compact: boolean) => (
@@ -1766,8 +1833,8 @@ export default function App() {
           selectedSkills.length > 0 ||
           attachments.length > 0 ||
           candidate?.project === treeProject ||
-          workflowMode === 'reproduce_paper' ||
-          (activeModeObj && activeModeObj.controls.length > 0 && workflowMode !== 'auto_pilot')) && (
+          workflowMode === 'verify_manuscript' ||
+          (activeModeObj && activeModeObj.controls.length > 0 && workflowMode !== 'auto')) && (
           <div className="flex flex-wrap items-center gap-1.5 pb-2.5">
             {selectedRefs.map((ref) => (
               <span
@@ -1865,7 +1932,7 @@ export default function App() {
               </span>
             ))}
             {activeModeObj &&
-              workflowMode !== 'auto_pilot' &&
+              workflowMode !== 'auto' &&
               activeModeObj.controls.map((ctrl) => (
                 <label
                   key={ctrl.key}
@@ -1891,7 +1958,7 @@ export default function App() {
                   </select>
                 </label>
               ))}
-            {workflowMode === 'reproduce_paper' && (
+            {workflowMode === 'verify_manuscript' && (
               <input
                 value={paperUrlInput}
                 onChange={(e) => setPaperUrlInput(e.target.value)}
@@ -1954,7 +2021,7 @@ export default function App() {
           placeholder={
             isRunning
               ? '任务运行中：可输入新指令点击「纠偏」即时注入，或回车「排队」…'
-              : workflowMode === 'auto_pilot'
+              : workflowMode === 'auto'
                 ? compact
                   ? '继续追问，/ 命令，@ 引用知识卡/文件/论文/技能'
                   : '随便问点什么，/ 命令，@ 引用科研对象'
@@ -2130,20 +2197,22 @@ export default function App() {
               )}
             </div>
 
-            {/* Workflow Mode Selector ("默认") */}
+            {/* Workflow Mode Selector (5 canonical research modes) */}
             <div className="relative shrink-0">
               <button
                 type="button"
+                data-testid="composer-mode-btn"
+                aria-label={`科研工作流模式：${modeTriggerLabel}`}
                 onClick={() => setOpenPopover((cur) => (cur === 'mode' ? null : 'mode'))}
                 className="h-7 inline-flex items-center gap-1 rounded-lg px-2 text-[12.5px] whitespace-nowrap shrink-0 transition hover:bg-[var(--dl-hover)]"
                 style={{
-                  color: workflowMode === 'auto_pilot' ? 'var(--dl-text-secondary)' : 'var(--dl-text)',
-                  background: workflowMode === 'auto_pilot' ? 'transparent' : 'var(--dl-accent-soft)',
-                  fontWeight: workflowMode === 'auto_pilot' ? 400 : 500,
+                  color: workflowMode === 'auto' ? 'var(--dl-text-secondary)' : 'var(--dl-text)',
+                  background: workflowMode === 'auto' ? 'transparent' : 'var(--dl-accent-soft)',
+                  fontWeight: workflowMode === 'auto' ? 400 : 500,
                 }}
               >
                 <span>{modeTriggerLabel}</span>
-                {workflowMode !== 'auto_pilot' && <ChevronDown className="h-3 w-3 opacity-70" />}
+                <ChevronDown className="h-3 w-3 opacity-70" />
               </button>
 
               {openPopover === 'mode' && (
@@ -2156,12 +2225,13 @@ export default function App() {
                     科研工作流模式
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
-                    {workflowModes.map((m) => {
+                    {CANONICAL_WORKFLOW_MODES.map((m) => {
                       const active = workflowMode === m.id;
                       return (
                         <button
                           key={m.id}
                           type="button"
+                          data-testid={`composer-mode-option-${m.id}`}
                           onClick={() => {
                             setWorkflowMode(m.id);
                             setOpenPopover(null);
@@ -2172,14 +2242,14 @@ export default function App() {
                           }}
                         >
                           <span style={{ color: active ? 'var(--dl-accent)' : 'var(--dl-text-secondary)' }}>
-                            {MODE_ICONS[m.icon] || <SlidersHorizontal className="h-4 w-4" />}
+                            {CANONICAL_MODE_ICONS[m.icon] || <SlidersHorizontal className="h-4 w-4" />}
                           </span>
                           <div className="min-w-0 flex-1">
                             <div className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
-                              {m.id === 'auto_pilot' ? '默认 · 智能科研' : m.label_zh}
+                              {m.name}
                             </div>
                             <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
-                              {m.name}
+                              {m.description}
                             </div>
                           </div>
                           {active && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-accent)' }} />}
@@ -2262,9 +2332,9 @@ export default function App() {
             {/* Compact Advanced Parameters Popover Button with non-default count badge */}
             {(() => {
               const nonDefaultCount =
-                (executionStyle !== 'auto' ? 1 : 0) +
-                (topology !== 'single' ? 1 : 0) +
-                (computeTarget !== 'cpu' ? 1 : 0) +
+                (labsEnabled && executionStyle !== 'auto' ? 1 : 0) +
+                (labsEnabled && topology !== 'single' ? 1 : 0) +
+                (labsEnabled && computeTarget !== 'cpu' ? 1 : 0) +
                 (runtimeSelection.kind === 'cli' && runtimeSelection.useWorktree ? 1 : 0) +
                 (sources.length !== 4 ? 1 : 0);
               return (
@@ -2284,7 +2354,7 @@ export default function App() {
                           ? 'var(--dl-hover)'
                           : 'transparent',
                     }}
-                    title="执行深度、拓扑结构、算力设备、文献库与隔离选项"
+                    title={labsEnabled ? '执行深度、拓扑结构、算力设备、文献库与隔离选项' : '文献库与运行选项'}
                   >
                     <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
                     <span className="hidden sm:inline dl-tabular">
@@ -2301,71 +2371,75 @@ export default function App() {
                     compact ? 'bottom-10' : 'top-10'
                   }`}
                 >
-                  <div className="space-y-1.5">
-                    <div className="font-medium" style={{ color: 'var(--dl-text)' }}>
-                      执行深度
-                    </div>
-                    <div className="grid grid-cols-4 gap-1 p-1 rounded-xl" style={{ backgroundColor: 'var(--dl-subtle)' }}>
-                      {(
-                        [
-                          ['auto', '自动'],
-                          ['discuss', '探讨'],
-                          ['task', '执行'],
-                          ['loop', '迭代'],
-                        ] as const
-                      ).map(([val, lbl]) => {
-                        const cur = view === 'auto_discovery' ? 'loop' : executionStyle;
-                        const active = cur === val;
-                        return (
-                          <button
-                            key={val}
-                            type="button"
-                            disabled={view === 'auto_discovery'}
-                            onClick={() => setExecutionStyle(val)}
-                            className="py-1 rounded-lg transition disabled:opacity-50"
-                            style={{
-                              backgroundColor: active ? 'var(--dl-card)' : 'transparent',
-                              color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                              fontWeight: active ? 500 : 400,
-                            }}
-                          >
-                            {lbl}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                  {labsEnabled && (
+                    <>
+                      <div className="space-y-1.5">
+                        <div className="font-medium" style={{ color: 'var(--dl-text)' }}>
+                          执行深度
+                        </div>
+                        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl" style={{ backgroundColor: 'var(--dl-subtle)' }}>
+                          {(
+                            [
+                              ['auto', '自动'],
+                              ['discuss', '探讨'],
+                              ['task', '执行'],
+                              ['loop', '迭代'],
+                            ] as const
+                          ).map(([val, lbl]) => {
+                            const cur = view === 'auto_discovery' ? 'loop' : executionStyle;
+                            const active = cur === val;
+                            return (
+                              <button
+                                key={val}
+                                type="button"
+                                disabled={view === 'auto_discovery'}
+                                onClick={() => setExecutionStyle(val)}
+                                className="py-1 rounded-lg transition disabled:opacity-50"
+                                style={{
+                                  backgroundColor: active ? 'var(--dl-card)' : 'transparent',
+                                  color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                                  fontWeight: active ? 500 : 400,
+                                }}
+                              >
+                                {lbl}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      disabled={view === 'auto_discovery' || executionStyle === 'loop'}
-                      value={view === 'auto_discovery' ? 'novix_5_agent' : executionStyle === 'loop' ? 'single' : topology}
-                      onChange={(e) => setTopology(e.target.value as 'single' | 'master_worker' | 'novix_5_agent')}
-                      className="rounded-xl px-2.5 py-1.5 border outline-none"
-                      style={{
-                        backgroundColor: 'var(--dl-subtle)',
-                        borderColor: 'var(--dl-border)',
-                        color: 'var(--dl-text)',
-                      }}
-                    >
-                      <option value="single">单智能体</option>
-                      <option value="master_worker">主从并行</option>
-                      <option value="novix_5_agent">五角色闭环</option>
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => setComputeTarget((c) => (c === 'cpu' ? 'gpu' : 'cpu'))}
-                      className="inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 border font-mono"
-                      style={{
-                        backgroundColor: computeTarget === 'gpu' ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
-                        borderColor: computeTarget === 'gpu' ? 'var(--dl-accent-border)' : 'var(--dl-border)',
-                        color: 'var(--dl-text)',
-                      }}
-                    >
-                      <Cpu className="h-3.5 w-3.5" />
-                      {computeTarget.toUpperCase()}
-                    </button>
-                  </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <select
+                          disabled={view === 'auto_discovery' || executionStyle === 'loop'}
+                          value={view === 'auto_discovery' ? 'novix_5_agent' : executionStyle === 'loop' ? 'single' : topology}
+                          onChange={(e) => setTopology(e.target.value as 'single' | 'master_worker' | 'novix_5_agent')}
+                          className="rounded-xl px-2.5 py-1.5 border outline-none"
+                          style={{
+                            backgroundColor: 'var(--dl-subtle)',
+                            borderColor: 'var(--dl-border)',
+                            color: 'var(--dl-text)',
+                          }}
+                        >
+                          <option value="single">单智能体</option>
+                          <option value="master_worker">主从并行</option>
+                          <option value="novix_5_agent">五角色闭环</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setComputeTarget((c) => (c === 'cpu' ? 'gpu' : 'cpu'))}
+                          className="inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 border font-mono"
+                          style={{
+                            backgroundColor: computeTarget === 'gpu' ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
+                            borderColor: computeTarget === 'gpu' ? 'var(--dl-accent-border)' : 'var(--dl-border)',
+                            color: 'var(--dl-text)',
+                          }}
+                        >
+                          <Cpu className="h-3.5 w-3.5" />
+                          {computeTarget.toUpperCase()}
+                        </button>
+                      </div>
+                    </>
+                  )}
 
                   {runtimeSelection.kind === 'cli' && (
                     <label className="inline-flex items-center gap-2 cursor-pointer" style={{ color: 'var(--dl-text-secondary)' }}>
@@ -2619,13 +2693,6 @@ export default function App() {
     active: boolean;
   }> = [
     {
-      id: 'paper',
-      label: '论文工坊',
-      icon: <BookOpen className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />,
-      onClick: () => switchWorkspace('paper'),
-      active: view === 'paper',
-    },
-    {
       id: 'plans',
       label: '方案编排',
       icon: <FileCheck2 className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />,
@@ -2738,7 +2805,7 @@ export default function App() {
           <div className="h-[42px] px-2.5 flex items-center justify-between gap-1 shrink-0">
             <button
               type="button"
-              onClick={() => startNewTask('focused', 'auto_pilot')}
+              onClick={() => startNewTask('focused', 'auto')}
               className="inline-flex items-center gap-1.5 px-1.5 h-[28px] rounded-md text-[13.5px] font-semibold tracking-[-0.015em] hover:bg-[var(--dl-hover)] transition truncate"
               style={{ color: 'var(--dl-text)' }}
               title="回到首页并新建会话"
@@ -2753,7 +2820,7 @@ export default function App() {
                 label="新建会话"
                 title="新建会话 (Ctrl+N)"
                 icon={<SquarePen className="h-[14.5px] w-[14.5px]" strokeWidth={1.75} />}
-                onClick={() => startNewTask('focused', 'auto_pilot')}
+                onClick={() => startNewTask('focused', 'auto')}
               />
               <IconButton
                 size="sm"
@@ -2772,7 +2839,7 @@ export default function App() {
             </div>
           </div>
 
-          {sidebarMode === 'dispatch' ? (
+          {sidebarMode === 'dispatch' && labsEnabled ? (
             <div className="flex-1 min-h-0 flex flex-col">
               <div className="px-2 pb-1 shrink-0">
                 <button
@@ -2796,7 +2863,7 @@ export default function App() {
             </div>
           ) : (
             <div className="flex-1 min-h-0 flex flex-col">
-              {/* Band 2A: High-Frequency 3 Core Entries (90px total) */}
+              {/* Band 2A: Four Core Research Entries */}
               <nav aria-label="核心导航" className="px-2 pb-1.5 space-y-0.5 shrink-0">
                 <button
                   type="button"
@@ -2824,19 +2891,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => switchWorkspace('projects')}
-                  className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-[7px] text-[13px] transition hover:bg-[var(--dl-hover)]"
-                  style={{
-                    color: view === 'projects' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                    backgroundColor: view === 'projects' ? 'var(--dl-sel)' : undefined,
-                    fontWeight: view === 'projects' ? 500 : 400,
-                  }}
-                >
-                  <FolderKanban className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />
-                  <span>项目总控</span>
-                </button>
-                <button
-                  type="button"
+                  data-testid="sidebar-nav-replication"
                   onClick={() => switchWorkspace('replication')}
                   className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-[7px] text-[13px] transition hover:bg-[var(--dl-hover)]"
                   style={{
@@ -2846,95 +2901,125 @@ export default function App() {
                   }}
                 >
                   <FlaskConical className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />
-                  <span>文献复算</span>
+                  <span>文献复现</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="sidebar-nav-paper"
+                  onClick={() => switchWorkspace('paper')}
+                  className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-[7px] text-[13px] transition hover:bg-[var(--dl-hover)]"
+                  style={{
+                    color: view === 'paper' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                    backgroundColor: view === 'paper' ? 'var(--dl-sel)' : undefined,
+                    fontWeight: view === 'paper' ? 500 : 400,
+                  }}
+                >
+                  <BookOpen className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />
+                  <span>论文工坊</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="sidebar-nav-projects"
+                  onClick={() => switchWorkspace('projects')}
+                  className="w-full h-[30px] flex items-center gap-2 px-2.5 rounded-[7px] text-[13px] transition hover:bg-[var(--dl-hover)]"
+                  style={{
+                    color: view === 'projects' ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                    backgroundColor: view === 'projects' ? 'var(--dl-sel)' : undefined,
+                    fontWeight: view === 'projects' ? 500 : 400,
+                  }}
+                >
+                  <FolderKanban className="h-[14.5px] w-[14.5px] shrink-0" strokeWidth={1.75} />
+                  <span>项目证据</span>
                 </button>
               </nav>
 
-              {/* Band 2B: Collapsible 科研工坊 (default collapsed; auto-reveals active studio) */}
-              <div className="px-2 pb-1.5 pt-1.5 border-t shrink-0" style={{ borderColor: 'var(--dl-border-soft)' }}>
-                <button
-                  type="button"
-                  data-testid="sidebar-studios-toggle"
-                  aria-expanded={studiosExpanded}
-                  onClick={() => {
-                    setStudiosExpanded((prev) => {
-                      const next = !prev;
-                      try {
-                        localStorage.setItem(SIDEBAR_STUDIOS_KEY, String(next));
-                      } catch {
-                        // ignore
-                      }
-                      return next;
-                    });
-                  }}
-                  className="w-full h-[30px] flex items-center justify-between gap-2 px-2.5 rounded-[7px] text-[12px] font-medium transition hover:bg-[var(--dl-hover)]"
-                  style={{ color: 'var(--dl-text-muted)' }}
-                >
-                  <span className="flex items-center gap-1.5 min-w-0">
-                    <Layers className="h-[13.5px] w-[13.5px] shrink-0" strokeWidth={1.75} />
-                    <span>科研工坊</span>
-                    <span className="dl-tabular text-[11.5px] opacity-80">{studioNavItems.length}</span>
-                  </span>
-                  {studiosExpanded ? (
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                </button>
+              {/* Band 2B: Labs / Advanced orchestration (hidden unless the labs toggle is on) */}
+              {labsEnabled && (
+                <div className="px-2 pb-1.5 pt-1.5 border-t shrink-0" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                  <button
+                    type="button"
+                    data-testid="sidebar-studios-toggle"
+                    aria-expanded={studiosExpanded}
+                    onClick={() => {
+                      setStudiosExpanded((prev) => {
+                        const next = !prev;
+                        try {
+                          localStorage.setItem(SIDEBAR_STUDIOS_KEY, String(next));
+                        } catch {
+                          // ignore
+                        }
+                        return next;
+                      });
+                    }}
+                    className="w-full h-[30px] flex items-center justify-between gap-2 px-2.5 rounded-[7px] text-[12px] font-medium transition hover:bg-[var(--dl-hover)]"
+                    style={{ color: 'var(--dl-text-muted)' }}
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <Layers className="h-[13.5px] w-[13.5px] shrink-0" strokeWidth={1.75} />
+                      <span>实验室</span>
+                      <span className="dl-tabular text-[11.5px] opacity-80">{studioNavItems.length}</span>
+                    </span>
+                    {studiosExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                  </button>
 
-                {!studiosExpanded && activeStudioItem && (
-                  <div className="pt-0.5 pl-2">
-                    <button
-                      type="button"
-                      onClick={activeStudioItem.onClick}
-                      className="w-full h-[30px] flex items-center justify-between gap-2 px-2.5 rounded-[7px] text-[13px] transition"
-                      style={{
-                        color: 'var(--dl-text)',
-                        backgroundColor: 'var(--dl-sel)',
-                        fontWeight: 500,
-                      }}
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        {activeStudioItem.icon}
-                        <span className="truncate">{activeStudioItem.label}</span>
-                      </span>
-                      {activeStudioItem.count !== undefined && (
-                        <span className="text-[11.5px] dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
-                          {activeStudioItem.count}
-                        </span>
-                      )}
-                    </button>
-                  </div>
-                )}
-
-                {studiosExpanded && (
-                  <div className="pt-0.5 pl-2 space-y-0.5 dl-fade-up">
-                    {studioNavItems.map((item) => (
+                  {!studiosExpanded && activeStudioItem && (
+                    <div className="pt-0.5 pl-2">
                       <button
-                        key={item.id}
                         type="button"
-                        onClick={item.onClick}
-                        className="w-full h-[30px] flex items-center justify-between gap-2 px-2.5 rounded-[7px] text-[13px] transition hover:bg-[var(--dl-hover)]"
+                        onClick={activeStudioItem.onClick}
+                        className="w-full h-[30px] flex items-center justify-between gap-2 px-2.5 rounded-[7px] text-[13px] transition"
                         style={{
-                          color: item.active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                          backgroundColor: item.active ? 'var(--dl-sel)' : undefined,
-                          fontWeight: item.active ? 500 : 400,
+                          color: 'var(--dl-text)',
+                          backgroundColor: 'var(--dl-sel)',
+                          fontWeight: 500,
                         }}
                       >
                         <span className="flex items-center gap-2 min-w-0">
-                          {item.icon}
-                          <span className="truncate">{item.label}</span>
+                          {activeStudioItem.icon}
+                          <span className="truncate">{activeStudioItem.label}</span>
                         </span>
-                        {item.count !== undefined && (
+                        {activeStudioItem.count !== undefined && (
                           <span className="text-[11.5px] dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
-                            {item.count}
+                            {activeStudioItem.count}
                           </span>
                         )}
                       </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+                    </div>
+                  )}
+
+                  {studiosExpanded && (
+                    <div className="pt-0.5 pl-2 space-y-0.5 dl-fade-up">
+                      {studioNavItems.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={item.onClick}
+                          className="w-full h-[30px] flex items-center justify-between gap-2 px-2.5 rounded-[7px] text-[13px] transition hover:bg-[var(--dl-hover)]"
+                          style={{
+                            color: item.active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                            backgroundColor: item.active ? 'var(--dl-sel)' : undefined,
+                            fontWeight: item.active ? 500 : 400,
+                          }}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            {item.icon}
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                          {item.count !== undefined && (
+                            <span className="text-[11.5px] dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
+                              {item.count}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Band 2C: Hero Projects & Conversations Tree (65%+ vertical height) */}
               <div className="flex-1 min-h-0 flex flex-col pt-1.5 border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
@@ -3397,29 +3482,31 @@ export default function App() {
                 <Settings className="h-[14px] w-[14px]" strokeWidth={1.75} />
                 <span>设置</span>
               </button>
-              <button
-                type="button"
-                data-testid="sidebar-dispatch-toggle"
-                onClick={() => setSidebarMode((m) => (m === 'dispatch' ? 'research' : 'dispatch'))}
-                className="dl-pill-quiet h-[24px] px-2 rounded-full inline-flex items-center gap-1 text-[11.5px] font-medium transition hover:opacity-90 shrink-0"
-                style={
-                  sidebarMode === 'dispatch'
-                    ? { backgroundColor: 'var(--dl-sel)', color: 'var(--dl-text)' }
-                    : undefined
-                }
-                title="多 Agent / CLI 实时调度监控台 (Ctrl+Shift+A)"
-              >
-                <Radio className="h-3 w-3 shrink-0" />
-                <span>调度台</span>
-                {dispatchNeedsCount > 0 ? (
-                  <span className="inline-flex items-center gap-0.5 dl-tabular" style={{ color: 'var(--dl-status-warn)' }}>
-                    <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: 'var(--dl-status-warn)' }} />
-                    {dispatchNeedsCount}
-                  </span>
-                ) : dispatchRunningCount > 0 ? (
-                  <span className="dl-tabular opacity-80">{dispatchRunningCount}</span>
-                ) : null}
-              </button>
+              {labsEnabled && (
+                <button
+                  type="button"
+                  data-testid="sidebar-dispatch-toggle"
+                  onClick={() => setSidebarMode((m) => (m === 'dispatch' ? 'research' : 'dispatch'))}
+                  className="dl-pill-quiet h-[24px] px-2 rounded-full inline-flex items-center gap-1 text-[11.5px] font-medium transition hover:opacity-90 shrink-0"
+                  style={
+                    sidebarMode === 'dispatch'
+                      ? { backgroundColor: 'var(--dl-sel)', color: 'var(--dl-text)' }
+                      : undefined
+                  }
+                  title="多 Agent / CLI 实时调度监控台 (Ctrl+Shift+A)"
+                >
+                  <Radio className="h-3 w-3 shrink-0" />
+                  <span>调度台</span>
+                  {dispatchNeedsCount > 0 ? (
+                    <span className="inline-flex items-center gap-0.5 dl-tabular" style={{ color: 'var(--dl-status-warn)' }}>
+                      <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: 'var(--dl-status-warn)' }} />
+                      {dispatchNeedsCount}
+                    </span>
+                  ) : dispatchRunningCount > 0 ? (
+                    <span className="dl-tabular opacity-80">{dispatchRunningCount}</span>
+                  ) : null}
+                </button>
+              )}
             </div>
 
             {config && !config.chat.has_api_key && (
@@ -3668,7 +3755,7 @@ export default function App() {
                     role="menuitem"
                     onClick={() => {
                       setOpenPopover(null);
-                      startNewTask('focused', 'auto_pilot');
+                      startNewTask('focused', 'auto');
                     }}
                     className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[var(--dl-hover)]"
                     style={{ color: 'var(--dl-text)' }}
@@ -3680,28 +3767,30 @@ export default function App() {
                   {(view === 'focused' || view === 'auto_discovery') && (
                     <>
                       <div className="my-1 border-t" style={{ borderColor: 'var(--dl-border-soft)' }} />
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setOpenPopover(null);
-                          if (!leadDrawerOpen) {
-                            setSideChatOpen(false);
-                            if (typeof window !== 'undefined' && window.innerWidth < 1680) {
-                              setSplitOpen(false);
+                      {labsEnabled && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenPopover(null);
+                            if (!leadDrawerOpen) {
+                              setSideChatOpen(false);
+                              if (typeof window !== 'undefined' && window.innerWidth < 1680) {
+                                setSplitOpen(false);
+                              }
                             }
-                          }
-                          setLeadDrawerOpen((v) => !v);
-                        }}
-                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[var(--dl-hover)]"
-                        style={{ color: leadDrawerOpen ? 'var(--dl-accent)' : 'var(--dl-text)' }}
-                      >
-                        <span className="flex items-center gap-2">
-                          <Crown className="h-3.5 w-3.5" style={{ color: leadDrawerOpen ? 'var(--dl-accent)' : 'var(--dl-text-secondary)' }} />
-                          <span>主从编排</span>
-                        </span>
-                        {leadDrawerOpen && <Check className="h-3.5 w-3.5" />}
-                      </button>
+                            setLeadDrawerOpen((v) => !v);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[var(--dl-hover)]"
+                          style={{ color: leadDrawerOpen ? 'var(--dl-accent)' : 'var(--dl-text)' }}
+                        >
+                          <span className="flex items-center gap-2">
+                            <Crown className="h-3.5 w-3.5" style={{ color: leadDrawerOpen ? 'var(--dl-accent)' : 'var(--dl-text-secondary)' }} />
+                            <span>主从编排</span>
+                          </span>
+                          {leadDrawerOpen && <Check className="h-3.5 w-3.5" />}
+                        </button>
+                      )}
 
                       <button
                         type="button"
@@ -3851,6 +3940,10 @@ export default function App() {
                   onNavigateView={(nextView) => switchWorkspace(nextView)}
                   onOpenConversation={(cid) => void openConversation(cid)}
                   onOpenBrainstormSession={(sid) => {
+                    if (!labsEnabled) {
+                      showToast('头脑风暴工作台属于实验室高级功能，可在 设置 › 外观与偏好 开启');
+                      return;
+                    }
                     setBrainstormTargetSessionId(sid);
                     setView('brainstorm');
                   }}
@@ -3859,6 +3952,10 @@ export default function App() {
                     setView('paper');
                   }}
                   onSendToBrainstorm={(topic) => {
+                    if (!labsEnabled) {
+                      showToast('头脑风暴工作台属于实验室高级功能，可在 设置 › 外观与偏好 开启');
+                      return;
+                    }
                     setBrainstormSeed(topic);
                     setView('brainstorm');
                     showToast('已将项目目标/知识卡带入头脑风暴工作台');
@@ -3869,7 +3966,7 @@ export default function App() {
                     showToast('已将项目结论带入论文工坊');
                   }}
                   onStartLiteratureSearch={(q) => {
-                    startNewTask('focused', 'auto_pilot');
+                    startNewTask('focused', 'auto');
                     setInputText(q ? `/search ${q}` : '/search ');
                     showToast('已就绪公开文献检索指令，按回车立即搜索');
                     window.setTimeout(() => textareaRef.current?.focus(), 60);
@@ -3968,15 +4065,19 @@ export default function App() {
                     setSettingsInitialTab('cli');
                     setSettingsOpen(true);
                   }}
+                  onOpenModelSettings={() => {
+                    setSettingsInitialTab('chat');
+                    setSettingsOpen(true);
+                  }}
                   onSendToFocused={(prompt) => {
-                    startNewTask('focused', 'auto_pilot');
+                    startNewTask('focused', 'auto');
                     setInputText(prompt);
                     showToast('已带入锁定假说与验证路径，核对后直接发送');
                     window.setTimeout(() => textareaRef.current?.focus(), 60);
                   }}
                   onPromotedToDiscovery={(pid) => {
                     setActiveProjectId(pid);
-                    startNewTask('auto_discovery', 'auto_pilot', pid);
+                    startNewTask('auto_discovery', 'auto', pid);
                   }}
                   onSendToPaper={(topic) => {
                     setPaperSeed(topic);
@@ -4068,7 +4169,7 @@ export default function App() {
                             {appearance.brand_name || 'ProbeLab'}
                           </span>{' '}
                           <span className="inline-block" style={{ color: 'var(--dl-text)' }}>
-                            {view === 'auto_discovery'
+                            {labsEnabled && view === 'auto_discovery'
                               ? '自主探索，严谨验证'
                               : !appearance.hero_slogan || LEGACY_HERO_SLOGANS.has(appearance.hero_slogan.trim())
                                 ? DEFAULT_HERO_SLOGAN
@@ -4155,25 +4256,30 @@ export default function App() {
                                 </button>
                                 <button
                                   type="button"
+                                  onClick={() => switchWorkspace('replication')}
+                                  className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
+                                >
+                                  <span className="flex items-center gap-2">
+                                    <FlaskConical className="h-3.5 w-3.5" /> 文献复现
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => switchWorkspace('paper')}
+                                  className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
+                                >
+                                  <span className="flex items-center gap-2">
+                                    <BookOpen className="h-3.5 w-3.5" /> 论文工坊
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => switchWorkspace('projects')}
-                                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
+                                  className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
                                 >
-                                  <FolderKanban className="h-3.5 w-3.5" /> 项目总控与知识代谢
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => switchWorkspace('brainstorm')}
-                                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
-                                >
-                                  <Lightbulb className="h-3.5 w-3.5" /> 科研头脑风暴
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => switchWorkspace('auto_discovery')}
-                                  className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
-                                >
-                                  <span>自主探索 (5-Agent)</span>
-                                  {view === 'auto_discovery' && <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />}
+                                  <span className="flex items-center gap-2">
+                                    <FolderKanban className="h-3.5 w-3.5" /> 项目证据
+                                  </span>
                                 </button>
                                 {supportsReplication && (
                                   <button
@@ -4187,26 +4293,40 @@ export default function App() {
                                     <FlaskConical className="h-3.5 w-3.5" /> 全文与实验复现
                                   </button>
                                 )}
-                                <button
-                                  type="button"
-                                  onClick={() => switchWorkspace('paper')}
-                                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
-                                >
-                                  <BookOpen className="h-3.5 w-3.5" /> 论文工坊
-                                </button>
+                                {labsEnabled && (
+                                  <>
+                                    <div className="my-1 border-t" style={{ borderColor: 'var(--dl-border)' }} />
+                                    <button
+                                      type="button"
+                                      onClick={() => switchWorkspace('brainstorm')}
+                                      className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
+                                    >
+                                      <Lightbulb className="h-3.5 w-3.5" /> 科研头脑风暴
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => switchWorkspace('auto_discovery')}
+                                      className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)]"
+                                    >
+                                      <span>自主探索 (5-Agent)</span>
+                                      {view === 'auto_discovery' && <Check className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />}
+                                    </button>
+                                  </>
+                                )}
                               </div>
                             )}
                           </div>
                         </div>
 
-                        {caseGallery.length > 0 && (
+                        {(caseGallery.length > 0 || supportsReplication) && (
                           <button
                             type="button"
+                            data-testid="home-inspiration-toggle"
                             onClick={() => setShowInspiration((v) => !v)}
                             className="inline-flex items-center gap-1 h-[24px] px-2 rounded-md transition hover:bg-[var(--dl-hover)]"
                             style={{ color: showInspiration ? 'var(--dl-text)' : 'var(--dl-text-muted)' }}
                           >
-                            <span>灵感案例</span>
+                            <span>灵感案例与示例</span>
                             {showInspiration ? (
                               <ChevronDown className="h-3 w-3" />
                             ) : (
@@ -4219,18 +4339,39 @@ export default function App() {
                       {/* Focused 660px Hairline Composer */}
                       {renderComposerCard(false)}
 
-                      {/* Borderless Single-Line Offline Replication Strip */}
-                      {supportsReplication && view === 'focused' && (
-                        <FirstUseStartCard
-                          hasModelKey={Boolean(config?.chat.has_api_key)}
-                          onOpenReplication={() => switchWorkspace('replication')}
-                          onOpenCustomLab={() => setLabSource('')}
-                          onShowToast={showToast}
-                        />
+                      {/* Round 1: Four restrained research start cards (fill a clear prompt, zero form friction) */}
+                      {view === 'focused' && (
+                        <div className="w-full mt-4 dl-fade-up">
+                          <div
+                            className="text-[12px] font-medium px-1 mb-1.5"
+                            style={{ color: 'var(--dl-text-muted)' }}
+                          >
+                            从研究任务开始
+                          </div>
+                          <ResearchStartCards
+                            disabled={disabled}
+                            onPick={(mode, prompt) => {
+                              setWorkflowMode(mode);
+                              setInputText(prompt);
+                              showToast('已填入研究任务模板，补充你的主题后直接发送');
+                              window.setTimeout(() => {
+                                const el = textareaRef.current;
+                                if (!el) return;
+                                el.focus();
+                                const end = el.value.length;
+                                try {
+                                  el.setSelectionRange(end, end);
+                                } catch {
+                                  // ignore
+                                }
+                              }, 60);
+                            }}
+                          />
+                        </div>
                       )}
 
-                      {/* Auto-Discovery Exploration Tree Entry (only shown when in Auto-Discovery view) */}
-                      {supportsTree && view === 'auto_discovery' && (
+                      {/* Auto-Discovery Exploration Tree Entry (only shown when in Auto-Discovery view with labs on) */}
+                      {labsEnabled && supportsTree && view === 'auto_discovery' && (
                         <div className="w-full mt-5 dl-fade-up">
                           <LazyBoundary label="自主探索树" compact>
                             <Exploration
@@ -4244,10 +4385,14 @@ export default function App() {
                               model={modelOverride}
                               disabled={disabled}
                               openConversation={openConversation}
+                              onOpenSettings={() => {
+                                setSettingsInitialTab('chat');
+                                setSettingsOpen(true);
+                              }}
                               active={candidate?.project === treeProject ? candidate.id : undefined}
                               choose={(node, revision) => {
                                 setInputText(node.task);
-                                setWorkflowMode('auto_pilot');
+                                setWorkflowMode('auto');
                                 setLoopOptions((prev) => ({ ...prev, criteria: node.criteria }));
                                 const reference = 'reference' in node && typeof node.reference === 'string' ? node.reference : '';
                                 setCandidate({ id: node.id, revision, project: treeProject, title: node.title, reference });
@@ -4280,28 +4425,43 @@ export default function App() {
                               </button>
                             </div>
                           )}
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            {caseGallery.slice(0, 6).map((item, idx) => (
-                              <button
-                                key={idx}
-                                type="button"
-                                onClick={() => {
-                                  setWorkflowMode(item.workflow_mode);
-                                  setInputText(item.prompt);
-                                  setShowInspiration(false);
-                                  textareaRef.current?.focus();
-                                }}
-                                className="dl-card rounded-2xl p-4 text-left transition hover:border-[var(--dl-border-strong)] space-y-1.5"
-                              >
-                                <div className="text-[12.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
-                                  {item.tag}
-                                </div>
-                                <div className="text-[14.5px] font-medium leading-snug" style={{ color: 'var(--dl-text)' }}>
-                                  {item.title}
-                                </div>
-                              </button>
-                            ))}
-                          </div>
+                          {caseGallery.length > 0 && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              {caseGallery.slice(0, 6).map((item, idx) => (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => {
+                                    setWorkflowMode(canonicalModeId(item.workflow_mode));
+                                    setInputText(item.prompt);
+                                    setShowInspiration(false);
+                                    textareaRef.current?.focus();
+                                  }}
+                                  className="dl-card rounded-2xl p-4 text-left transition hover:border-[var(--dl-border-strong)] space-y-1.5"
+                                >
+                                  <div className="text-[12.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                                    {item.tag}
+                                  </div>
+                                  <div className="text-[14.5px] font-medium leading-snug" style={{ color: 'var(--dl-text)' }}>
+                                    {item.title}
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {supportsReplication && (
+                            <div className="space-y-1.5">
+                              <div className="text-[12px] font-medium px-1" style={{ color: 'var(--dl-text-muted)' }}>
+                                示例模板
+                              </div>
+                              <FirstUseStartCard
+                                hasModelKey={Boolean(config?.chat.has_api_key)}
+                                onOpenReplication={() => switchWorkspace('replication')}
+                                onOpenCustomLab={() => setLabSource('')}
+                                onShowToast={showToast}
+                              />
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -4410,7 +4570,7 @@ export default function App() {
         </>
       )}
 
-      {(view === 'focused' || view === 'auto_discovery') && leadDrawerOpen && (
+      {(view === 'focused' || view === 'auto_discovery') && labsEnabled && leadDrawerOpen && (
         <>
           <div
             aria-hidden="true"
@@ -4513,6 +4673,7 @@ export default function App() {
             onClose={() => setCommandOpen(false)}
             conversations={conversations}
             workflowModes={workflowModes}
+            labsEnabled={labsEnabled}
             isDark={isDark}
             sidebarMode={sidebarMode}
             onSelectConversation={(id) => void openConversation(id)}
@@ -4646,6 +4807,8 @@ export default function App() {
           <SettingsModal
             open={settingsOpen}
             initialTab={settingsInitialTab}
+            labsEnabled={labsEnabled}
+            onLabsChange={setLabsEnabled}
             appVersion={appVersion}
             onClose={() => setSettingsOpen(false)}
             config={config}

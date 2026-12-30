@@ -632,7 +632,14 @@ const AssistantPartsView: React.FC<{
           return <Sources key={part.id} result={part.result} cid={cid} onUse={onUse} onRead={onRead} />;
         }
         if (part.type === 'council' && part.council) {
-          return <CouncilView key={part.id} council={part.council} showSynthesis={false} />;
+          return (
+            <CouncilView
+              key={part.id}
+              council={part.council}
+              showSynthesis={false}
+              onOpenSettings={onOpenSettings ? () => onOpenSettings('chat') : undefined}
+            />
+          );
         }
         if (part.type === 'cli_run') {
           return <CliRunCard key={part.id} part={part} />;

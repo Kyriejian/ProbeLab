@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   BookOpen,
   Check,
@@ -50,6 +51,7 @@ interface BrainstormStudioProps {
   onShowToast: (msg: string) => void;
   onOpenModelPool: () => void;
   onOpenCliSettings: () => void;
+  onOpenModelSettings?: () => void;
   onSendToFocused: (prompt: string, title?: string) => void;
   onPromotedToDiscovery: (projectId: string) => void;
   onSendToPaper: (topic: string) => void;
@@ -153,6 +155,27 @@ function buildImagePrompt(session: BrainstormSession, dir: BrainstormDirection):
   return `Scientific mechanism overview diagram for a ${session.discipline} research paper: "${dir.title}". Visualize the core hypothesis (${dir.hypothesis}) and experimental validation pipeline (${dir.method}) in clean Nature/Science publication vector style, crisp typography, balanced whitespace, clear labeled stages and causal arrows.`;
 }
 
+function isModelRelatedError(err: unknown): boolean {
+  const msg = String((err as { message?: string } | null)?.message || err || '');
+  return /requires_model|model_error|model|模型|api[\s_-]?key|密钥/i.test(msg);
+}
+
+/**
+ * Track 1A honest-state contract: when the backend reports `requires_model` /
+ * `model_error` (or a legacy `used_model: false` response), we never render
+ * template-generated directions, scores or roundtable statements.
+ */
+function sessionRequiresModelMessage(session?: BrainstormSession | null, usedModel?: boolean): string {
+  if (!session) return '';
+  if (session.requires_model || session.stage === 'requires_model') {
+    return session.model_error || '当前操作需要可用的对话模型，请先在设置中配置模型后重试。';
+  }
+  if (usedModel === false) {
+    return '当前操作需要可用的对话模型，未生成本地替代内容。请先在设置中配置模型后重试。';
+  }
+  return '';
+}
+
 export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
   projectId,
   config,
@@ -164,6 +187,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
   onShowToast,
   onOpenModelPool,
   onOpenCliSettings,
+  onOpenModelSettings,
   onSendToFocused,
   onPromotedToDiscovery,
   onSendToPaper,
@@ -176,6 +200,8 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
   const [activeSession, setActiveSession] = useState<BrainstormSession | null>(null);
   const [creatingNew, setCreatingNew] = useState(false);
   const [loadingList, setLoadingList] = useState(true);
+  // Track 1A honest-state: restrained notice when the backend requires a configured model
+  const [modelNotice, setModelNotice] = useState('');
 
   // Seed composer state
   const [topicInput, setTopicInput] = useState('');
@@ -290,17 +316,21 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
         lens,
         ground_literature: groundLiterature,
       });
+      const notice = sessionRequiresModelMessage(res.session, res.used_model);
+      if (notice) {
+        setModelNotice(notice);
+        onShowToast('需要先配置可用的对话模型');
+        return;
+      }
+      setModelNotice('');
       syncSessionInList(res.session);
       setTopicInput('');
       setCheckedIds([]);
       setDiscussSection('');
       setEditingDoc(false);
-      onShowToast(
-        res.used_model
-          ? `已生成 ${res.session.directions.length} 个科研方向并同步 brainstorm.md`
-          : `已通过内置科研结构模板生成 ${res.session.directions.length} 个方向（配置模型 API 后可获得深度定制）`,
-      );
+      onShowToast(`已生成 ${res.session.directions.length} 个科研方向并同步 brainstorm.md`);
     } catch (err: any) {
+      if (isModelRelatedError(err)) setModelNotice(String(err?.message || '需要先配置可用的对话模型'));
       onShowToast(err.message || '启动头脑风暴失败');
     } finally {
       setSubmittingSeed(false);
@@ -330,13 +360,17 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
         direction_ids: checkedIds.length ? checkedIds : [],
         ground_literature: activeSession.literature.length === 0,
       });
+      const notice = sessionRequiresModelMessage(res.session, res.used_model);
+      if (notice) {
+        setModelNotice(notice);
+        onShowToast('需要先配置可用的对话模型');
+        return;
+      }
+      setModelNotice('');
       syncSessionInList(res.session);
-      onShowToast(
-        res.used_model
-          ? '已完成虚拟审稿对抗与 Elo 排位更新'
-          : '已完成结构化审稿评分与 Elo 排位',
-      );
+      onShowToast('已完成虚拟审稿对抗与 Elo 排位更新');
     } catch (err: any) {
+      if (isModelRelatedError(err)) setModelNotice(String(err?.message || '需要先配置可用的对话模型'));
       onShowToast(err.message || '审稿对抗失败');
     } finally {
       setBusyAction(null);
@@ -351,12 +385,20 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
         direction_ids: checkedIds,
         focus: evolveFocus.trim(),
       });
+      const notice = sessionRequiresModelMessage(res.session, res.used_model);
+      if (notice) {
+        setModelNotice(notice);
+        onShowToast('需要先配置可用的对话模型');
+        return;
+      }
+      setModelNotice('');
       syncSessionInList(res.session);
       setCheckedIds([]);
       setEvolveFocus('');
       setEvolvePanelOpen(false);
       onShowToast(`已跨方向融合出新方案：方向 ${res.new_direction.letter}「${res.new_direction.title}」`);
     } catch (err: any) {
+      if (isModelRelatedError(err)) setModelNotice(String(err?.message || '需要先配置可用的对话模型'));
       onShowToast(err.message || '假说融合失败');
     } finally {
       setBusyAction(null);
@@ -372,11 +414,19 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
         message: discussInput.trim(),
         section: discussSection,
       });
+      const notice = sessionRequiresModelMessage(res.session, res.used_model);
+      if (notice) {
+        setModelNotice(notice);
+        onShowToast('需要先配置可用的对话模型');
+        return;
+      }
+      setModelNotice('');
       syncSessionInList(res.session);
       setDiscussInput('');
       setShowMessages(true);
       onShowToast('已回应讨论并同步至 brainstorm.md');
     } catch (err: any) {
+      if (isModelRelatedError(err)) setModelNotice(String(err?.message || '需要先配置可用的对话模型'));
       onShowToast(err.message || '讨论请求失败');
     } finally {
       setBusyAction(null);
@@ -495,6 +545,21 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
         enable_critique: councilCritique,
         promote_as_direction: councilPromoteDir,
       });
+      const rt = res.roundtable;
+      const hasRealRoundtableEntry = Boolean(rt?.entries?.some((e) => e.source !== 'offline_role'));
+      const rtNotice =
+        rt && (rt.requires_model || rt.phase === 'requires_model')
+          ? rt.model_error || '当前操作需要可用的对话模型，请先在设置中配置模型后重试。'
+          : rt && rt.entries.length > 0 && !hasRealRoundtableEntry
+            ? '当前操作需要可用的对话模型，未生成本地替代圆桌发言。请先在设置中配置模型后重试。'
+            : sessionRequiresModelMessage(res.session);
+      if (rtNotice) {
+        setModelNotice(rtNotice);
+        setRoundtableOpen(false);
+        onShowToast('需要先配置可用的对话模型');
+        return;
+      }
+      setModelNotice('');
       syncSessionInList(res.session);
       setCouncilQuestion('');
       setRoundtableOpen(false);
@@ -505,6 +570,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
           : `多模型圆桌完成（${res.roundtable.entries.length} 位模型），已同步 brainstorm.md`,
       );
     } catch (err: any) {
+      if (isModelRelatedError(err)) setModelNotice(String(err?.message || '需要先配置可用的对话模型'));
       onShowToast(err.message || '多模型圆桌讨论失败');
     } finally {
       setBusyAction(null);
@@ -560,8 +626,33 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
     ? STAGE_STEPS.findIndex((s) => s.id === activeSession.stage)
     : 0;
 
+  const renderModelNotice = (text: string) => (
+    <div
+      data-testid="brainstorm-model-required"
+      role="status"
+      className="rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px] dl-status-warn"
+    >
+      <span className="flex items-start gap-2 min-w-0">
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+        <span className="min-w-0 leading-relaxed">{text}</span>
+      </span>
+      {onOpenModelSettings && (
+        <button
+          type="button"
+          onClick={onOpenModelSettings}
+          className="dl-btn dl-btn-sm dl-btn-primary shrink-0"
+        >
+          前往设置配置模型
+        </button>
+      )}
+    </div>
+  );
+
+  const activeNotice =
+    modelNotice || (activeSession ? sessionRequiresModelMessage(activeSession) : '');
+
   // =========================================================================
-  // VIEW 1: Empty / New Brainstorm Seed View (Serene Percho × TapNow Opening)
+  // VIEW 1: Empty / New Brainstorm Seed View (serene opening)
   // =========================================================================
   if (creatingNew || (!activeSession && !loadingList)) {
     return (
@@ -585,11 +676,15 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
               </button>
             ) : (
               <span className="hidden lg:inline text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                {config?.chat.has_api_key ? config.chat.model : '免密钥结构模式可用'}
+                {config?.chat.has_api_key ? config.chat.model : '需先配置对话模型'}
               </span>
             )
           }
         />
+
+        {modelNotice && (
+          <div className="w-full max-w-[680px] mb-3 dl-fade-up">{renderModelNotice(modelNotice)}</div>
+        )}
 
         <div className="w-full max-w-[680px] flex flex-col items-center dl-fade-up">
           {/* Calm Home-Aligned Headline */}
@@ -872,6 +967,8 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
         {/* LEFT PANE: Direction Cards + Co-Scientist Actions + Section Discuss */}
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-5 space-y-5">
+            {activeNotice && renderModelNotice(activeNotice)}
+
             {/* Topic Summary & Co-Scientist Toolbar */}
             <div className="dl-card rounded-xl p-4 space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1203,7 +1300,8 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
               )}
             </div>
 
-            {/* Direction Choice Cards Grid (TapNow Signature Selection + Co-Scientist Scores) */}
+            {/* Direction Choice Cards Grid (only real model-generated directions are rendered) */}
+            {!activeNotice && activeSession.directions.length > 0 && (
             <div className={`grid gap-4 ${showDocPane ? 'grid-cols-1 2xl:grid-cols-2' : 'grid-cols-1 xl:grid-cols-2'}`}>
               {activeSession.directions.map((dir) => {
                 const isSelected = activeSession.selected_direction_id === dir.id;
@@ -1370,9 +1468,10 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                 );
               })}
             </div>
+            )}
 
             {/* Downstream Research Execution Handoff Strip */}
-            {primaryDirection && (
+            {!activeNotice && primaryDirection && (
               <div
                 className="dl-card rounded-xl p-4 space-y-3"
                 style={{
@@ -1479,7 +1578,7 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                           )}
                         </div>
                         {msg.roundtable ? (
-                          <CouncilView council={msg.roundtable} showSynthesis />
+                          <CouncilView council={msg.roundtable} showSynthesis onOpenSettings={onOpenModelSettings} />
                         ) : msg.role === 'assistant' ? (
                           <MarkdownRenderer content={msg.content} />
                         ) : (

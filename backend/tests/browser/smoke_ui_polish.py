@@ -8,8 +8,14 @@ zero real LLM calls, zero external network requests:
 - Verifies de-AI polish constraints (no blocking opening splash, no template brand
   comparisons / marketing copy, no 11-sparkle constellation or purple-blue neon gradient
   in the reasoning-effort / model selector).
-- Verifies sidebar information architecture and core view switching (研究对话, 项目总控,
-  文献复算, 设置中心) with clear titles and main content regions.
+- Verifies sidebar information architecture and core view switching (研究对话, 文献复现,
+  论文工坊, 项目证据, 设置中心) with clear titles and main content regions.
+- Verifies Round 1 research-first streamlining (labs OFF by default): home shows 4 research
+  start cards with no penguin/offline-sample promo strip, sidebar exposes only the 4 core
+  entries (no 看板/冲刺/方案编排/调度台), composer workflow dropdown exposes only 5 canonical
+  modes with topology/compute knobs hidden, and settings exposes only 4 tabs. Toggling the
+  「实验室 / 高级编排功能」 switch restores all advanced sidebar entries, settings tabs and
+  composer knobs losslessly.
 - Verifies light/dark theme switching readability and settings modal open/close (Esc + button).
 - Verifies keyboard focusability of core controls and no native window.confirm/window.prompt
   blocking regular flows.
@@ -63,9 +69,19 @@ MARKETING_PHRASES = (
 # Core sidebar views: (visible label, expected testid/selector, expected visible title hint).
 CORE_VIEWS = (
     ("研究对话", '[data-testid="sidebar-nav-chat"]', ("ProbeLab", "严谨")),
-    ("项目总控", '[data-testid="sidebar-nav-projects"], [data-testid="app-sidebar"] button:has-text("项目总控")', ("项目", "知识")),
-    ("文献复算", '[data-testid="sidebar-nav-replication"], [data-testid="app-sidebar"] button:has-text("文献复算")', ("复算", "文献")),
+    ("文献复现", '[data-testid="sidebar-nav-replication"]', ("文献", "复现")),
+    ("论文工坊", '[data-testid="sidebar-nav-paper"]', ("论文",)),
+    ("项目证据", '[data-testid="sidebar-nav-projects"]', ("项目", "证据", "知识")),
 )
+# Keep D1-D3 and D4/D5 codes stable; the 4th core entry gets its own code.
+CORE_VIEW_CODES = ("D1", "D2", "D3", "D3b")
+
+LABS_STORAGE_KEY = "probelab_experimental_labs"
+EXPECTED_CORE_NAV = ["研究对话", "文献复现", "论文工坊", "项目证据"]
+EXPECTED_CANONICAL_MODES = ("auto", "literature_research", "gap_hypothesis", "data_experiment", "verify_manuscript")
+EXPECTED_CANONICAL_MODE_NAMES = ("智能默认", "文献深研与综述", "创新点与空白查新", "实验数据与表征分析", "复现核验与论文核查")
+EXPECTED_CORE_SETTINGS_TABS = ["chat", "workspace", "privacy", "appearance"]
+EXPECTED_ADVANCED_SETTINGS_TABS = ["多模型池", "CLI 工具", "MCP 服务", "凭据保险箱", "生命周期 Hooks", "分流与用量", "科研生图"]
 
 
 def _find_free_port() -> int:
@@ -171,6 +187,7 @@ def _install_appearance_defaults(context: Any, *, splash_enabled: bool = False, 
         f"       custom_bg: '#ffffff', font_scale: 'normal', splash_enabled: {'true' if splash_enabled else 'false'},"
         "       brand_name: 'ProbeLab', hero_slogan: '严谨、可复现的科研工作台'}));"
         f"    localStorage.setItem({json.dumps(THEME_MODE_KEY)}, {json.dumps(mode)});"
+        f"    localStorage.removeItem({json.dumps(LABS_STORAGE_KEY)});"
         "  } catch {}"
         "})();"
     )
@@ -522,66 +539,210 @@ def main() -> int:
                 audit.check("C3a", "推理强度选择器无 11 颗星光星座 (✦)", False, "model picker trigger not found")
                 audit.check("C3b", "推理强度/模型选择器无紫蓝霓虹渐变与星光节点", False, "model picker trigger not found")
 
-            # ---- D. Sidebar IA & core view switching ----
+            # ---- R1. Round 1 research-first streamlining (default labs OFF) ----
+            labs_stored_default = page.evaluate(
+                "() => localStorage.getItem('probelab_experimental_labs')"
+            )
+            start_cards = page.locator('[data-testid="research-start-cards"]')
+            found_cards = []
+            for cid in ("literature_research", "gap_hypothesis", "data_experiment", "verify_manuscript"):
+                card = page.locator(f'[data-testid="research-start-card-{cid}"]')
+                if card.count() == 1 and card.first.is_visible():
+                    found_cards.append(cid)
+            home_loc = page.locator('[data-testid="home-scroll"]')
+            home_text = home_loc.inner_text() if home_loc.count() else ""
+            forbidden_home_markers = (
+                "palmerpenguins",
+                "企鹅",
+                "离线样例已就绪",
+                "免模型离线复算",
+                "离线样例",
+                "文献复算",
+            )
+            found_home_forbidden = [m for m in forbidden_home_markers if m in home_text]
+            first_use_card = page.locator('[data-testid="first-use-start-card"]')
+            first_use_visible = first_use_card.count() > 0 and first_use_card.first.is_visible()
+            audit.check(
+                "R1.1",
+                "默认首页展示 4 张科研起步卡片（文献深研/创新查新/实验分析/复现核验），无企鹅/离线样例推广条与重复复算入口",
+                labs_stored_default in (None, "false")
+                and start_cards.count() == 1
+                and start_cards.first.is_visible()
+                and len(found_cards) == 4
+                and not found_home_forbidden
+                and not first_use_visible,
+                f"labs={labs_stored_default}, cards={found_cards}, startCards={start_cards.count()}, "
+                f"forbidden={found_home_forbidden}, firstUseVisible={first_use_visible}",
+            )
+
+            # Clicking a start card fills a clear prompt and switches to the matching workflow mode.
+            gap_card = page.locator('[data-testid="research-start-card-gap_hypothesis"]').first
+            card_click_ok = False
+            card_click_detail = ""
+            if gap_card.count() and gap_card.is_visible():
+                gap_card.click()
+                page.wait_for_timeout(220)
+                composer_textarea = page.locator("textarea").first
+                filled = composer_textarea.input_value() if composer_textarea.count() else ""
+                mode_btn_text = (
+                    page.locator('[data-testid="composer-mode-btn"]').first.inner_text()
+                    if page.locator('[data-testid="composer-mode-btn"]').count()
+                    else ""
+                )
+                card_click_ok = bool(filled.strip()) and ("创新查新" in mode_btn_text)
+                card_click_detail = f"filledLen={len(filled.strip())}, mode={mode_btn_text.strip()}"
+                if composer_textarea.count():
+                    composer_textarea.fill("")
+                    page.wait_for_timeout(100)
+            audit.check(
+                "R1.1b",
+                "点击起步卡片自动填入清晰研究提示并切换到对应工作流模式",
+                card_click_ok,
+                card_click_detail,
+            )
+
+            # The palmerpenguins offline sample is kept in the secondary 「灵感案例与示例」 drawer, not deleted.
+            inspiration_toggle = page.locator('[data-testid="home-inspiration-toggle"]')
+            template_preserved = False
+            template_detail = "inspiration toggle missing"
+            if inspiration_toggle.count() and inspiration_toggle.first.is_visible():
+                inspiration_toggle.first.click()
+                page.wait_for_timeout(200)
+                if health.get("replication"):
+                    try:
+                        page.locator('[data-testid="first-use-start-card"]').first.wait_for(state="visible", timeout=4000)
+                        template_preserved = True
+                        template_detail = "first-use-start-card visible under 示例模板"
+                    except Exception:
+                        template_preserved = False
+                        template_detail = "first-use-start-card not visible under 示例模板"
+                else:
+                    template_preserved = True
+                    template_detail = "replication unsupported; skipped"
+                inspiration_toggle.first.click()
+                page.wait_for_timeout(180)
+            audit.check(
+                "R1.1c",
+                "企鹅离线样例已移至次级「灵感案例与示例 › 示例模板」入口（未删除）",
+                template_preserved,
+                template_detail,
+            )
+
+            # Composer workflow mode dropdown: exactly 5 canonical research modes.
+            mode_btn = page.locator('[data-testid="composer-mode-btn"]').first
+            mode_dropdown_ok = False
+            mode_dropdown_detail = ""
+            if mode_btn.count() and mode_btn.is_visible():
+                mode_btn.click()
+                page.wait_for_timeout(160)
+                mode_opts = page.locator('[data-testid^="composer-mode-option-"]')
+                opt_ids = tuple(
+                    ((mode_opts.nth(i).get_attribute("data-testid") or "").replace("composer-mode-option-", ""))
+                    for i in range(mode_opts.count())
+                )
+                opt_text = " ".join((mode_opts.nth(i).inner_text() or "") for i in range(mode_opts.count()))
+                missing_mode_names = [n for n in EXPECTED_CANONICAL_MODE_NAMES if n not in opt_text]
+                legacy_opt_ids = [oid for oid in opt_ids if oid not in EXPECTED_CANONICAL_MODES]
+                mode_dropdown_ok = (
+                    opt_ids == EXPECTED_CANONICAL_MODES and not missing_mode_names and not legacy_opt_ids
+                )
+                mode_dropdown_detail = f"ids={opt_ids}, missingNames={missing_mode_names}, legacy={legacy_opt_ids}"
+                mode_btn.click()
+                page.wait_for_timeout(120)
+            else:
+                mode_dropdown_detail = "composer-mode-btn missing"
+            audit.check(
+                "R1.2",
+                "输入区工作流模式下拉仅 5 个规范模式（智能默认/文献深研/创新查新/实验分析/复现核验）",
+                mode_dropdown_ok,
+                mode_dropdown_detail,
+            )
+
+            # Advanced parameter popover hides execution style / topology / compute target while labs are OFF.
+            def _advanced_popover_text() -> str:
+                adv = page.locator('button[aria-label="高级参数与策略选项"]').first
+                if not (adv.count() and adv.is_visible()):
+                    return ""
+                adv.click()
+                page.wait_for_timeout(160)
+                found = ""
+                pops = page.locator(".dl-popover:visible")
+                for i in range(pops.count()):
+                    t = pops.nth(i).inner_text() or ""
+                    if "公开文献库" in t:
+                        found = t
+                        break
+                if not found:
+                    found = "\u0000"  # marker: popover opened but text not found
+                return found
+
+            adv_text_off = _advanced_popover_text()
+            adv_btn_el = page.locator('button[aria-label="高级参数与策略选项"]').first
+            if adv_text_off:
+                adv_btn_el.click()
+                page.wait_for_timeout(120)
+            hidden_knobs = ("执行深度", "单智能体", "主从并行", "五角色闭环", "CPU", "GPU")
+            leaked_knobs = [k for k in hidden_knobs if k in adv_text_off]
+            audit.check(
+                "R1.2b",
+                "默认参数面板隐藏执行深度/拓扑/算力设备（仅保留文献库等运行选项）",
+                bool(adv_text_off) and adv_text_off != "\u0000" and not leaked_knobs,
+                f"hasPopover={bool(adv_text_off) and adv_text_off != chr(0)}, leaked={leaked_knobs}",
+            )
+
+            # ---- D. Sidebar IA & core view switching (default labs OFF) ----
             sidebar = page.locator('[data-testid="app-sidebar"]')
             nav_buttons = sidebar.locator("button")
             audit.check("D0", "侧栏提供清晰的主导航按钮 (>= 4)", nav_buttons.count() >= 4,
                         f"count={nav_buttons.count()}")
             sidebar_txt = sidebar.inner_text() or ""
-            core_entries = ("研究对话", "项目总控", "文献复算")
-            missing_core = [g for g in core_entries if g not in sidebar_txt]
+            core_nav = sidebar.locator('nav[aria-label="核心导航"] button')
+            core_nav_labels = [((core_nav.nth(i).inner_text() or "").strip()) for i in range(core_nav.count())]
+            missing_core = [g for g in EXPECTED_CORE_NAV if g not in sidebar_txt]
+            core_nav_ok = len(core_nav_labels) == 4 and all(lbl in core_nav_labels for lbl in EXPECTED_CORE_NAV)
             has_projects_section = "项目与会话" in sidebar_txt
             has_footer_settings = "设置" in sidebar_txt
             dispatch_toggle = sidebar.locator('[data-testid="sidebar-dispatch-toggle"]')
             has_footer_dispatch = dispatch_toggle.count() > 0 and dispatch_toggle.first.is_visible()
             studios_toggle = sidebar.locator('[data-testid="sidebar-studios-toggle"]')
-            studios_default_collapsed = (
-                studios_toggle.count() > 0 and studios_toggle.first.get_attribute("aria-expanded") == "false"
-            )
-            missing_studios: list[str] = []
-            if studios_toggle.count() > 0 and studios_toggle.first.is_visible():
-                if studios_default_collapsed:
-                    studios_toggle.first.click()
-                    page.wait_for_timeout(180)
-                expanded_txt = sidebar.inner_text() or ""
-                expected_studios = [
-                    "论文工坊",
-                    "方案编排",
-                    "科研看板",
-                    "科研冲刺",
-                    "头脑风暴",
-                    "科研绘图",
-                    "技能中心",
-                    "自主探索",
-                ]
-                if health.get("scheduling"):
-                    expected_studios.append("定时任务")
-                missing_studios = [s for s in expected_studios if s not in expanded_txt]
-                # Collapse back to keep initial sidebar layout clean for subsequent assertions.
-                studios_toggle.first.click()
-                page.wait_for_timeout(150)
-            else:
-                missing_studios = ["科研工坊折叠按钮缺失"]
+            has_studios_toggle = studios_toggle.count() > 0 and studios_toggle.first.is_visible()
+            advanced_sidebar_labels = [
+                "科研看板",
+                "科研冲刺",
+                "方案编排",
+                "头脑风暴",
+                "科研绘图",
+                "技能中心",
+                "自主探索",
+                "定时任务",
+                "调度台",
+                "实验室",
+                "文献复算",
+            ]
+            visible_advanced_sidebar = [s for s in advanced_sidebar_labels if s in sidebar_txt]
             d0b_ok = (
                 not missing_core
+                and core_nav_ok
                 and has_projects_section
                 and has_footer_settings
-                and has_footer_dispatch
-                and studios_default_collapsed
-                and not missing_studios
+                and not has_footer_dispatch
+                and not has_studios_toggle
+                and not visible_advanced_sidebar
             )
             audit.check(
                 "D0b",
-                "侧栏采用 3 段式原生架构（3 核心入口 + 默认折叠科研工坊 + 项目与会话 + 底栏设置/调度台）",
+                "默认侧栏仅保留 4 个核心科研入口（研究对话/文献复现/论文工坊/项目证据），无 看板/冲刺/方案编排/调度台",
                 d0b_ok,
-                f"missingCore={missing_core}, projects={has_projects_section}, settings={has_footer_settings}, "
-                f"dispatch={has_footer_dispatch}, defaultCollapsed={studios_default_collapsed}, missingStudios={missing_studios}",
+                f"coreNav={core_nav_labels}, missingCore={missing_core}, projects={has_projects_section}, "
+                f"settings={has_footer_settings}, dispatch={has_footer_dispatch}, studiosToggle={has_studios_toggle}, "
+                f"advancedVisible={visible_advanced_sidebar}",
             )
 
-            for idx, (label, selector, hints) in enumerate(CORE_VIEWS, start=1):
+            for idx, (label, selector, hints) in enumerate(CORE_VIEWS):
+                view_code = CORE_VIEW_CODES[idx]
                 btn = page.locator(selector).first
                 if not (btn.count() and btn.is_visible()):
-                    audit.check(f"D{idx}", f"切换到「{label}」视图并正常渲染", False, "nav button not found")
+                    audit.check(view_code, f"切换到「{label}」视图并正常渲染", False, "nav button not found")
                     continue
                 btn.click()
                 # Lazy-loaded studio views (e.g. ProjectHub) first show a loading state;
@@ -590,7 +751,7 @@ def main() -> int:
                     page.wait_for_function(
                         """() => {
                             const roots = [...document.querySelectorAll(
-                                'main, [data-testid="project-hub-scroll"], [data-testid="replication-scroll"], [data-testid="home-scroll"]'
+                                'main, [data-testid="project-hub-scroll"], [data-testid="replication-scroll"], [data-testid="home-scroll"], [data-testid="paper-studio"]'
                             )];
                             return roots.some(r => r.getBoundingClientRect().height >= 200);
                         }""",
@@ -603,7 +764,7 @@ def main() -> int:
                 content_nodes = page.evaluate(
                     """() => {
                         const roots = [...document.querySelectorAll(
-                            'main, [data-testid="project-hub-scroll"], [data-testid="replication-scroll"], [data-testid="home-scroll"]'
+                            'main, [data-testid="project-hub-scroll"], [data-testid="replication-scroll"], [data-testid="home-scroll"], [data-testid="paper-studio"]'
                         )];
                         return Math.round(Math.max(0, ...roots.map(r => r.getBoundingClientRect().height)));
                     }"""
@@ -618,7 +779,7 @@ def main() -> int:
                     }"""
                 )
                 audit.check(
-                    f"D{idx}",
+                    view_code,
                     f"切换到「{label}」视图并正常渲染（有标题与主内容区）",
                     title_ok and has_content and err_count == 0,
                     f"titleOk={title_ok}, mainHeight={content_nodes}px, errors={err_count}",
@@ -631,16 +792,182 @@ def main() -> int:
                         "设置" in settings_text and len(settings_text) > 80,
                         f"dialogTextLen={len(settings_text)}")
 
-            # Close settings temporarily to run D5 single-header guard across 6 studios.
+            # ---- R1.3 Default settings surface: 4 tabs + inline model sub-sections ----
+            tab_btns = settings_dialog.locator('[data-testid^="settings-tab-"]')
+            tab_ids = [
+                ((tab_btns.nth(i).get_attribute("data-testid") or "").replace("settings-tab-", ""))
+                for i in range(tab_btns.count())
+            ]
+            tab_texts = [((tab_btns.nth(i).inner_text() or "").strip()) for i in range(tab_btns.count())]
+            expected_tab_labels = ["模型配置", "工作区与环境", "隐私与安全", "外观与偏好"]
+            missing_tab_labels = [t for t in expected_tab_labels if not any(t in tx for tx in tab_texts)]
+            leaked_adv_tabs = [t for t in EXPECTED_ADVANCED_SETTINGS_TABS if any(t in tx for tx in tab_texts)]
+            model_sections = settings_dialog.locator('[data-testid="settings-model-sections"]')
+            seg_text = model_sections.inner_text() if model_sections.count() else ""
+            seg_ok = all(lbl in seg_text for lbl in ("主对话模型", "多模型池", "CLI 工具"))
+            sub_ok = False
+            if model_sections.count():
+                pool_radio = model_sections.locator('[role="radio"]', has_text="多模型池").first
+                cli_radio = model_sections.locator('[role="radio"]', has_text="CLI 工具").first
+                primary_radio = model_sections.locator('[role="radio"]', has_text="主对话模型").first
+                pool_radio.click()
+                page.wait_for_timeout(160)
+                pool_shown = settings_dialog.locator('[data-testid="settings-model-pool-section"]').count() > 0
+                cli_radio.click()
+                page.wait_for_timeout(160)
+                cli_shown = settings_dialog.locator('[data-testid="settings-model-cli-section"]').count() > 0
+                primary_radio.click()
+                page.wait_for_timeout(160)
+                primary_shown = (
+                    settings_dialog.locator('[data-testid="settings-model-pool-section"]').count() == 0
+                    and settings_dialog.locator('[data-testid="settings-model-cli-section"]').count() == 0
+                    and settings_dialog.locator('[data-testid="settings-model-sections"]').count() > 0
+                )
+                sub_ok = pool_shown and cli_shown and primary_shown
+            audit.check(
+                "R1.3",
+                "默认设置仅 4 个页签（模型配置/工作区与环境/隐私与安全/外观与偏好），模型配置内联 主对话模型/多模型池/CLI 工具 分区",
+                tab_ids == EXPECTED_CORE_SETTINGS_TABS
+                and not missing_tab_labels
+                and not leaked_adv_tabs
+                and seg_ok
+                and sub_ok,
+                f"tabs={tab_ids}, labels={tab_texts}, missing={missing_tab_labels}, leakedAdv={leaked_adv_tabs}, "
+                f"seg={seg_ok}, subSections={sub_ok}",
+            )
+
+            # Workspace tab folds shortcuts; privacy tab folds key status.
+            settings_dialog.locator('[data-testid="settings-tab-workspace"]').click()
+            page.wait_for_timeout(200)
+            ws_text = settings_dialog.inner_text() or ""
+            ws_ok = (
+                settings_dialog.locator('[data-testid="settings-shortcuts-section"]').count() > 0
+                and "快捷键" in ws_text
+                and "Ctrl" in ws_text
+            )
+            settings_dialog.locator('[data-testid="settings-tab-privacy"]').click()
+            page.wait_for_timeout(200)
+            pv_text = settings_dialog.inner_text() or ""
+            pv_ok = "密钥状态" in pv_text and "对话模型密钥" in pv_text
+            audit.check(
+                "R1.3b",
+                "「工作区与环境」内联快捷键，「隐私与安全」内联密钥状态（无功能丢失）",
+                ws_ok and pv_ok,
+                f"shortcuts={ws_ok}, keyStatus={pv_ok}",
+            )
+
+            # ---- R1.4 Toggle labs ON via Appearance tab; advanced settings tabs restored ----
+            settings_dialog.locator('[data-testid="settings-tab-appearance"]').click()
+            page.wait_for_timeout(220)
+            labs_switch = settings_dialog.locator('[role="switch"][aria-label="实验室 / 高级编排功能"]').first
+            labs_switch_ok = False
+            labs_switch_detail = "labs switch missing"
+            if labs_switch.count() and labs_switch.is_visible():
+                labs_before = labs_switch.get_attribute("aria-checked")
+                labs_switch.click()
+                page.wait_for_timeout(260)
+                labs_after = labs_switch.get_attribute("aria-checked")
+                labs_stored = page.evaluate(
+                    "() => localStorage.getItem('probelab_experimental_labs')"
+                )
+                tab_btns_on = settings_dialog.locator('[data-testid^="settings-tab-"]')
+                tab_ids_on = [
+                    ((tab_btns_on.nth(i).get_attribute("data-testid") or "").replace("settings-tab-", ""))
+                    for i in range(tab_btns_on.count())
+                ]
+                tab_texts_on = [((tab_btns_on.nth(i).inner_text() or "").strip()) for i in range(tab_btns_on.count())]
+                missing_adv_tabs = [
+                    t for t in EXPECTED_ADVANCED_SETTINGS_TABS if not any(t in tx for tx in tab_texts_on)
+                ]
+                labs_switch_ok = (
+                    labs_before == "false"
+                    and labs_after == "true"
+                    and labs_stored == "true"
+                    and len(tab_ids_on) == 11
+                    and not missing_adv_tabs
+                )
+                labs_switch_detail = (
+                    f"before={labs_before}, after={labs_after}, stored={labs_stored}, "
+                    f"tabs={len(tab_ids_on)}, missingAdvTabs={missing_adv_tabs}"
+                )
+            audit.check(
+                "R1.4",
+                "外观与偏好中开启「实验室 / 高级编排功能」后无损恢复 7 个高级设置页签（共 11 个）",
+                labs_switch_ok,
+                labs_switch_detail,
+            )
+
+            # Close settings; labs ON should restore advanced sidebar entries and composer knobs.
             page.keyboard.press("Escape")
             try:
                 settings_dialog.wait_for(state="hidden", timeout=6000)
             except Exception:
                 pass
+
+            sidebar_txt_on = sidebar.inner_text() or ""
+            has_studios_toggle_on = studios_toggle.count() > 0 and studios_toggle.first.is_visible()
+            has_dispatch_on = dispatch_toggle.count() > 0 and dispatch_toggle.first.is_visible()
+            restored_missing: list[str] = []
+            if has_studios_toggle_on:
+                if studios_toggle.first.get_attribute("aria-expanded") != "true":
+                    studios_toggle.first.click()
+                    page.wait_for_timeout(220)
+                expanded_txt = sidebar.inner_text() or ""
+                expected_restored_studios = [
+                    "方案编排",
+                    "科研看板",
+                    "科研冲刺",
+                    "头脑风暴",
+                    "科研绘图",
+                    "技能中心",
+                    "自主探索",
+                ]
+                if health.get("scheduling"):
+                    expected_restored_studios.append("定时任务")
+                restored_missing = [s for s in expected_restored_studios if s not in expanded_txt]
+                # Collapse back to keep sidebar layout clean for subsequent checks.
+                studios_toggle.first.click()
+                page.wait_for_timeout(160)
+            else:
+                restored_missing = ["实验室折叠按钮缺失"]
+            audit.check(
+                "R1.5",
+                "开启实验室功能后侧栏无损恢复 8 个高级工作室入口与调度台",
+                has_studios_toggle_on
+                and has_dispatch_on
+                and "实验室" in sidebar_txt_on
+                and "调度台" in sidebar_txt_on
+                and not restored_missing,
+                f"studiosToggle={has_studios_toggle_on}, dispatch={has_dispatch_on}, missing={restored_missing}",
+            )
+
+            # Return to chat home so the composer is available, then verify labs ON restores knobs.
+            chat_nav_home = page.locator('[data-testid="sidebar-nav-chat"]').first
+            if chat_nav_home.count() and chat_nav_home.is_visible():
+                chat_nav_home.click()
+                page.wait_for_timeout(300)
+            adv_text_on = _advanced_popover_text()
+            adv_btn_on = page.locator('button[aria-label="高级参数与策略选项"]').first
+            if adv_text_on:
+                adv_btn_on.click()
+                page.wait_for_timeout(120)
+            popover_options_on = page.evaluate(
+                "() => [...document.querySelectorAll('.dl-popover select option')].map(o => o.textContent || '').join(' ')"
+            )
+            adv_haystack = adv_text_on + " " + (popover_options_on or "")
+            restored_knobs = ("执行深度", "单智能体", "主从并行", "五角色闭环", "CPU", "公开文献库")
+            missing_knobs_on = [k for k in restored_knobs if k not in adv_haystack]
+            audit.check(
+                "R1.5b",
+                "开启实验室功能后参数面板恢复执行深度/拓扑/算力选项（无功能丢失）",
+                bool(adv_text_on) and adv_text_on != "\u0000" and not missing_knobs_on,
+                f"hasPopover={bool(adv_text_on) and adv_text_on != chr(0)}, missing={missing_knobs_on}",
+            )
+
             single_header_targets = (
-                ("项目总控", False),
-                ("文献复算", False),
-                ("论文工坊", True),
+                ("项目证据", False),
+                ("文献复现", False),
+                ("论文工坊", False),
                 ("科研看板", True),
                 ("科研绘图", True),
                 ("技能中心", True),
@@ -751,8 +1078,8 @@ def main() -> int:
             focus_targets = [
                 ("研究对话",),
                 ("设置",),
-                ("项目总控",),
-                ("文献复算",),
+                ("项目证据",),
+                ("文献复现",),
             ]
             for label_opts in focus_targets:
                 loc = None
@@ -781,6 +1108,11 @@ def main() -> int:
                 picker_btn.first.focus()
                 if not page.evaluate("() => document.activeElement?.getAttribute('data-testid') === 'composer-model-picker-btn'"):
                     focus_results.append("composer-model-picker-btn:not-focused")
+            mode_btn_focus = page.locator('[data-testid="composer-mode-btn"]')
+            if mode_btn_focus.count() and mode_btn_focus.is_visible():
+                mode_btn_focus.first.focus()
+                if not page.evaluate("() => document.activeElement?.getAttribute('data-testid') === 'composer-mode-btn'"):
+                    focus_results.append("composer-mode-btn:not-focused")
             audit.check("F1", "核心按钮/输入框可正常键盘聚焦", not focus_results, f"issues={focus_results}")
 
             # Trigger non-destructive "重命名" / "新建项目" style flow only if it wouldn't
@@ -815,7 +1147,7 @@ def main() -> int:
                     over_v <= 2,
                     f"{detail_v}, over={over_v}px",
                 )
-                if label in ("项目总控", "文献复算"):
+                if label in ("项目证据", "文献复现"):
                     clipped = page.evaluate(
                         """() => {
                             const vw = window.innerWidth;
