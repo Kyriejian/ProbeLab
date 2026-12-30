@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import { EmptyState, SegmentedControl, useDialog } from '../components/ui';
+import { Badge, EmptyState, SegmentedControl, WorkspaceHeaderSlot, useDialog } from '../components/ui';
 import type { CliAgentPublic, PlanAnnotation, PlanBlock, PublicConfig, ResearchPlan } from '../types';
 
 interface Props {
@@ -521,87 +521,149 @@ export const PlanWeaveStudio: React.FC<Props> = ({
     return map;
   }, [activePlan?.annotations]);
 
+  const showSidebar = plans.length > 0;
+
   return (
     <div className="h-full flex overflow-hidden" style={{ backgroundColor: 'var(--dl-bg)' }}>
-      {/* Left Plans List */}
-      <aside
-        className="w-68 shrink-0 border-r flex flex-col overflow-hidden"
-        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
-      >
-        <div className="px-4 py-4 border-b flex items-center justify-between gap-2" style={{ borderColor: 'var(--dl-border)' }}>
-          <div className="flex items-center gap-2 text-[15px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-            <FileCheck2 className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
-            <span>方案编排</span>
-          </div>
-          {plans.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setCreating((v) => !v)}
-              className="dl-btn dl-btn-primary dl-btn-sm"
-            >
-              <Plus className="h-3.5 w-3.5" /> 新建
-            </button>
-          )}
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
-          {loading && !plans.length ? (
-            <div className="py-10 flex items-center justify-center gap-2 text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
-              <Loader2 className="h-4 w-4 animate-spin" /> 加载中…
+      <WorkspaceHeaderSlot
+        leading={<FileCheck2 className="h-4 w-4" style={{ color: 'var(--dl-text-secondary)' }} />}
+        title={activePlan && !creating ? activePlan.title : '方案编排'}
+        badge={
+          activePlan && !creating ? (
+            <Badge mono size="sm">
+              v{activePlan.version}
+            </Badge>
+          ) : plans.length > 0 ? (
+            <Badge size="sm" mono>
+              {plans.length}
+            </Badge>
+          ) : undefined
+        }
+        center={
+          activePlan && !creating ? (
+            <div className="hidden lg:flex">
+              <SegmentedControl
+                size="sm"
+                value={mode}
+                onChange={setMode}
+                ariaLabel="方案视图模式"
+                options={[
+                  { value: 'review', label: '行内审阅' },
+                  { value: 'edit', label: '源码编辑' },
+                  { value: 'dag', label: `DAG (${activePlan.stats.passed_blocks}/${activePlan.stats.total_blocks})` },
+                ]}
+              />
             </div>
-          ) : plans.length === 0 ? (
-            <div className="px-3 py-8 text-center text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-              暂无实验方案
-            </div>
-          ) : (
-            plans.map((p) => {
-              const sel = activePlan?.id === p.id;
-              return (
-                <div
-                  key={p.id}
-                  onClick={() => {
-                    setCreating(false);
-                    setActiveId(p.id);
-                  }}
-                  className="group rounded-xl p-3 border cursor-pointer transition space-y-1.5"
-                  style={{
-                    backgroundColor: sel ? 'var(--dl-card)' : 'transparent',
-                    borderColor: sel ? 'var(--dl-border-strong)' : 'transparent',
-                  }}
+          ) : undefined
+        }
+        actions={
+          showSidebar ? (
+            <div className="flex items-center gap-1.5">
+              {activePlan && !creating && activePlan.stats.open_annotations > 0 && (
+                <button
+                  type="button"
+                  disabled={revising}
+                  onClick={() => void handleRevisePlan()}
+                  className="dl-btn dl-btn-primary dl-btn-sm"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-[13.5px] font-medium leading-snug line-clamp-2" style={{ color: 'var(--dl-text)' }}>
-                      {p.title}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleDeletePlan(p.id);
-                      }}
-                      className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-[var(--dl-status-err)] transition shrink-0"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                  <div className="flex items-center gap-2 text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                    <span className="font-mono">v{p.version}</span>
-                    <span>·</span>
-                    <span>
-                      DAG {p.stats.passed_blocks}/{p.stats.total_blocks}
-                    </span>
-                    {p.stats.open_annotations > 0 && (
-                      <span className="dl-status-warn px-1.5 py-0.5 rounded-[5px] border text-[11.5px]">
-                        {p.stats.open_annotations} 批注
+                  {revising ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+                  <span className="hidden sm:inline">修订 ({activePlan.stats.open_annotations})</span>
+                  <span className="sm:hidden">{activePlan.stats.open_annotations}</span>
+                </button>
+              )}
+              {activePlan && !creating && (
+                <button
+                  type="button"
+                  disabled={exportingBoard}
+                  onClick={() => void handleExportToBoard()}
+                  className="dl-btn dl-btn-outline dl-btn-sm"
+                  title="导出至科研看板"
+                >
+                  {exportingBoard ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KanbanSquare className="h-3.5 w-3.5" />}
+                  <span className="hidden md:inline">导出看板</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCreating((v) => !v)}
+                className="dl-btn dl-btn-outline dl-btn-sm"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">新建</span>
+              </button>
+            </div>
+          ) : undefined
+        }
+      />
+
+      {/* Left Plans List (hidden when empty so EmptyState owns the full canvas) */}
+      {showSidebar && (
+        <aside
+          className="hidden md:flex w-64 shrink-0 border-r flex-col overflow-hidden"
+          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
+        >
+          <div
+            className="px-3.5 h-[36px] border-b flex items-center justify-between text-[11.5px] font-medium shrink-0"
+            style={{ borderColor: 'var(--dl-border-soft)', color: 'var(--dl-text-muted)' }}
+          >
+            <span>全部方案</span>
+            <span className="dl-tabular">{plans.length}</span>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2 space-y-1">
+            {loading && !plans.length ? (
+              <div className="py-10 flex items-center justify-center gap-2 text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
+                <Loader2 className="h-4 w-4 animate-spin" /> 加载中…
+              </div>
+            ) : (
+              plans.map((p) => {
+                const sel = activePlan?.id === p.id;
+                return (
+                  <div
+                    key={p.id}
+                    onClick={() => {
+                      setCreating(false);
+                      setActiveId(p.id);
+                    }}
+                    className="group rounded-lg px-3 py-2.5 cursor-pointer dl-interactive space-y-1.5 hover:bg-[var(--dl-hover)]"
+                    style={{
+                      backgroundColor: sel ? 'var(--dl-sel)' : 'transparent',
+                    }}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-[13px] font-medium leading-snug line-clamp-2" style={{ color: 'var(--dl-text)' }}>
+                        {p.title}
                       </span>
-                    )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDeletePlan(p.id);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-[var(--dl-status-err)] transition shrink-0"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2 text-[11.5px] dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
+                      <span className="font-mono">v{p.version}</span>
+                      <span>·</span>
+                      <span>
+                        DAG {p.stats.passed_blocks}/{p.stats.total_blocks}
+                      </span>
+                      {p.stats.open_annotations > 0 && (
+                        <Badge variant="warn" size="sm">
+                          {p.stats.open_annotations} 批注
+                        </Badge>
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </aside>
+                );
+              })
+            )}
+          </div>
+        </aside>
+      )}
 
       {/* Main Plan Weave Stage */}
       <main className="flex-1 min-w-0 flex flex-col overflow-hidden">
@@ -679,66 +741,22 @@ export const PlanWeaveStudio: React.FC<Props> = ({
           </div>
         ) : (
           <>
-            {/* Top Bar */}
+            {/* Compact mobile/tablet mode bar (desktop uses unified 42px top header slot) */}
             <div
-              className="px-6 py-3.5 border-b flex flex-wrap items-center justify-between gap-3 shrink-0"
+              className="flex lg:hidden items-center justify-between gap-2 px-4 py-2 border-b shrink-0 overflow-x-auto"
               style={{ borderColor: 'var(--dl-border)' }}
             >
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h1 className="dl-page-title truncate">
-                    {activePlan.title}
-                  </h1>
-                  <span className="dl-pill-quiet dl-tabular font-mono text-[11.5px] px-2 py-0.5 rounded-[5px] border border-[var(--dl-border)]">
-                    v{activePlan.version}
-                  </span>
-                  {activePlan.disk_dir && (
-                    <span
-                      className="hidden xl:inline text-[11.5px] font-mono px-2 py-0.5 rounded-[5px] truncate max-w-[260px]"
-                      style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-muted)' }}
-                      title={activePlan.disk_dir}
-                    >
-                      .probelab/plans/{activePlan.id}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <SegmentedControl
-                  value={mode}
-                  onChange={setMode}
-                  ariaLabel="方案视图模式"
-                  options={[
-                    { value: 'review', label: '逐行行内审阅' },
-                    { value: 'edit', label: '源码编辑' },
-                    { value: 'dag', label: `DAG 任务图 (${activePlan.stats.passed_blocks}/${activePlan.stats.total_blocks})` },
-                  ]}
-                />
-
-                {activePlan.stats.open_annotations > 0 && (
-                  <button
-                    type="button"
-                    disabled={revising}
-                    onClick={() => void handleRevisePlan()}
-                    className="dl-interactive dl-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
-                  >
-                    {revising ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
-                    <span>按批注一键修订 ({activePlan.stats.open_annotations})</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  disabled={exportingBoard}
-                  onClick={() => void handleExportToBoard()}
-                  className="dl-interactive inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[12.5px] hover:bg-[var(--dl-hover)] disabled:opacity-50"
-                  style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
-                >
-                  {exportingBoard ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KanbanSquare className="h-3.5 w-3.5" />}
-                  <span>导出看板</span>
-                </button>
-              </div>
+              <SegmentedControl
+                size="sm"
+                value={mode}
+                onChange={setMode}
+                ariaLabel="方案视图模式"
+                options={[
+                  { value: 'review', label: '行内审阅' },
+                  { value: 'edit', label: '源码编辑' },
+                  { value: 'dag', label: `DAG (${activePlan.stats.passed_blocks}/${activePlan.stats.total_blocks})` },
+                ]}
+              />
             </div>
 
             {/* Body */}

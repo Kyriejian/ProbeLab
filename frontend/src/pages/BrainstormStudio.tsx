@@ -30,7 +30,7 @@ import {
 import { api } from '../api';
 import { CouncilView } from '../components/CouncilView';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
-import { useDialog, SegmentedControl } from '../components/ui';
+import { Badge, SegmentedControl, WorkspaceHeaderSlot, useDialog } from '../components/ui';
 import type {
   BrainstormDirection,
   BrainstormLens,
@@ -566,10 +566,12 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
   if (creatingNew || (!activeSession && !loadingList)) {
     return (
       <div className="h-full overflow-y-auto flex flex-col items-center justify-center px-5 sm:px-8 py-10">
-        <div className="w-full max-w-[760px] flex flex-col items-center dl-fade-up">
-          {/* Return to existing sessions bar if any exist */}
-          {sessions.length > 0 && (
-            <div className="w-full flex items-center justify-between mb-6">
+        <WorkspaceHeaderSlot
+          leading={<Lightbulb className="h-4 w-4" style={{ color: 'var(--dl-text-secondary)' }} />}
+          title="头脑风暴"
+          badge={sessions.length > 0 ? <Badge size="sm" mono>{sessions.length}</Badge> : undefined}
+          actions={
+            sessions.length > 0 ? (
               <button
                 type="button"
                 onClick={() => {
@@ -579,24 +581,27 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                 className="dl-btn dl-btn-outline dl-btn-sm"
               >
                 <ChevronRight className="h-3.5 w-3.5 rotate-180" />
-                返回最近头脑风暴（{sessions.length}）
+                <span className="hidden sm:inline">返回最近</span>
               </button>
-              <span className="text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                {config?.chat.has_api_key ? `模型已就绪 · ${config.chat.model}` : '免密钥结构模式可用 · 文献直连'}
+            ) : (
+              <span className="hidden lg:inline text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                {config?.chat.has_api_key ? config.chat.model : '免密钥结构模式可用'}
               </span>
-            </div>
-          )}
+            )
+          }
+        />
 
-          {/* Serene Headline */}
+        <div className="w-full max-w-[680px] flex flex-col items-center dl-fade-up">
+          {/* Calm Home-Aligned Headline */}
           <h1 className="dl-page-title text-[20px] font-semibold text-center mb-2">
             从模糊灵感到可证伪假说
           </h1>
-          <p className="text-[13.5px] text-center max-w-xl mb-6" style={{ color: 'var(--dl-text-secondary)' }}>
-            输入初步想法，自动锚定公开文献、对比 4 个差异化研究方向、进行虚拟审稿与假说融合，并沉淀为实时可讨论的 <code className="font-mono text-[12.5px]">brainstorm.md</code>。
+          <p className="text-[13px] text-center max-w-lg mb-6" style={{ color: 'var(--dl-text-secondary)' }}>
+            输入初步想法，自动锚定公开文献、对比 4 个差异化方向并沉淀为实时可讨论的 <code className="font-mono text-[12px]">brainstorm.md</code>。
           </p>
 
           {/* Main Floating Seed Composer */}
-          <form onSubmit={handleCreateSession} className="w-full dl-composer rounded-xl px-5 pt-4 pb-3.5 space-y-3.5">
+          <form onSubmit={handleCreateSession} className="w-full dl-composer rounded-xl px-4 pt-3.5 pb-3 space-y-3">
             <textarea
               rows={3}
               value={topicInput}
@@ -608,14 +613,15 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                 }
               }}
               placeholder="描述你的初步研究灵感、想攻克的实验难题，或觉得现有方法不对劲的地方…"
-              className="w-full bg-transparent text-[15px] leading-[1.6] outline-none resize-none placeholder:text-[var(--dl-text-muted)]"
-              style={{ color: 'var(--dl-text)', minHeight: 82 }}
+              className="dl-input-bare w-full bg-transparent text-[14.5px] leading-[1.6] outline-none resize-none placeholder:text-[var(--dl-text-muted)]"
+              style={{ color: 'var(--dl-text)', minHeight: 78 }}
             />
 
             {/* Lens Switcher */}
-            <div className="overflow-x-auto no-scrollbar pt-1">
+            <div className="overflow-x-auto no-scrollbar">
               <SegmentedControl
                 mode="radiogroup"
+                size="sm"
                 ariaLabel="思考视角"
                 value={lens}
                 onChange={setLens}
@@ -629,15 +635,15 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
 
             {/* Bottom controls inside card */}
             <div
-              className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t"
-              style={{ borderColor: 'var(--dl-border)' }}
+              className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t"
+              style={{ borderColor: 'var(--dl-border-soft)' }}
             >
               <div className="flex flex-wrap items-center gap-3">
                 <select
                   aria-label="学科领域"
                   value={discipline}
                   onChange={(e) => setDiscipline(e.target.value)}
-                  className="rounded-md px-3 py-1.5 text-[13px] border outline-none cursor-pointer"
+                  className="h-[28px] rounded-md px-2.5 text-[12.5px] border outline-none cursor-pointer"
                   style={{
                     backgroundColor: 'var(--dl-wash-bg)',
                     borderColor: 'var(--dl-border)',
@@ -651,26 +657,26 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                   ))}
                 </select>
 
-                <label className="inline-flex items-center gap-2 text-[13px] cursor-pointer select-none" style={{ color: 'var(--dl-text-secondary)' }}>
+                <label className="inline-flex items-center gap-1.5 text-[12.5px] cursor-pointer select-none" style={{ color: 'var(--dl-text-secondary)' }}>
                   <input
                     type="checkbox"
                     checked={groundLiterature}
                     onChange={(e) => setGroundLiterature(e.target.checked)}
                     style={{ accentColor: 'var(--dl-accent)' }}
                   />
-                  <span>联网锚定 OpenAlex / arXiv 文献</span>
+                  <span>锚定公开文献</span>
                 </label>
               </div>
 
               <button
                 type="submit"
                 disabled={submittingSeed || topicInput.trim().length < 2}
-                className="dl-btn dl-btn-primary rounded-md"
+                className="dl-btn dl-btn-primary dl-btn-sm"
               >
                 {submittingSeed ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    正在发散方向…
+                    发散中…
                   </>
                 ) : (
                   <>
@@ -682,12 +688,12 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
             </div>
           </form>
 
-          {/* Starter Topic Pills */}
-          <div className="w-full mt-6 space-y-2.5">
-            <div className="text-[12px] text-center" style={{ color: 'var(--dl-text-muted)' }}>
-              或者从一个示范议题快速体验
+          {/* Quiet Hairline Starter Topic Strips */}
+          <div className="w-full mt-6 space-y-1.5">
+            <div className="text-[11.5px] pl-1" style={{ color: 'var(--dl-text-muted)' }}>
+              示范议题
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="dl-hairline-list">
               {STARTER_TOPICS.map((st) => (
                 <button
                   key={st.label}
@@ -696,15 +702,17 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
                     setDiscipline(st.discipline);
                     setTopicInput(st.topic);
                   }}
-                  className="rounded-lg p-3.5 text-left transition hover:bg-[var(--dl-hover)] space-y-1"
-                  style={{ backgroundColor: 'var(--dl-wash-bg)' }}
+                  className="w-full px-2 py-2.5 flex items-center justify-between gap-3 text-left rounded-md"
                 >
-                  <div className="text-[13px] font-medium" style={{ color: 'var(--dl-text)' }}>
-                    {st.label}
+                  <div className="min-w-0 flex items-center gap-2.5">
+                    <span className="text-[12.5px] font-medium shrink-0" style={{ color: 'var(--dl-text)' }}>
+                      {st.label}
+                    </span>
+                    <span className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                      {st.topic}
+                    </span>
                   </div>
-                  <div className="text-[12px] line-clamp-2 leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
-                    {st.topic}
-                  </div>
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
                 </button>
               ))}
             </div>
@@ -729,141 +737,135 @@ export const BrainstormStudio: React.FC<BrainstormStudioProps> = ({
   // VIEW 2: Active 2-Pane Brainstorm Canvas + Living brainstorm.md Sidecar
   // =========================================================================
   return (
-    <div className="h-full flex flex-col overflow-hidden">
-      {/* Top Session & Stage Bar */}
-      <div
-        className="px-5 py-3 border-b flex flex-wrap items-center justify-between gap-3 shrink-0"
-        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-bg)' }}
-      >
-        {/* Left: Session Selector + New */}
-        <div className="flex items-center gap-2 min-w-0 relative">
+    <div className="h-full flex flex-col overflow-hidden relative">
+      <WorkspaceHeaderSlot
+        leading={<Lightbulb className="h-4 w-4" style={{ color: 'var(--dl-text-secondary)' }} />}
+        title={
           <button
             type="button"
             onClick={() => setShowHistoryMenu((v) => !v)}
-            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-[14px] font-medium max-w-[300px] transition hover:bg-[var(--dl-hover)]"
-            style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+            className="inline-flex items-center gap-1.5 px-1.5 py-0.5 -ml-1.5 rounded-md max-w-[240px] sm:max-w-[300px] dl-interactive hover:bg-[var(--dl-hover)]"
+            style={{ color: 'var(--dl-text)' }}
           >
-            <Lightbulb className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
-            <span className="truncate">{activeSession.title}</span>
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
+            <span className="truncate text-[13.5px] font-medium">{activeSession.title}</span>
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-65" />
           </button>
+        }
+        center={
+          <div className="hidden xl:flex items-center gap-1">
+            {STAGE_STEPS.map((st, idx) => {
+              const passed = idx <= activeStageIndex;
+              const current = idx === activeStageIndex;
+              return (
+                <React.Fragment key={st.id}>
+                  <span
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] text-[11.5px]"
+                    style={{
+                      backgroundColor: current ? 'var(--dl-sel)' : 'transparent',
+                      color: current ? 'var(--dl-text)' : passed ? 'var(--dl-text-secondary)' : 'var(--dl-text-muted)',
+                      fontWeight: current ? 500 : 400,
+                    }}
+                  >
+                    <span className="dl-tabular">{st.num}</span>
+                    <span>{st.label}</span>
+                  </span>
+                  {idx < STAGE_STEPS.length - 1 && (
+                    <ChevronRight className="h-3 w-3" style={{ color: 'var(--dl-border-strong)' }} />
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </div>
+        }
+        actions={
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setCreatingNew(true);
+                setShowHistoryMenu(false);
+                setCheckedIds([]);
+                setDiscussSection('');
+                setEditingDoc(false);
+              }}
+              className="dl-btn dl-btn-outline dl-btn-sm"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">新构思</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowDocPane((v) => !v)}
+              className="dl-btn dl-btn-outline dl-btn-sm"
+              style={
+                showDocPane
+                  ? { borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-sel)' }
+                  : undefined
+              }
+              title="切换 brainstorm.md 文档侧栏"
+            >
+              {showDocPane ? <PanelRightClose className="h-3.5 w-3.5" /> : <PanelRightOpen className="h-3.5 w-3.5" />}
+              <span className="hidden md:inline font-mono text-[12px]">brainstorm.md</span>
+            </button>
+          </div>
+        }
+      />
 
-          {showHistoryMenu && (
-            <div className="dl-popover dl-pop-in absolute left-0 top-11 z-40 w-80 rounded-xl p-2 space-y-1">
-              <div className="px-2.5 py-1 flex items-center justify-between">
-                <span className="text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                  历史头脑风暴 ({sessions.length})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowHistoryMenu(false)}
-                  className="p-0.5 rounded hover:bg-[var(--dl-hover)]"
-                  style={{ color: 'var(--dl-text-muted)' }}
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="max-h-64 overflow-y-auto space-y-0.5">
-                {sessions.map((s) => {
-                  const isCur = s.id === activeSession.id;
-                  return (
-                    <div
-                      key={s.id}
-                      onClick={() => {
-                        setActiveSession(s);
-                        setCheckedIds([]);
-                        setDiscussSection('');
-                        setEditingDoc(false);
-                        setShowHistoryMenu(false);
-                      }}
-                      className="group flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl cursor-pointer transition hover:bg-[var(--dl-hover)]"
-                      style={{
-                        backgroundColor: isCur ? 'var(--dl-accent-soft)' : undefined,
-                      }}
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[13.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
-                          {s.title}
-                        </div>
-                        <div className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
-                          {s.discipline} · {s.directions.length} 个方向
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => void handleDeleteSession(s.id, e)}
-                        className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-[var(--dl-status-err)] transition"
-                        title="删除记录"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={() => {
-              setCreatingNew(true);
-              setShowHistoryMenu(false);
-              setCheckedIds([]);
-              setDiscussSection('');
-              setEditingDoc(false);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[13.5px] border transition hover:bg-[var(--dl-hover)]"
-            style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            新建风暴
-          </button>
-        </div>
-
-        {/* Center: 4-Stage Progress Indicator */}
-        <div className="hidden lg:flex items-center gap-1.5">
-          {STAGE_STEPS.map((st, idx) => {
-            const passed = idx <= activeStageIndex;
-            const current = idx === activeStageIndex;
-            return (
-              <React.Fragment key={st.id}>
+      {showHistoryMenu && (
+        <div className="dl-popover dl-pop-in absolute left-3 top-2 z-40 w-80 rounded-xl p-2 space-y-1">
+          <div className="px-2.5 py-1 flex items-center justify-between">
+            <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+              历史头脑风暴 ({sessions.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowHistoryMenu(false)}
+              className="p-0.5 rounded hover:bg-[var(--dl-hover)]"
+              style={{ color: 'var(--dl-text-muted)' }}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="max-h-64 overflow-y-auto dl-hairline-list">
+            {sessions.map((s) => {
+              const isCur = s.id === activeSession.id;
+              return (
                 <div
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] text-[12px] transition"
+                  key={s.id}
+                  onClick={() => {
+                    setActiveSession(s);
+                    setCheckedIds([]);
+                    setDiscussSection('');
+                    setEditingDoc(false);
+                    setShowHistoryMenu(false);
+                  }}
+                  className="group flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg cursor-pointer dl-interactive hover:bg-[var(--dl-hover)]"
                   style={{
-                    backgroundColor: current ? 'var(--dl-accent)' : passed ? 'var(--dl-accent-soft)' : 'var(--dl-subtle)',
-                    color: current ? 'var(--dl-accent-fg)' : passed ? 'var(--dl-text)' : 'var(--dl-text-muted)',
-                    fontWeight: current ? 500 : 400,
+                    backgroundColor: isCur ? 'var(--dl-sel)' : undefined,
                   }}
                 >
-                  <span>{st.num}</span>
-                  <span>{st.label}</span>
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                      {s.title}
+                    </div>
+                    <div className="text-[11.5px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                      {s.discipline} · {s.directions.length} 个方向
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => void handleDeleteSession(s.id, e)}
+                    className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-[var(--dl-status-err)] transition"
+                    title="删除记录"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-                {idx < STAGE_STEPS.length - 1 && (
-                  <ChevronRight className="h-3.5 w-3.5" style={{ color: 'var(--dl-border-strong)' }} />
-                )}
-              </React.Fragment>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
-
-        {/* Right: Toggle brainstorm.md Sidecar */}
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setShowDocPane((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[13.5px] border transition hover:bg-[var(--dl-hover)]"
-            style={{
-              borderColor: showDocPane ? 'var(--dl-accent-border)' : 'var(--dl-border)',
-              backgroundColor: showDocPane ? 'var(--dl-accent-soft)' : undefined,
-              color: 'var(--dl-text)',
-            }}
-          >
-            {showDocPane ? <PanelRightClose className="h-4 w-4" /> : <PanelRightOpen className="h-4 w-4" />}
-            <span>brainstorm.md</span>
-          </button>
-        </div>
-      </div>
+      )}
 
       {/* Main 2-Pane Split Content */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
