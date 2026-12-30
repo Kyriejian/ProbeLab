@@ -27,7 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 BACKEND_DIR = REPO_ROOT / "backend"
 FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
 SKILLS_DIR = REPO_ROOT / "skills"
-DEFAULT_VERSION = "2.1.0-rc.3"
+DEFAULT_VERSION = "1.1.0"
 
 BUILTIN_SKILL_SLUGS = (
     "deep-literature-survey",
