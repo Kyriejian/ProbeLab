@@ -3,7 +3,9 @@
   "version": "1.1.0",
   "private": true,
   "description": "ProbeLab Scientific Research Agent — Native Cross-Platform Electron Desktop App",
-  "author": "ProbeLab Maintainers",
+  "homepage": "https://github.com/Kyriejian/ProbeLab",
+  "repository": "https://github.com/Kyriejian/ProbeLab.git",
+  "author": "ProbeLab Maintainers <maintainers@probelab.local>",
   "license": "Apache-2.0",
   "main": "main.cjs",
   "scripts": {
@@ -123,6 +125,7 @@
       ]
     },
     "linux": {
+      "executableName": "probelab",
       "icon": "build/icon.png",
       "category": "Science;Education",
       "maintainer": "ProbeLab Maintainers <maintainers@probelab.local>",

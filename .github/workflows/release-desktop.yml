@@ -123,6 +123,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Diagnostics on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          Write-Output "=== _out_win contents ==="
+          if (Test-Path _out_win) { Get-ChildItem _out_win -Force | Select-Object Name,Length | Format-Table -AutoSize }
+          if (Test-Path _out_win\builder-debug.yml) { Get-Content _out_win\builder-debug.yml -Tail 80 }
+
   macos:
     name: Desktop macOS (${{ matrix.arch }})
     needs: prepare
@@ -213,6 +221,15 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Diagnostics on failure
+        if: failure()
+        shell: bash
+        run: |
+          echo "=== _out_mac contents ==="
+          ls -la _out_mac 2>/dev/null || true
+          echo "=== builder-debug.yml tail ==="
+          tail -n 80 _out_mac/builder-debug.yml 2>/dev/null || true
+
   linux-x64:
     name: Desktop Linux x64 (AppImage + deb + rpm)
     needs: prepare
@@ -243,7 +260,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            rpm dpkg-dev squashfs-tools xvfb libgtk-3-0t64 libnss3 libnspr4 libasound2t64 libgbm1 libfuse2t64
+            rpm dpkg-dev squashfs-tools xvfb libgtk-3-0t64 libnss3 libnspr4 libasound2t64 libgbm1 libfuse2t64 \
+            libxtst6 libxss1 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 \
+            libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libpango-1.0-0 libcairo2
 
       - name: Install backend build dependencies
         shell: bash
@@ -285,6 +304,17 @@ jobs:
           path: _assets_linux/*
           if-no-files-found: error
           retention-days: 30
+
+      - name: Diagnostics on failure
+        if: failure()
+        shell: bash
+        run: |
+          echo "=== _out_linux contents ==="
+          ls -la _out_linux 2>/dev/null || true
+          echo "=== linux-unpacked contents ==="
+          ls -la _out_linux/linux-unpacked 2>/dev/null || true
+          echo "=== builder-debug.yml tail ==="
+          tail -n 80 _out_linux/builder-debug.yml 2>/dev/null || true
 
   release:
     name: Aggregate Checksums & Publish Release
