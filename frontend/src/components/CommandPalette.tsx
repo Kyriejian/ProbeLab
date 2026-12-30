@@ -3,6 +3,7 @@ import {
   Activity,
   Blocks,
   BookOpen,
+  BookMarked,
   Clock,
   Compass,
   FileCheck2,
@@ -137,6 +138,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         keywords: 'new session chat 新建',
         icon: <Plus className="h-3.5 w-3.5" />,
         run: () => onNewSession('focused', 'auto'),
+      },
+      {
+        key: 'act:library',
+        section: '快捷功能',
+        label: '文献库',
+        hint: '自动建库 · 原文溯源',
+        keywords: 'library literature papers pdf zotero bibtex 文献库 原文 溯源',
+        icon: <BookMarked className="h-3.5 w-3.5" />,
+        run: () => onNavigate('library'),
       },
       ...(supportsReplication
         ? [
