@@ -11,6 +11,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
 import os
 import re
+import json
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
@@ -20,7 +21,7 @@ from .agents.llm_client import list_models, test_connection
 from .agents.paper_studio import DISCIPLINES, list_venues
 from .agents.pipelines import CASE_GALLERY, NOVIX_FIVE_AGENTS, WORKFLOW_MODES
 from .agents.runtime import execute_conversation_turn, resume_research
-from .agents import background, brainstorm, cli_agents, council, discovery, exploration, harness, infra, literature, mcp_manager, missions, orchestrator, paper_audit, paper_studio, plan_weave, privacy, project_hub, replication, replication_audit, replication_research, research_diagnostics
+from .agents import background, brainstorm, cli_agents, council, discovery, exploration, harness, infra, literature, lit_library, mcp_manager, missions, orchestrator, paper_audit, paper_studio, plan_weave, privacy, project_hub, replication, replication_audit, replication_research, research_diagnostics
 from .agents.tools import ToolExecutor
 from .config import (
     APP_ROOT,
@@ -605,6 +606,126 @@ def api_update_project(project_id: str, req: UpdateProjectReq) -> dict[str, Any]
     if not proj:
         raise HTTPException(status_code=404, detail="找不到这个科研项目。")
     return {"project": proj}
+
+
+def _library_project_or_404(project_id: str) -> dict[str, Any]:
+    project = storage.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="找不到这个科研项目。")
+    return project
+
+
+@app.get("/api/projects/{project_id}/library/papers")
+def api_library_papers(project_id: str, q: str = "", limit: int = 100) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    return {"papers": storage.list_project_papers(project_id, query=q, limit=limit)}
+
+
+@app.post("/api/projects/{project_id}/library/collect")
+async def api_library_collect(project_id: str, req: dict[str, Any]) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    config = load_config()
+    executor = ToolExecutor(config.default_workspace)
+    try:
+        return await lit_library.collect_to_library(project_id, executor, req)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/library/upload-pdf")
+async def api_library_upload_pdf(
+    project_id: str,
+    file: UploadFile = File(...),
+    metadata: str = Form(""),
+) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    try:
+        parsed_metadata = json.loads(metadata) if metadata.strip() else {}
+        if not isinstance(parsed_metadata, dict):
+            raise ValueError("metadata 必须是 JSON 对象。")
+        raw = await file.read(lit_library.MAX_PDF_BYTES + 1)
+        return await lit_library.ingest_local_pdf(project_id, raw, file.filename or "paper.pdf", parsed_metadata)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/library/import-zotero")
+async def api_library_import_zotero(project_id: str) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    return await lit_library.import_from_zotero(project_id)
+
+
+@app.post("/api/projects/{project_id}/library/papers/{paper_id}/fetch-fulltext")
+async def api_library_fetch_fulltext(project_id: str, paper_id: str) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    try:
+        return await lit_library.fetch_fulltext(project_id, paper_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/projects/{project_id}/library/papers/{paper_id}/chunks")
+def api_library_chunks(project_id: str, paper_id: str, source_scope: str | None = None) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    if not storage.get_project_paper(project_id, paper_id):
+        raise HTTPException(status_code=404, detail="找不到该项目文献。")
+    return {"chunks": storage.list_paper_chunks(project_id, paper_id, source_scope=source_scope)}
+
+
+@app.get("/api/projects/{project_id}/library/papers/{paper_id}/pdf")
+def api_library_pdf(project_id: str, paper_id: str) -> FileResponse:
+    _library_project_or_404(project_id)
+    path = lit_library.get_pdf_path(project_id, paper_id)
+    if not path:
+        raise HTTPException(status_code=404, detail="该文献尚未保存本地 PDF。")
+    return FileResponse(path, media_type="application/pdf", filename=path.name)
+
+
+@app.delete("/api/projects/{project_id}/library/papers/{paper_id}")
+def api_library_delete_paper(project_id: str, paper_id: str) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    deleted = storage.delete_project_paper(project_id, paper_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="找不到该项目文献。")
+    return {"deleted": True, "paper_id": paper_id}
+
+
+@app.post("/api/projects/{project_id}/library/query")
+async def api_library_query(project_id: str, req: dict[str, Any]) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    query = str(req.get("query") or "").strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="请输入文献库检索问题。")
+    return await lit_library.query_library(
+        project_id,
+        query,
+        limit=int(req.get("limit") or 20),
+        paper_ids=req.get("paper_ids") if isinstance(req.get("paper_ids"), list) else None,
+        use_rcs=bool(req.get("use_rcs", True)),
+    )
+
+
+@app.get("/api/projects/{project_id}/library/matrices")
+def api_library_matrices(project_id: str, limit: int = 50) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    return {"matrices": storage.list_literature_matrices(project_id, limit=limit)}
+
+
+@app.post("/api/projects/{project_id}/library/matrices/generate")
+async def api_library_generate_matrix(project_id: str, req: dict[str, Any]) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    return await lit_library.generate_matrix(
+        project_id,
+        paper_ids=req.get("paper_ids") if isinstance(req.get("paper_ids"), list) else None,
+        title=str(req.get("title") or "文献对比矩阵"),
+        columns=req.get("columns") if isinstance(req.get("columns"), list) else None,
+    )
+
+
+@app.get("/api/projects/{project_id}/library/bibtex")
+def api_library_bibtex(project_id: str) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    return {"project_id": project_id, "bibtex": lit_library.export_bibtex(project_id)}
 
 
 # ---- Conversations & Messages ----
