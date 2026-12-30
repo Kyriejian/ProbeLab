@@ -370,6 +370,7 @@ export const SettingsModal: React.FC<Props> = ({
             label: '外观与界面',
             subtitle: '明暗模式、主题配色、强调色、字号与启动过渡',
             keywords: 'theme light dark color accent font splash 主题 配色 浅色 深色 字体 启动 品牌',
+            searchItems: ['明暗外观', '主题预设', '自定义强调色', '画布背景底色', '界面文字大小', '启动过渡画面', '工作台标题', '首页欢迎语'],
             icon: <Palette className="h-4 w-4" />,
             statusDot: false,
             kbd: '',
@@ -378,7 +379,8 @@ export const SettingsModal: React.FC<Props> = ({
             id: 'chat' as SettingsTab,
             label: '主对话模型',
             subtitle: 'OpenAI / Anthropic 兼容协议、上下文窗口与最大轮次',
-            keywords: 'openai anthropic api key base url model token 主模型 密钥 接口',
+            keywords: 'openai anthropic api key base url model token ollama llama.cpp 主模型 密钥 接口',
+            searchItems: ['接口协议', 'API Base URL', 'API Key', '模型 ID', '上下文窗口', '最大推理轮次', '连通性测试', 'llama.cpp', 'Ollama'],
             icon: <Plug className="h-4 w-4" />,
             statusDot: !config?.chat.has_api_key,
             kbd: '',
@@ -388,6 +390,7 @@ export const SettingsModal: React.FC<Props> = ({
             label: '工作区与环境',
             subtitle: '默认沙箱目录、硬件算力与运行环境诊断',
             keywords: 'workspace path folder gpu cpu python hardware 工作区 目录 算力 硬件 环境',
+            searchItems: ['默认沙箱目录', '操作系统', 'Python 版本', '处理器', 'GPU 加速'],
             icon: <Cpu className="h-4 w-4" />,
             statusDot: false,
             kbd: '',
@@ -397,6 +400,7 @@ export const SettingsModal: React.FC<Props> = ({
             label: '快捷键',
             subtitle: '全局导航、工作台分屏与常用操作快捷键',
             keywords: 'shortcut hotkey keybind ctrl cmd 快捷键 键盘 面板 终端 旁白 设置',
+            searchItems: ['命令面板 Ctrl+K', '设置中心 Ctrl+,', '侧边栏 Ctrl+B', '调度台切换', '旁白抽屉', '科学分屏', 'Git Diff', '内置终端'],
             icon: <Keyboard className="h-4 w-4" />,
             statusDot: false,
             kbd: 'Ctrl+,',
@@ -411,6 +415,7 @@ export const SettingsModal: React.FC<Props> = ({
             label: '多模型池',
             subtitle: 'DeepSeek / GPT / Claude / Gemini / Ollama 多模型圆桌讨论',
             keywords: 'pool roundtable deepseek claude gpt gemini ollama 多模型 圆桌 头脑风暴',
+            searchItems: ['厂商预设', 'DeepSeek', 'Claude', 'Gemini', 'Ollama', '圆桌研讨角色'],
             icon: <Users className="h-4 w-4" />,
             statusDot: false,
             kbd: '',
@@ -420,6 +425,7 @@ export const SettingsModal: React.FC<Props> = ({
             label: 'CLI 工具',
             subtitle: '本机 Claude Code / Codex / OpenCode / Pi 等 CLI 引擎',
             keywords: 'cli claude code codex opencode pi agy bridge worktree 终端 代理 智能体',
+            searchItems: ['Claude Code', 'Codex', 'OpenCode', 'Pi Agent', 'Bridge 注入', '执行权限', '自定义 CLI'],
             icon: <Terminal className="h-4 w-4" />,
             statusDot: false,
             kbd: '',
@@ -429,6 +435,7 @@ export const SettingsModal: React.FC<Props> = ({
             label: 'MCP 服务',
             subtitle: '标准 stdio / HTTP·SSE MCP 接入与工具发现',
             keywords: 'mcp server stdio sse jsonrpc tools 工具 协议 扩展',
+            searchItems: ['stdio 传输', 'HTTP / SSE', '探测工具', '快捷预设'],
             icon: <Server className="h-4 w-4" />,
             statusDot: false,
             kbd: '',
@@ -438,6 +445,7 @@ export const SettingsModal: React.FC<Props> = ({
             label: '密钥与隐私',
             subtitle: '零训练请求头、路径/序列/化合物脱敏与纯本地隔离',
             keywords: 'privacy shield mask local pii smiles fasta 隐私 脱敏 防泄露 本地 隔离 审计',
+            searchItems: ['外发隐私策略', '零存储请求头', '自定义保密词库', '脱敏文件路径', '生物序列脱敏', 'SMILES 脱敏', '实时脱敏演练箱', '外发审计'],
             icon: <ShieldCheck className="h-4 w-4" />,
             statusDot: false,
             kbd: '',
@@ -447,6 +455,7 @@ export const SettingsModal: React.FC<Props> = ({
             label: '凭据保险箱',
             subtitle: '只写不回显本机加密凭据库，安全注入并防输出泄露',
             keywords: 'secret vault key token password 密钥 保险箱 凭据 加密 脱敏',
+            searchItems: ['加密写入', '环境变量注入', '只写不回显', 'SECRET 引用'],
             icon: <KeyRound className="h-4 w-4" />,
             statusDot: false,
             kbd: '',
@@ -456,6 +465,7 @@ export const SettingsModal: React.FC<Props> = ({
             label: '生命周期 Hooks',
             subtitle: '任务与工具执行前后自动触发本机脚本或合规门控',
             keywords: 'hook lifecycle pre_tool post_turn script gate 钩子 脚本 校验 拦截',
+            searchItems: ['触发事件', '正则过滤', '门控拦截模式', '钩子试跑'],
             icon: <Webhook className="h-4 w-4" />,
             statusDot: false,
             kbd: '',
@@ -465,6 +475,7 @@ export const SettingsModal: React.FC<Props> = ({
             label: '分流与用量',
             subtitle: '轻量 Tool Model 成本分流与本机 Token / 费用仪表盘',
             keywords: 'usage token cost tool model budget 费用 用量 分流 统计 成本',
+            searchItems: ['轻量成本分流', '专用模型', 'Token 统计', '估算费用', '模型分布'],
             icon: <Activity className="h-4 w-4" />,
             statusDot: false,
             kbd: '',
@@ -474,6 +485,7 @@ export const SettingsModal: React.FC<Props> = ({
             label: '科研生图',
             subtitle: '学术机制图与配图生成模型参数配置',
             keywords: 'image figure flux gpt-image 生图 绘图 机制图 svg',
+            searchItems: ['复用对话凭证', '生图 Base URL', '图像模型 ID', '默认出图比例'],
             icon: <ImageIcon className="h-4 w-4" />,
             statusDot: false,
             kbd: '',
@@ -486,11 +498,22 @@ export const SettingsModal: React.FC<Props> = ({
 
   const filteredNavGroups = useMemo(() => {
     const q = navSearch.trim().toLowerCase();
-    if (!q) return navGroups;
+    if (!q) {
+      return navGroups.map((g) => ({
+        ...g,
+        items: g.items.map((it) => ({ ...it, matchedHints: [] as string[] })),
+      }));
+    }
     return navGroups
       .map((g) => ({
         ...g,
-        items: g.items.filter((it) => `${it.label} ${it.subtitle} ${it.keywords}`.toLowerCase().includes(q)),
+        items: g.items
+          .map((it) => {
+            const matchedHints = it.searchItems.filter((s) => s.toLowerCase().includes(q));
+            const hay = `${it.label} ${it.subtitle} ${it.keywords} ${it.searchItems.join(' ')}`.toLowerCase();
+            return hay.includes(q) ? { ...it, matchedHints } : null;
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null),
       }))
       .filter((g) => g.items.length > 0);
   }, [navGroups, navSearch]);
@@ -852,30 +875,27 @@ export const SettingsModal: React.FC<Props> = ({
         aria-modal="true"
         aria-label="ProbeLab 设置中心"
         onClick={(e) => e.stopPropagation()}
-        className={`dl-popover w-full max-w-[980px] h-[86vh] max-h-[820px] rounded-xl overflow-hidden flex flex-col ${
+        className={`dl-popover w-[min(1000px,94vw)] h-[min(760px,88vh)] rounded-xl overflow-hidden flex flex-col ${
           closing ? 'dl-sheet-out' : 'dl-sheet-in'
         }`}
       >
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
           {/* Left Navigation Rail */}
           <aside
-            className="sm:w-[228px] shrink-0 flex flex-col border-b sm:border-b-0 sm:border-r select-none"
+            className="sm:w-[232px] shrink-0 flex flex-col border-b sm:border-b-0 sm:border-r select-none"
             style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-sidebar)' }}
           >
-            <div className="px-4 pt-3.5 pb-2.5 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[14.5px] font-semibold tracking-[-0.01em]" style={{ color: 'var(--dl-text)' }}>
-                  设置中心
-                </div>
-                <div
-                  data-testid="settings-app-version"
-                  className="text-[11.5px] font-mono dl-tabular mt-0.5"
-                  style={{ color: 'var(--dl-text-muted)' }}
-                >
-                  ProbeLab v{appVersion}
-                </div>
+            <div className="px-4 pt-3.5 pb-2.5">
+              <div className="text-[14.5px] font-semibold tracking-[-0.01em]" style={{ color: 'var(--dl-text)' }}>
+                设置中心
               </div>
-              <kbd className="dl-kbd shrink-0">Ctrl+,</kbd>
+              <div
+                data-testid="settings-app-version"
+                className="text-[11.5px] font-mono dl-tabular mt-0.5"
+                style={{ color: 'var(--dl-text-muted)' }}
+              >
+                ProbeLab v{appVersion}
+              </div>
             </div>
 
             {/* Instant Search */}
@@ -925,36 +945,49 @@ export const SettingsModal: React.FC<Props> = ({
                     </div>
                     {grp.items.map((item) => {
                       const active = tab === item.id;
+                      const showHints = Boolean(navSearch.trim()) && item.matchedHints.length > 0;
                       return (
                         <button
                           key={item.id}
                           type="button"
                           onClick={() => setTab(item.id)}
-                          className="dl-interactive w-full h-[32px] flex items-center justify-between gap-2 px-2.5 rounded-lg text-[13px] whitespace-nowrap text-left hover:bg-[var(--dl-hover)]"
+                          className={`dl-interactive w-full flex flex-col justify-center px-2.5 rounded-lg text-[13px] text-left hover:bg-[var(--dl-hover)] ${
+                            showHints ? 'py-1.5' : 'h-[32px] whitespace-nowrap'
+                          }`}
                           style={{
                             backgroundColor: active ? 'var(--dl-sel)' : 'transparent',
                             color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
                             fontWeight: active ? 500 : 400,
                           }}
                         >
-                          <span className="flex items-center gap-2 min-w-0">
-                            <span
-                              className="shrink-0"
-                              style={{ color: active ? 'var(--dl-text)' : 'var(--dl-text-muted)' }}
-                            >
-                              {item.icon}
+                          <span className="w-full flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="shrink-0"
+                                style={{ color: active ? 'var(--dl-text)' : 'var(--dl-text-muted)' }}
+                              >
+                                {item.icon}
+                              </span>
+                              <span className="truncate">{item.label}</span>
                             </span>
-                            <span className="truncate">{item.label}</span>
+                            {item.statusDot && (
+                              <span
+                                aria-hidden="true"
+                                title="待配置"
+                                className="h-[6px] w-[6px] rounded-full shrink-0"
+                                style={{ backgroundColor: 'var(--dl-status-warn)' }}
+                              />
+                            )}
+                            {item.kbd && <kbd className="dl-kbd shrink-0">{item.kbd}</kbd>}
                           </span>
-                          {item.statusDot && (
+                          {showHints && (
                             <span
-                              aria-hidden="true"
-                              title="待配置"
-                              className="h-[6px] w-[6px] rounded-full shrink-0"
-                              style={{ backgroundColor: 'var(--dl-status-warn)' }}
-                            />
+                              className="pl-6 mt-0.5 text-[11.5px] font-normal truncate w-full"
+                              style={{ color: 'var(--dl-text-muted)' }}
+                            >
+                              匹配：{item.matchedHints.slice(0, 3).join('、')}
+                            </span>
                           )}
-                          {item.kbd && <kbd className="dl-kbd shrink-0">{item.kbd}</kbd>}
                         </button>
                       );
                     })}
@@ -992,7 +1025,7 @@ export const SettingsModal: React.FC<Props> = ({
             </div>
 
             {/* Scrollable Body */}
-            <div ref={contentScrollRef} className="flex-1 overflow-y-auto px-5 pt-5 pb-6">
+            <div ref={contentScrollRef} className="flex-1 overflow-y-auto px-6 pt-5 pb-12 scroll-pb-12">
               <div key={tab} className="dl-tab-swap max-w-[880px] mx-auto space-y-5">
                 {loadWarning && (
                   <StatusBanner

@@ -56,7 +56,7 @@ interface CommandPaletteProps {
 
 interface PaletteEntry {
   key: string;
-  section: '快捷功能' | '瞬时操作' | '科研工作流模式' | '会话记录';
+  section: '快捷功能' | '科研工坊' | '瞬时操作' | '科研工作流模式' | '会话记录';
   label: string;
   hint?: string;
   keywords?: string;
@@ -136,33 +136,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         run: () => onNewSession('focused', 'auto_pilot'),
       },
       {
-        key: 'act:boards',
-        section: '快捷功能',
-        label: '科研看板',
-        hint: '任务流转',
-        keywords: 'board kanban multi agent 看板 待办',
-        icon: <KanbanSquare className="h-3.5 w-3.5" />,
-        run: () => onNavigate('boards'),
-      },
-      {
-        key: 'act:missions',
-        section: '快捷功能',
-        label: '科研冲刺',
-        hint: '契约验收',
-        keywords: 'mission sprint isolated 冲刺 验收',
-        icon: <Target className="h-3.5 w-3.5" />,
-        run: () => onNavigate('missions'),
-      },
-      {
-        key: 'act:plans',
-        section: '快捷功能',
-        label: '方案编排',
-        hint: '审阅批注',
-        keywords: 'plan dag 方案 编排 修订',
-        icon: <FileCheck2 className="h-3.5 w-3.5" />,
-        run: () => onNavigate('plans'),
-      },
-      {
         key: 'act:projects',
         section: '快捷功能',
         label: '项目总控',
@@ -170,37 +143,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         keywords: 'project hub 项目 阶段 投稿',
         icon: <FolderKanban className="h-3.5 w-3.5" />,
         run: () => onNavigate('projects'),
-      },
-      {
-        key: 'act:brainstorm',
-        section: '快捷功能',
-        label: '头脑风暴',
-        hint: '圆桌发散',
-        keywords: 'brainstorm elo 假说 圆桌',
-        icon: <Lightbulb className="h-3.5 w-3.5" />,
-        run: () => onNavigate('brainstorm'),
-      },
-      ...(supportsSchedule
-        ? [
-            {
-              key: 'act:watch',
-              section: '快捷功能' as const,
-              label: '定时任务与文献监测',
-              hint: '后台监测',
-              keywords: 'schedule watch cron 定时 文献',
-              icon: <Clock className="h-3.5 w-3.5" />,
-              run: () => onOpenWatch(),
-            },
-          ]
-        : []),
-      {
-        key: 'act:discovery',
-        section: '快捷功能',
-        label: '自主探索',
-        hint: '方向探索',
-        keywords: 'discovery explore tree 探索',
-        icon: <Compass className="h-3.5 w-3.5" />,
-        run: () => onNavigate('auto_discovery'),
       },
       ...(supportsReplication
         ? [
@@ -216,32 +158,90 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           ]
         : []),
       {
-        key: 'act:paper',
-        section: '快捷功能',
+        key: 'studio:paper',
+        section: '科研工坊',
         label: '论文工坊',
         hint: '起草审稿',
-        keywords: 'paper bibtex writing 论文 审稿',
+        keywords: 'paper bibtex writing 论文 审稿 工坊',
         icon: <BookOpen className="h-3.5 w-3.5" />,
         run: () => onNavigate('paper'),
       },
       {
-        key: 'act:images',
-        section: '快捷功能',
+        key: 'studio:plans',
+        section: '科研工坊',
+        label: '方案编排',
+        hint: '审阅批注',
+        keywords: 'plan dag 方案 编排 修订 工坊',
+        icon: <FileCheck2 className="h-3.5 w-3.5" />,
+        run: () => onNavigate('plans'),
+      },
+      {
+        key: 'studio:boards',
+        section: '科研工坊',
+        label: '科研看板',
+        hint: '任务流转',
+        keywords: 'board kanban multi agent 看板 待办 工坊',
+        icon: <KanbanSquare className="h-3.5 w-3.5" />,
+        run: () => onNavigate('boards'),
+      },
+      {
+        key: 'studio:missions',
+        section: '科研工坊',
+        label: '科研冲刺',
+        hint: '契约验收',
+        keywords: 'mission sprint isolated 冲刺 验收 工坊',
+        icon: <Target className="h-3.5 w-3.5" />,
+        run: () => onNavigate('missions'),
+      },
+      {
+        key: 'studio:brainstorm',
+        section: '科研工坊',
+        label: '头脑风暴',
+        hint: '圆桌发散',
+        keywords: 'brainstorm elo 假说 圆桌 工坊',
+        icon: <Lightbulb className="h-3.5 w-3.5" />,
+        run: () => onNavigate('brainstorm'),
+      },
+      {
+        key: 'studio:images',
+        section: '科研工坊',
         label: '科研绘图与离线 SVG',
         hint: '机制图',
-        keywords: 'image svg vector 绘图 矢量',
+        keywords: 'image svg vector 绘图 矢量 工坊',
         icon: <ImageIcon className="h-3.5 w-3.5" />,
         run: () => onNavigate('images'),
       },
       {
-        key: 'act:skills',
-        section: '快捷功能',
+        key: 'studio:skills',
+        section: '科研工坊',
         label: '技能中心',
         hint: 'SKILL.md',
-        keywords: 'skills 技能 挂载',
+        keywords: 'skills 技能 挂载 工坊',
         icon: <Blocks className="h-3.5 w-3.5" />,
         run: () => onNavigate('skills'),
       },
+      {
+        key: 'studio:discovery',
+        section: '科研工坊',
+        label: '自主探索',
+        hint: '方向探索',
+        keywords: 'discovery explore tree 探索 工坊',
+        icon: <Compass className="h-3.5 w-3.5" />,
+        run: () => onNavigate('auto_discovery'),
+      },
+      ...(supportsSchedule
+        ? [
+            {
+              key: 'studio:watch',
+              section: '科研工坊' as const,
+              label: '定时任务与文献监测',
+              hint: '后台监测',
+              keywords: 'schedule watch cron 定时 文献 工坊',
+              icon: <Clock className="h-3.5 w-3.5" />,
+              run: () => onOpenWatch(),
+            },
+          ]
+        : []),
     ];
 
     const quickToggles: PaletteEntry[] = [
@@ -450,7 +450,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   if (!rendered) return null;
 
-  const sections: PaletteEntry['section'][] = ['快捷功能', '瞬时操作', '科研工作流模式', '会话记录'];
+  const sections: PaletteEntry['section'][] = ['快捷功能', '科研工坊', '瞬时操作', '科研工作流模式', '会话记录'];
 
   return (
     <div
@@ -497,7 +497,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           )}
         </div>
 
-        <div className="max-h-[380px] overflow-y-auto p-1.5 space-y-2">
+        <div className="max-h-[min(462px,60vh)] overflow-y-auto px-1.5 pt-1.5 pb-2 scroll-pb-2 space-y-2">
           {entries.length === 0 ? (
             <EmptyState
               compact

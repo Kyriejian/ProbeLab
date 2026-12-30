@@ -153,16 +153,17 @@ export const LeadDrawer: React.FC<Props> = ({
       className="w-[384px] max-w-[94vw] h-full shrink-0 border-l flex flex-col dl-slide-right"
       style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-sidebar)' }}
     >
-      {/* Header */}
-      <div className="px-4 py-3 border-b flex items-center justify-between gap-2 shrink-0" style={{ borderColor: 'var(--dl-border)' }}>
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5 text-[14px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-            <Crown className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
-            <span>主从编排</span>
-          </div>
-          <div className="text-[12px] truncate mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
-            当前主线程：{conversationTitle || '新会话'}
-          </div>
+      {/* Header (locked to 42px to align with global stage top bar) */}
+      <div
+        className="h-[42px] px-3.5 border-b flex items-center justify-between gap-2 shrink-0"
+        style={{ borderColor: 'var(--dl-border)' }}
+        title={`当前主线程：${conversationTitle || '新会话'}`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Crown className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
+          <span className="text-[13.5px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
+            主从编排
+          </span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
           <IconButton
