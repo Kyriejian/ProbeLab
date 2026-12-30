@@ -163,7 +163,7 @@ jobs:
           ./_build_venv/bin/python -m pip install --upgrade pip
           ./_build_venv/bin/python -m pip install -r backend/requirements.txt pyinstaller
 
-      - name: Install @electron/notarize when Apple credentials are configured
+      - name: Install desktop dependencies and optional @electron/notarize
         shell: bash
         env:
           MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
@@ -171,6 +171,7 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          npm --prefix desktop ci --no-audit --no-fund
           if [[ -n "$MAC_CSC_LINK" && -n "$APPLE_ID" && -n "$APPLE_APP_SPECIFIC_PASSWORD" && -n "$APPLE_TEAM_ID" ]]; then
             npm --prefix desktop install --no-save --no-audit --no-fund @electron/notarize
           else
@@ -372,7 +373,8 @@ jobs:
               *rows,
               "",
               "### 供应链校验",
-              "- 全部安装包已通过 GitHub Actions 官方 `actions/attest-build-provenance@v2`（Sigstore）生成构建来源证明。",
+              "- 全部安装包已通过 GitHub Actions 官方 `actions/attest-build-provenance@v2`（Sigstore）生成构建来源证明，可使用以下命令核验：",
+              "  `gh attestation verify <安装包文件名> --repo Kyriejian/ProbeLab`",
               "- 统一校验文件：`SHA256SUMS.txt`（若仓库配置了 `GPG_PRIVATE_KEY` 密钥，同时附带 `SHA256SUMS.txt.asc`）。",
               "- 卸载或升级时默认保留用户数据目录（`%APPDATA%\\ProbeLab\\data` / `~/Library/Application Support/ProbeLab/data` / `~/.config/ProbeLab/data`）。",
           ])

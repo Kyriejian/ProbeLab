@@ -218,9 +218,9 @@ def _build_embedded_backend(
     ]
     if target_os == "windows":
         cmd.extend(["--noconsole", "--icon", str(icon_paths["ico"])])
-    elif target_os == "macos":
-        cmd.extend(["--windowed", "--icon", str(icon_paths["icns"])])
     else:
+        # Both macOS and Linux embed probelab-backend as a headless child process;
+        # avoid --windowed on macOS so it does not generate an extra .app / Dock icon.
         cmd.append("--console")
 
     for mod in hidden:
@@ -374,6 +374,7 @@ def _self_sign_windows_artifacts(artifacts: list[Path], out_dir: Path) -> dict[s
 
 def _normalize_linux_filenames(out_dir: Path, version: str) -> list[Path]:
     renames = {
+        f"ProbeLab-{version}-Linux-x86_64.AppImage": f"ProbeLab-{version}-Linux-x64.AppImage",
         f"ProbeLab-{version}-Linux-x64.deb": f"ProbeLab-{version}-Linux-amd64.deb",
         f"ProbeLab-{version}-Linux-x64.rpm": f"ProbeLab-{version}-Linux-x86_64.rpm",
     }

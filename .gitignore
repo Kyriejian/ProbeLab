@@ -13,6 +13,9 @@ dist/
 dist-electron/
 frontend/dist/
 desktop/dist/
+desktop/release/
+desktop/stage/
+desktop/build/
 runtime/
 workspaces/
 *.sqlite

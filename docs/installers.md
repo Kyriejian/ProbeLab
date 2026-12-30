@@ -16,14 +16,14 @@
 
 ---
 
-## 2. 产物矩阵与用户数据路径
+## 2. 产物矩阵与用户数据路径（以发布版本 `1.1.0` / tag `v1.1.0` 为例）
 
 | 平台与架构 | CI Runner | 安装包文件名 | 默认用户数据目录 | 卸载行为 |
 | --- | --- | --- | --- | --- |
-| Windows x64 | `windows-2022` | `ProbeLab-<ver>-Windows-x64-Setup.exe`（NSIS 安装向导）<br>`ProbeLab-<ver>-Windows-x64-Portable.exe`（免安装便携版） | `%APPDATA%\ProbeLab\data`（可通过 `PROBELAB_DATA_DIR` 覆盖） | 支持自定义安装目录、开始菜单/桌面快捷方式；卸载默认保留用户数据（`deleteAppDataOnUninstall: false`） |
-| macOS Apple Silicon (`arm64`) | `macos-15` | `ProbeLab-<ver>-macOS-arm64.dmg` | `~/Library/Application Support/ProbeLab/data` | 将 `ProbeLab.app` 移至废纸篓，保留用户数据 |
-| macOS Intel (`x64`) | `macos-15-intel` | `ProbeLab-<ver>-macOS-x64.dmg` | `~/Library/Application Support/ProbeLab/data` | 将 `ProbeLab.app` 移至废纸篓，保留用户数据 |
-| Linux x64 | `ubuntu-24.04` | `ProbeLab-<ver>-Linux-x64.AppImage`<br>`ProbeLab-<ver>-Linux-amd64.deb`<br>`ProbeLab-<ver>-Linux-x86_64.rpm` | `~/.config/ProbeLab/data` | 删除 AppImage 或 `dpkg -r` / `rpm -e`，保留用户数据 |
+| Windows x64 | `windows-2022` | `ProbeLab-1.1.0-Windows-x64-Setup.exe`（NSIS 安装向导）<br>`ProbeLab-1.1.0-Windows-x64-Portable.exe`（免安装便携版） | `%APPDATA%\ProbeLab\data`（可通过 `PROBELAB_DATA_DIR` 覆盖） | 支持自定义安装目录、开始菜单/桌面快捷方式；卸载默认保留用户数据（`deleteAppDataOnUninstall: false`） |
+| macOS Apple Silicon (`arm64`) | `macos-15` | `ProbeLab-1.1.0-macOS-arm64.dmg` | `~/Library/Application Support/ProbeLab/data` | 将 `ProbeLab.app` 移至废纸篓，保留用户数据 |
+| macOS Intel (`x64`) | `macos-15-intel` | `ProbeLab-1.1.0-macOS-x64.dmg` | `~/Library/Application Support/ProbeLab/data` | 将 `ProbeLab.app` 移至废纸篓，保留用户数据 |
+| Linux x64 | `ubuntu-24.04` | `ProbeLab-1.1.0-Linux-x64.AppImage`<br>`ProbeLab-1.1.0-Linux-amd64.deb`<br>`ProbeLab-1.1.0-Linux-x86_64.rpm` | `~/.config/ProbeLab/data` | 删除 AppImage 或 `dpkg -r` / `rpm -e`，保留用户数据 |
 
 桌面客户端运行日志位于 `<用户数据目录>/desktop-logs/probelab-desktop.log`。
 
@@ -61,18 +61,22 @@ python scripts/build_desktop.py --smoke-only --platform windows --arch x64 --out
 
 ---
 
-## 4. 签名配置与诚实降级策略
+## 4. 签名配置与诚实降级策略（发布方案 B）
 
-工作流与打包脚本均遵循**零伪造签名**原则：仅在配置了对应正式凭据时执行官方签名并标注 `official_signed` / `official_notarized`；未配置时安全降级并在 `signing-manifest.json` 与 GitHub Release 正文中如实说明。
+当前采用 **方案 B**：保留全部商用代码签名 Secrets Hook + 默认启用 GitHub Sigstore `actions/attest-build-provenance@v2` 构建来源证明 + 发布 `SHA256SUMS.txt` + 如实披露签名状态。工作流与打包脚本均遵循**零伪造签名**原则：仅在配置了对应正式凭据时执行官方签名并标注 `official_signed` / `official_notarized`；未配置时安全降级并在 `signing-manifest.json` 与 GitHub Release 正文中如实说明。
 
 | Secret 名称 | 用途 | 缺失时的行为 |
 | --- | --- | --- |
 | `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` | Windows Authenticode `.pfx` 证书与密码（使用 SHA-256 + DigiCert RFC3161 时间戳） | 标注 `unsigned`；首次启动可能触发 SmartScreen，请核对 `SHA256SUMS.txt` |
 | `MAC_CSC_LINK` / `MAC_CSC_KEY_PASSWORD` | macOS Developer ID Application 证书（启用 `hardenedRuntime` 与 `entitlements.mac.plist`） | 降级为 `codesign --force --deep --sign -` 规范 ad-hoc 签名并标注 `adhoc_macos` |
-| `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID` | macOS Apple 公证（Notarization，CI 在凭据齐全时自动安装 `@electron/notarize`） | 仅做签名不公证，标注 `official_signed` |
+| `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID` | macOS Apple 公证（Notarization，CI 在凭据齐全时于 `npm ci` 之后自动安装 `@electron/notarize`） | 仅做签名不公证，标注 `official_signed` |
 | `GPG_PRIVATE_KEY` / `GPG_PASSPHRASE` | 对汇总 `SHA256SUMS.txt` 生成分离式签名 `SHA256SUMS.txt.asc` | 仅发布 `SHA256SUMS.txt` 与 GitHub Sigstore provenance |
 
-此外，**所有平台产物均默认启用 GitHub 官方 `actions/attest-build-provenance@v2`（Sigstore）供应链构建来源证明**，无需额外证书即可通过 `gh attestation verify` 核验。
+此外，**所有平台产物均默认启用 GitHub 官方 `actions/attest-build-provenance@v2`（Sigstore）供应链构建来源证明**，无需额外证书即可使用以下命令核验：
+
+```bash
+gh attestation verify <安装包文件名> --repo Kyriejian/ProbeLab
+```
 
 ---
 
@@ -80,8 +84,8 @@ python scripts/build_desktop.py --smoke-only --platform windows --arch x64 --out
 
 [`.github/workflows/release-desktop.yml`](../.github/workflows/release-desktop.yml) 支持两种触发方式：
 
-1. **手动触发（`workflow_dispatch`）**：可指定 `version`（留空则读取 `desktop/package.json`）及是否 `publish_release`（默认 `false`，仅产出可下载的构建 Artifact）。
-2. **标签发布（`push` tag `v*`）**：自动剥离 `v` 前缀作为版本号，并行构建 4 平台安装包、逐平台运行独立冒烟测试与 Sigstore provenance 签名，汇总生成统一 `SHA256SUMS.txt`、`signing-manifest.json` 后自动创建/更新 GitHub Release。
+1. **手动触发（`workflow_dispatch`）**：可指定 `version`（例如 `1.1.0`，留空则读取 `desktop/package.json` 的 `1.1.0`）及是否 `publish_release`（默认 `false`，仅产出可下载的构建 Artifact）。
+2. **标签发布（`push` tag `v*`，例如 `v1.1.0`）**：自动剥离 `v` 前缀作为版本号，并行构建 4 平台安装包、逐平台运行独立冒烟测试与 Sigstore provenance 签名，汇总生成统一 `SHA256SUMS.txt`、`signing-manifest.json` 后自动创建/更新 GitHub Release。
 
 > **关于 `--self-sign`（仅限本地测试）**：`scripts/build_desktop.py --self-sign` 使用 PowerShell `New-SelfSignedCertificate` 创建临时自签名证书，导出公钥 `.cer` 供测试机显式导入信任后验证签名链路；它不被 Windows SmartScreen 默认信任，绝不可当作正式商用签名分发。
 

@@ -1,10 +1,10 @@
 {
   "name": "probelab-desktop",
-  "version": "2.1.0-rc.3",
+  "version": "1.1.0",
   "private": true,
   "description": "ProbeLab Scientific Research Agent — Native Cross-Platform Electron Desktop App",
   "author": "ProbeLab Maintainers",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
@@ -150,15 +150,15 @@
       ]
     },
     "appImage": {
-      "artifactName": "ProbeLab-${version}-Linux-${arch}.${ext}"
+      "artifactName": "ProbeLab-${version}-Linux-x64.${ext}"
     },
     "deb": {
       "packageName": "probelab",
-      "artifactName": "ProbeLab-${version}-Linux-${arch}.${ext}"
+      "artifactName": "ProbeLab-${version}-Linux-amd64.${ext}"
     },
     "rpm": {
       "packageName": "probelab",
-      "artifactName": "ProbeLab-${version}-Linux-${arch}.${ext}"
+      "artifactName": "ProbeLab-${version}-Linux-x86_64.${ext}"
     }
   }
 }
