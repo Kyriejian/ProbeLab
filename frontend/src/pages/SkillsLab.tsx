@@ -169,9 +169,11 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
         leading={<Blocks className="h-4 w-4" style={{ color: 'var(--dl-text-secondary)' }} />}
         title="技能中心"
         badge={
-          <Badge size="sm" mono className="hidden sm:inline-flex">
-            已载入 {skills.length} 项
-          </Badge>
+          <span className="hidden sm:inline-flex">
+            <Badge size="sm" mono>
+              已载入 {skills.length} 项
+            </Badge>
+          </span>
         }
         actions={
           <div className="flex items-center gap-1.5 shrink-0">
@@ -245,7 +247,7 @@ export const SkillsLab: React.FC<Props> = ({ onUseSkillInChat }) => {
             <FilterBar
               search={search}
               onSearchChange={setSearch}
-              searchPlaceholder="搜索技能名称或关键词（rdkit / scanpy / slides）…"
+              searchPlaceholder="搜索技能名称或关键词…"
               searchAriaLabel="搜索技能"
               searchWidthClass="w-full sm:w-80"
               count={`共 ${skills.length} 项 · 对话中输入 @ 装载`}
