@@ -92,7 +92,8 @@ def test_fastapi_endpoints() -> None:
 
         m = client.get("/api/meta")
         assert m.status_code == 200
-        assert len(m.json()["workflow_modes"]) == 9
+        assert len(m.json()["workflow_modes"]) == 5
+        assert all(mode["is_core"] for mode in m.json()["workflow_modes"])
 
         v = client.get("/api/paper/venues")
         assert v.status_code == 200
