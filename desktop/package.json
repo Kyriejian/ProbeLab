@@ -45,6 +45,10 @@
       {
         "from": "stage/legal",
         "to": "legal"
+      },
+      {
+        "from": "assets/probelab-icon-1024.png",
+        "to": "icon.png"
       }
     ],
     "afterSign": "afterSign.cjs",
