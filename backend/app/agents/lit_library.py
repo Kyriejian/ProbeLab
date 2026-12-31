@@ -248,7 +248,7 @@ async def ingest_local_pdf(project_id: str, raw: bytes, filename: str = "paper.p
     chunks = _build_chunks(pages, paper_metadata.get("abstract", ""))
     stored_chunks = storage.replace_paper_chunks(project_id, paper["id"], chunks)
     final_paper = storage.get_project_paper(project_id, paper["id"])
-    return {"paper": final_paper, "chunks": stored_chunks, "page_count": len(pages), "chunk_count": len(stored_chunks)}
+    return {"ok": True, "paper": final_paper, "chunks": stored_chunks, "page_count": len(pages), "chunk_count": len(stored_chunks)}
 
 
 async def fetch_fulltext(project_id: str, paper_id: str) -> dict[str, Any]:
@@ -276,12 +276,22 @@ async def collect_to_library(project_id: str, executor: Any, request: dict[str, 
         raise ValueError("请输入文献检索需求。")
     config = load_config()
     if config.privacy.mode == "local_only":
+        warning_text = "纯本地隐私模式已拦截外部文献检索；可上传本地 PDF 到项目文献库。"
         return {
+            "ok": False,
             "query": query,
             "papers": [],
             "stored": [],
+            "fetched": [],
+            "added": 0,
+            "updated": 0,
+            "pdfs_indexed": 0,
+            "library_count": len(storage.list_project_papers(project_id, limit=500)),
+            "counts": {},
+            "errors": {},
             "privacy_blocked": True,
-            "warning": "纯本地隐私模式已拦截外部文献检索；可上传本地 PDF 到项目文献库。",
+            "warning": warning_text,
+            "warnings": [warning_text],
         }
     result = await literature.search(executor, {
         "query": query,
@@ -289,22 +299,72 @@ async def collect_to_library(project_id: str, executor: Any, request: dict[str, 
         "limit": request.get("limit") or 8,
         "from_year": request.get("from_year"),
     })
+    existing_ids = {paper["id"] for paper in storage.list_project_papers(project_id, limit=500)}
     stored: list[dict[str, Any]] = []
+    added = 0
+    updated = 0
     for item in result.get("papers") or []:
-        stored.append(storage.upsert_project_paper(project_id, {**item, "source_type": "search", "journal": item.get("venue", "")}))
+        saved = storage.upsert_project_paper(
+            project_id,
+            {**item, "source_type": "search", "journal": item.get("journal") or item.get("venue", "")},
+        )
+        stored.append(saved)
+        if saved["id"] in existing_ids:
+            updated += 1
+        else:
+            added += 1
+            existing_ids.add(saved["id"])
     fetched: list[dict[str, Any]] = []
+    pdfs_indexed = 0
     if bool(request.get("auto_fetch_pdf")):
-        max_pdfs = max(0, min(20, int(request.get("max_pdfs") or 6)))
+        raw_max_pdfs = request.get("max_pdfs")
+        max_pdfs = max(0, min(20, int(6 if raw_max_pdfs is None else raw_max_pdfs)))
         for paper in stored:
             if len(fetched) >= max_pdfs:
                 break
             if not paper.get("oa_pdf_url"):
                 continue
             try:
-                fetched.append(await fetch_fulltext(project_id, paper["id"]))
+                ingested = await fetch_fulltext(project_id, paper["id"])
+                fetched.append(ingested)
+                ingested_paper = ingested.get("paper") or {}
+                if ingested_paper.get("fulltext_status") == "indexed" or int(ingested.get("page_count") or 0) > 0:
+                    pdfs_indexed += 1
             except Exception as exc:
                 fetched.append({"paper_id": paper["id"], "status": "failed", "error": str(exc)[:200]})
-    return {**result, "stored": stored, "fetched": fetched, "library_count": len(storage.list_project_papers(project_id, limit=500))}
+    warnings: list[str] = []
+    for item in result.get("warnings") or []:
+        text = _clean_text(item)
+        if text and text not in warnings:
+            warnings.append(text)
+    warning_text = _clean_text(result.get("warning"))
+    if warning_text and warning_text not in warnings:
+        warnings.append(warning_text)
+    errors = result.get("errors") or {}
+    if isinstance(errors, dict):
+        for source_name, err_msg in errors.items():
+            entry = f"{source_name}: {err_msg}" if err_msg else str(source_name)
+            if entry and entry not in warnings:
+                warnings.append(entry)
+    elif isinstance(errors, list):
+        for err_msg in errors:
+            entry = _clean_text(err_msg)
+            if entry and entry not in warnings:
+                warnings.append(entry)
+    privacy_blocked = bool(result.get("privacy_blocked"))
+    return {
+        **result,
+        "ok": not privacy_blocked,
+        "privacy_blocked": privacy_blocked,
+        "warning": warning_text,
+        "warnings": warnings,
+        "stored": stored,
+        "added": added,
+        "updated": updated,
+        "fetched": fetched,
+        "pdfs_indexed": pdfs_indexed,
+        "library_count": len(storage.list_project_papers(project_id, limit=500)),
+    }
 
 
 async def import_from_zotero(project_id: str) -> dict[str, Any]:
@@ -315,7 +375,15 @@ async def import_from_zotero(project_id: str) -> dict[str, Any]:
             response.raise_for_status()
             payload = response.json()
     except Exception:
-        return {"zotero_reachable": False, "imported": 0, "papers": [], "message": "未检测到本机 Zotero；可直接使用软件自带项目文献库。"}
+        message = "未检测到本机 Zotero；可直接使用软件自带项目文献库。"
+        return {
+            "ok": False,
+            "zotero_reachable": False,
+            "imported": 0,
+            "papers": [],
+            "message": message,
+            "error": message,
+        }
     items = payload.get("data", payload) if isinstance(payload, dict) else payload
     imported: list[dict[str, Any]] = []
     for item in items if isinstance(items, list) else []:
@@ -337,7 +405,15 @@ async def import_from_zotero(project_id: str) -> dict[str, Any]:
             "source_type": "zotero",
             "fulltext_status": "abstract_only" if data.get("abstractNote") else "none",
         }))
-    return {"zotero_reachable": True, "imported": len(imported), "papers": imported, "message": "已只读导入 Zotero 题录，未写入 Zotero 数据库。"}
+    message = "已只读导入 Zotero 题录，未写入 Zotero 数据库。"
+    return {
+        "ok": True,
+        "zotero_reachable": True,
+        "imported": len(imported),
+        "papers": imported,
+        "message": message,
+        "error": "",
+    }
 
 
 def _normalise_quote(value: Any) -> str:
@@ -425,17 +501,101 @@ def _parse_json_response(text: str, fallback: Any) -> Any:
     return fallback
 
 
+def _build_query_hits(project_id: str, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    paper_cache: dict[str, dict[str, Any] | None] = {}
+    hits: list[dict[str, Any]] = []
+    for chunk in chunks:
+        paper_id = str(chunk.get("paper_id") or "")
+        if paper_id not in paper_cache:
+            paper_cache[paper_id] = storage.get_project_paper(project_id, paper_id) if paper_id else None
+        paper = paper_cache.get(paper_id) or {}
+        evidence = _clean_text(chunk.get("evidence"))
+        raw_text = str(chunk.get("text") or "")
+        quote = evidence or raw_text[:320]
+        rcs_summary = _clean_text(chunk.get("rcs_summary") or chunk.get("summary"))
+        hits.append({
+            "paper_id": paper_id,
+            "title": str(paper.get("title") or "未命名文献"),
+            "year": paper.get("year"),
+            "doi": str(paper.get("doi") or ""),
+            "page_number": int(chunk.get("page_number") or 0),
+            "section": str(chunk.get("section") or ""),
+            "quote": quote,
+            "score": float(chunk.get("score") or 0.0),
+            "rcs_score": chunk.get("rcs_score"),
+            "rcs_summary": rcs_summary,
+            "source_scope": str(chunk.get("source_scope") or "fulltext"),
+        })
+    return hits
+
+
+def enrich_matrix(
+    project_id: str,
+    matrix: dict[str, Any],
+    papers_by_id: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    cache: dict[str, dict[str, Any] | None] = dict(papers_by_id or {})
+    enriched_rows: list[dict[str, Any]] = []
+    for row in matrix.get("rows") or []:
+        if not isinstance(row, dict):
+            continue
+        paper_id = str(row.get("paper_id") or "")
+        if paper_id not in cache:
+            cache[paper_id] = storage.get_project_paper(project_id, paper_id) if paper_id else None
+        paper = cache.get(paper_id) or {}
+        enriched_rows.append({
+            **row,
+            "paper_id": paper_id,
+            "title": str(row.get("title") or paper.get("title") or "未命名文献"),
+            "year": row.get("year") if row.get("year") is not None else paper.get("year"),
+            "doi": str(row.get("doi") or paper.get("doi") or ""),
+            "fulltext_status": str(row.get("fulltext_status") or paper.get("fulltext_status") or "none"),
+            "cells": row.get("cells") if isinstance(row.get("cells"), dict) else {},
+        })
+    extraction_mode = str(matrix.get("extraction_mode") or "")
+    requires_model = bool(matrix.get("requires_model")) or extraction_mode == "requires_model"
+    enriched = {
+        **matrix,
+        "rows": enriched_rows,
+        "requires_model": requires_model,
+    }
+    if requires_model:
+        enriched["model_error"] = str(matrix.get("model_error") or MODEL_REQUIRED_MSG)
+    return enriched
+
+
 async def query_library(project_id: str, query: str, limit: int = 20, paper_ids: list[str] | None = None, use_rcs: bool = True, llm_fn: Callable[[str], Any] | None = None) -> dict[str, Any]:
     chunks = storage.search_paper_chunks(project_id, query, limit=limit, paper_ids=paper_ids)
     for chunk in chunks:
         chunk["citation"] = f"[{chunk['paper_id']}, p.{chunk['page_number']}]" if chunk["page_number"] else f"[{chunk['paper_id']}, abstract]"
     if not chunks:
-        return {"query": query, "mode": "bm25_only", "chunks": [], "answer": "", "warning": "未在项目文献库中找到匹配原文分块。", "requires_model": False}
+        return {
+            "ok": True,
+            "query": query,
+            "mode": "bm25_only",
+            "chunks": [],
+            "hits": [],
+            "answer": "",
+            "synthesis": "",
+            "warning": "未在项目文献库中找到匹配原文分块。",
+            "requires_model": False,
+        }
     active_llm = llm_fn
     if use_rcs and active_llm is None:
         active_llm = (lambda prompt: _configured_llm(project_id, prompt))
     if not use_rcs or active_llm is None:
-        return {"query": query, "mode": "bm25_only", "chunks": chunks, "answer": "\n".join(f"{chunk['citation']} {chunk['text']}" for chunk in chunks), "warning": "当前为 BM25 原文检索；未调用语义模型，不对文献做未经验证的综合推断。", "requires_model": False}
+        answer = "\n".join(f"{chunk['citation']} {chunk['text']}" for chunk in chunks)
+        return {
+            "ok": True,
+            "query": query,
+            "mode": "bm25_only",
+            "chunks": chunks,
+            "hits": _build_query_hits(project_id, chunks),
+            "answer": answer,
+            "synthesis": answer,
+            "warning": "当前为 BM25 原文检索；未调用语义模型，不对文献做未经验证的综合推断。",
+            "requires_model": False,
+        }
     prompt = "\n".join([
         "请对以下项目文献原文分块做 RCS 相关性重排。只能使用给出的 chunk_id、原文和页码。",
         f"研究问题：{query}",
@@ -444,7 +604,18 @@ async def query_library(project_id: str, query: str, limit: int = 20, paper_ids:
     ])
     raw_response = await _invoke_llm(active_llm, prompt)
     if not raw_response:
-        return {"query": query, "mode": "bm25_only", "chunks": chunks, "answer": "\n".join(f"{chunk['citation']} {chunk['text']}" for chunk in chunks), "warning": "语义模型不可用，已降级为 BM25 原文检索。", "requires_model": False}
+        answer = "\n".join(f"{chunk['citation']} {chunk['text']}" for chunk in chunks)
+        return {
+            "ok": True,
+            "query": query,
+            "mode": "bm25_only",
+            "chunks": chunks,
+            "hits": _build_query_hits(project_id, chunks),
+            "answer": answer,
+            "synthesis": answer,
+            "warning": "语义模型不可用，已降级为 BM25 原文检索。",
+            "requires_model": False,
+        }
     parsed = _parse_json_response(raw_response, {})
     if isinstance(parsed, dict):
         scores = parsed.get("scores") or parsed.get("ranked_chunks") or []
@@ -461,14 +632,26 @@ async def query_library(project_id: str, query: str, limit: int = 20, paper_ids:
             except (TypeError, ValueError):
                 chunk["rcs_score"] = 0.0
             chunk["evidence"] = _clean_text(item.get("evidence"))
+            chunk["rcs_summary"] = _clean_text(item.get("rcs_summary") or item.get("summary"))
         else:
             chunk["rcs_score"] = 0.0
+            chunk["rcs_summary"] = ""
     chunks.sort(key=lambda item: (item.get("rcs_score", 0.0), item.get("score", 0.0)), reverse=True)
     if not answer:
         answer = "\n".join(f"{chunk['citation']} {chunk.get('evidence') or chunk['text']}" for chunk in chunks)
     if not re.search(r"\[[^\]]+,\s*(?:p\.\d+|abstract)\]", answer):
         answer += "\n" + "\n".join(f"{chunk['citation']} {chunk.get('evidence') or chunk['text']}" for chunk in chunks[:3])
-    return {"query": query, "mode": "rcs", "chunks": chunks, "answer": answer, "warning": "", "requires_model": False}
+    return {
+        "ok": True,
+        "query": query,
+        "mode": "rcs",
+        "chunks": chunks,
+        "hits": _build_query_hits(project_id, chunks),
+        "answer": answer,
+        "synthesis": answer,
+        "warning": "",
+        "requires_model": False,
+    }
 
 
 async def generate_matrix(project_id: str, paper_ids: list[str] | None = None, title: str = "文献对比矩阵", columns: list[str] | None = None, llm_fn: Callable[[str], Any] | None = None) -> dict[str, Any]:
@@ -476,6 +659,7 @@ async def generate_matrix(project_id: str, paper_ids: list[str] | None = None, t
     papers = [paper for paper in selected if paper]
     if not papers:
         papers = storage.list_project_papers(project_id, limit=100)
+    papers_by_id = {paper["id"]: paper for paper in papers}
     matrix_columns = [str(column).strip() for column in (columns or DEFAULT_MATRIX_COLUMNS) if str(column).strip()][:12] or list(DEFAULT_MATRIX_COLUMNS)
     active_llm = llm_fn
     if active_llm is None:
@@ -493,7 +677,15 @@ async def generate_matrix(project_id: str, paper_ids: list[str] | None = None, t
     raw_response = await _invoke_llm(active_llm, prompt)
     if not raw_response:
         matrix = storage.save_literature_matrix(project_id, title, matrix_columns, [], {"total": 0, "verified": 0, "unverified": 0}, "requires_model")
-        return {"matrix": matrix, "papers": papers, "extraction_mode": "requires_model", "requires_model": True, "model_error": MODEL_REQUIRED_MSG}
+        matrix = enrich_matrix(project_id, {**matrix, "requires_model": True, "model_error": MODEL_REQUIRED_MSG}, papers_by_id)
+        return {
+            "ok": False,
+            "matrix": matrix,
+            "papers": papers,
+            "extraction_mode": "requires_model",
+            "requires_model": True,
+            "model_error": MODEL_REQUIRED_MSG,
+        }
     parsed = _parse_json_response(raw_response, {})
     raw_rows = parsed.get("rows", []) if isinstance(parsed, dict) else parsed if isinstance(parsed, list) else []
     verified_rows: list[dict[str, Any]] = []
@@ -502,7 +694,7 @@ async def generate_matrix(project_id: str, paper_ids: list[str] | None = None, t
         if not isinstance(raw_row, dict):
             continue
         paper_id = str(raw_row.get("paper_id") or raw_row.get("id") or "")
-        if not any(paper["id"] == paper_id for paper in papers):
+        if paper_id not in papers_by_id:
             continue
         source_cells = raw_row.get("cells") if isinstance(raw_row.get("cells"), dict) else raw_row
         cells: dict[str, Any] = {}
@@ -519,10 +711,26 @@ async def generate_matrix(project_id: str, paper_ids: list[str] | None = None, t
                     fulltext_count += 1
                 elif verified_cell["source_scope"] == "abstract":
                     abstract_count += 1
-        verified_rows.append({"paper_id": paper_id, "cells": cells})
+        paper_meta = papers_by_id[paper_id]
+        verified_rows.append({
+            "paper_id": paper_id,
+            "title": str(paper_meta.get("title") or "未命名文献"),
+            "year": paper_meta.get("year"),
+            "doi": str(paper_meta.get("doi") or ""),
+            "fulltext_status": str(paper_meta.get("fulltext_status") or "none"),
+            "cells": cells,
+        })
     summary = {"total": total, "verified": verified, "unverified": total - verified, "fulltext": fulltext_count, "abstract": abstract_count}
     matrix = storage.save_literature_matrix(project_id, title, matrix_columns, verified_rows, summary, "rcs_verified")
-    return {"matrix": matrix, "papers": papers, "extraction_mode": "rcs_verified", "requires_model": False, "verification_summary": summary}
+    matrix = enrich_matrix(project_id, matrix, papers_by_id)
+    return {
+        "ok": True,
+        "matrix": matrix,
+        "papers": papers,
+        "extraction_mode": "rcs_verified",
+        "requires_model": False,
+        "verification_summary": summary,
+    }
 
 
 def export_bibtex(project_id: str) -> str:

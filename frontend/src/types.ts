@@ -2409,6 +2409,7 @@ export interface LibraryPaper {
   venue?: string;
   doi?: string;
   citation_count?: number | null;
+  cited_by_count?: number | null;
   abstract?: string;
   source_scope?: string;
   source?: string;
@@ -2530,6 +2531,8 @@ export interface LibraryMatrix {
 export interface LibraryMatrixResponse {
   ok?: boolean;
   matrix: LibraryMatrix;
+  requires_model?: boolean;
+  model_error?: string;
 }
 
 export interface LibraryMatricesResponse {

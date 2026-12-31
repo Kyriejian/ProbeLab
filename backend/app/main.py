@@ -621,7 +621,24 @@ def _library_project_or_404(project_id: str) -> dict[str, Any]:
 @app.get("/api/projects/{project_id}/library/papers")
 def api_library_papers(project_id: str, q: str = "", limit: int = 100) -> dict[str, Any]:
     _library_project_or_404(project_id)
-    return {"papers": storage.list_project_papers(project_id, query=q, limit=limit)}
+    papers = storage.list_project_papers(project_id, query=q, limit=limit)
+    with_abstract = sum(1 for paper in papers if str(paper.get("abstract") or "").strip())
+    with_fulltext = sum(
+        1
+        for paper in papers
+        if str(paper.get("fulltext_status") or "") == "indexed" or int(paper.get("page_count") or 0) > 0
+    )
+    chunk_count = sum(int(paper.get("chunk_count") or 0) for paper in papers)
+    return {
+        "papers": papers,
+        "total": len(papers),
+        "stats": {
+            "total": len(papers),
+            "with_abstract": with_abstract,
+            "with_fulltext": with_fulltext,
+            "chunk_count": chunk_count,
+        },
+    }
 
 
 @app.post("/api/projects/{project_id}/library/collect")
@@ -668,11 +685,22 @@ async def api_library_fetch_fulltext(project_id: str, paper_id: str) -> dict[str
 
 
 @app.get("/api/projects/{project_id}/library/papers/{paper_id}/chunks")
-def api_library_chunks(project_id: str, paper_id: str, source_scope: str | None = None) -> dict[str, Any]:
+def api_library_chunks(
+    project_id: str,
+    paper_id: str,
+    source_scope: str | None = None,
+    page: int | None = None,
+) -> dict[str, Any]:
     _library_project_or_404(project_id)
     if not storage.get_project_paper(project_id, paper_id):
         raise HTTPException(status_code=404, detail="找不到该项目文献。")
-    return {"chunks": storage.list_paper_chunks(project_id, paper_id, source_scope=source_scope)}
+    all_chunks = storage.list_paper_chunks(project_id, paper_id, source_scope=source_scope)
+    chunks = all_chunks
+    if page is not None and page > 0:
+        page_chunks = [chunk for chunk in all_chunks if int(chunk.get("page_number") or 0) == page]
+        if page_chunks:
+            chunks = page_chunks
+    return {"chunks": chunks, "page_number": page, "total": len(chunks)}
 
 
 @app.get("/api/projects/{project_id}/library/papers/{paper_id}/pdf")
@@ -696,13 +724,14 @@ def api_library_delete_paper(project_id: str, paper_id: str) -> dict[str, Any]:
 @app.post("/api/projects/{project_id}/library/query")
 async def api_library_query(project_id: str, req: dict[str, Any]) -> dict[str, Any]:
     _library_project_or_404(project_id)
-    query = str(req.get("query") or "").strip()
+    query = str(req.get("query") or req.get("question") or "").strip()
     if not query:
         raise HTTPException(status_code=400, detail="请输入文献库检索问题。")
+    raw_limit = req.get("limit") if req.get("limit") is not None else req.get("top_k")
     return await lit_library.query_library(
         project_id,
         query,
-        limit=int(req.get("limit") or 20),
+        limit=int(raw_limit or 20),
         paper_ids=req.get("paper_ids") if isinstance(req.get("paper_ids"), list) else None,
         use_rcs=bool(req.get("use_rcs", True)),
     )
@@ -711,7 +740,11 @@ async def api_library_query(project_id: str, req: dict[str, Any]) -> dict[str, A
 @app.get("/api/projects/{project_id}/library/matrices")
 def api_library_matrices(project_id: str, limit: int = 50) -> dict[str, Any]:
     _library_project_or_404(project_id)
-    return {"matrices": storage.list_literature_matrices(project_id, limit=limit)}
+    matrices = [
+        lit_library.enrich_matrix(project_id, matrix)
+        for matrix in storage.list_literature_matrices(project_id, limit=limit)
+    ]
+    return {"matrices": matrices}
 
 
 @app.post("/api/projects/{project_id}/library/matrices/generate")
@@ -726,9 +759,16 @@ async def api_library_generate_matrix(project_id: str, req: dict[str, Any]) -> d
 
 
 @app.get("/api/projects/{project_id}/library/bibtex")
-def api_library_bibtex(project_id: str) -> dict[str, Any]:
+def api_library_bibtex(project_id: str, format: str = "bib") -> Any:
     _library_project_or_404(project_id)
-    return {"project_id": project_id, "bibtex": lit_library.export_bibtex(project_id)}
+    bib = lit_library.export_bibtex(project_id)
+    if str(format or "").strip().lower() == "json":
+        return {"project_id": project_id, "bibtex": bib}
+    return Response(
+        content=bib.encode("utf-8"),
+        media_type="application/x-bibtex; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="library.bib"'},
+    )
 
 
 # ---- Conversations & Messages ----

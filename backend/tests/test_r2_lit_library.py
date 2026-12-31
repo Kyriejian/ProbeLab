@@ -283,3 +283,217 @@ def test_library_rest_routes_expose_papers_chunks_query_matrices_and_bibtex():
         bibtex = client.get(f"{base}/bibtex")
         assert bibtex.status_code == 200
         assert "@article{Lin2024FeNC" in bibtex.text
+
+
+def test_library_frontend_backend_contract_alignment(monkeypatch):
+    project = _new_project()
+    ingested = _ingest(project["id"])
+    paper_id = ingested["paper"]["id"]
+    # Add a second abstract-only paper so stats counts differentiate with_abstract vs with_fulltext.
+    storage.upsert_project_paper(
+        project["id"],
+        {
+            "title": "Abstract-only photocatalysis review",
+            "authors": ["Chen C"],
+            "year": 2025,
+            "doi": "10.1000/abstract.only.2025",
+            "abstract": "Overview of photocatalytic water splitting.",
+            "fulltext_status": "abstract_only",
+        },
+    )
+
+    with TestClient(app) as client:
+        base = f"/api/projects/{project['id']}/library"
+
+        # 1. GET /papers includes total and stats
+        papers_resp = client.get(f"{base}/papers")
+        assert papers_resp.status_code == 200
+        papers_payload = papers_resp.json()
+        assert papers_payload["total"] == 2
+        assert papers_payload["stats"]["total"] == 2
+        assert papers_payload["stats"]["with_abstract"] == 2
+        assert papers_payload["stats"]["with_fulltext"] == 1
+        assert papers_payload["stats"]["chunk_count"] >= 4
+
+        # 2. GET /papers/{paper_id}/chunks supports ?page=N and graceful fallback on missing page
+        page2_resp = client.get(f"{base}/papers/{paper_id}/chunks?page=2")
+        assert page2_resp.status_code == 200
+        page2_payload = page2_resp.json()
+        assert page2_payload["page_number"] == 2
+        assert page2_payload["total"] == len(page2_payload["chunks"]) >= 1
+        assert all(chunk["page_number"] == 2 for chunk in page2_payload["chunks"])
+
+        missing_page_resp = client.get(f"{base}/papers/{paper_id}/chunks?page=99")
+        assert missing_page_resp.status_code == 200
+        missing_payload = missing_page_resp.json()
+        assert missing_payload["page_number"] == 99
+        assert missing_payload["total"] == len(missing_payload["chunks"]) >= 4
+
+        # 3. POST /query accepts frontend {question, top_k} and returns ok, synthesis, hits
+        query_resp = client.post(
+            f"{base}/query",
+            json={"question": "XPS Fe-N-C", "top_k": 5, "use_rcs": False},
+        )
+        assert query_resp.status_code == 200
+        query_payload = query_resp.json()
+        assert query_payload["ok"] is True
+        assert query_payload["mode"] == "bm25_only"
+        assert query_payload["synthesis"] == query_payload["answer"]
+        assert query_payload["hits"]
+        first_hit = query_payload["hits"][0]
+        assert first_hit["paper_id"] == paper_id
+        assert first_hit["title"] == "Fe-N-C catalytic degradation study"
+        assert first_hit["year"] == 2024
+        assert first_hit["doi"] == "10.1021/acscatal.4c01234"
+        assert first_hit["quote"]
+        assert "source_scope" in first_hit
+        assert "rcs_summary" in first_hit
+
+        # 4. GET /bibtex returns downloadable plain text by default and JSON with ?format=json
+        bib_resp = client.get(f"{base}/bibtex")
+        assert bib_resp.status_code == 200
+        assert bib_resp.headers["content-type"].startswith("application/x-bibtex")
+        assert 'filename="library.bib"' in bib_resp.headers.get("content-disposition", "")
+        assert bib_resp.text.lstrip().startswith("@article{")
+        assert "@article{Lin2024FeNC," in bib_resp.text
+
+        bib_json_resp = client.get(f"{base}/bibtex?format=json")
+        assert bib_json_resp.status_code == 200
+        bib_json = bib_json_resp.json()
+        assert bib_json["project_id"] == project["id"]
+        assert "@article{Lin2024FeNC," in bib_json["bibtex"]
+
+        # 5. Matrix rows carry title/year/doi/fulltext_status and requires_model propagates onto matrix
+        async def fake_matrix_llm(_: str) -> str:
+            return json.dumps(
+                {
+                    "rows": [
+                        {
+                            "paper_id": paper_id,
+                            "cells": {
+                                "核心方法/模型": {
+                                    "value": "Fe-N-C catalyst",
+                                    "exact_quote": "Fe-N-C active sites",
+                                }
+                            },
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            )
+
+        verified_res = asyncio.run(
+            lit_library.generate_matrix(
+                project["id"],
+                paper_ids=[paper_id],
+                columns=["核心方法/模型"],
+                llm_fn=fake_matrix_llm,
+            )
+        )
+        row = verified_res["matrix"]["rows"][0]
+        assert row["paper_id"] == paper_id
+        assert row["title"] == "Fe-N-C catalytic degradation study"
+        assert row["year"] == 2024
+        assert row["doi"] == "10.1021/acscatal.4c01234"
+        assert row["fulltext_status"] == "indexed"
+        assert verified_res["matrix"]["requires_model"] is False
+
+        async def no_model_llm(_: str) -> str:
+            return ""
+
+        missing_model_res = asyncio.run(
+            lit_library.generate_matrix(
+                project["id"],
+                paper_ids=[paper_id],
+                columns=["核心方法/模型"],
+                llm_fn=no_model_llm,
+            )
+        )
+        assert missing_model_res["requires_model"] is True
+        assert missing_model_res["matrix"]["requires_model"] is True
+        assert "需要配置可用大模型" in missing_model_res["matrix"]["model_error"]
+
+        matrices_resp = client.get(f"{base}/matrices")
+        assert matrices_resp.status_code == 200
+        matrices_list = matrices_resp.json()["matrices"]
+        assert len(matrices_list) >= 2
+        assert any(
+            m["rows"] and m["rows"][0]["title"] == "Fe-N-C catalytic degradation study"
+            for m in matrices_list
+        )
+        assert any(
+            m.get("requires_model") is True and "需要配置可用大模型" in (m.get("model_error") or "")
+            for m in matrices_list
+        )
+
+        # 6. POST /collect reports ok, added, updated, pdfs_indexed, warnings
+        async def fake_search(_executor, _args):
+            return {
+                "query": "Fe-N-C",
+                "counts": {"OpenAlex": 2},
+                "errors": {"Semantic Scholar": "HTTP 429"},
+                "warnings": ["Semantic Scholar: HTTP 429"],
+                "papers": [
+                    {
+                        "title": "New OA catalytic paper",
+                        "authors": ["Zhao D"],
+                        "year": 2025,
+                        "venue": "Nature Catalysis",
+                        "doi": "10.1038/s41929-025-00001-1",
+                        "abstract": "Catalytic study with OA PDF.",
+                        "oa_pdf_url": "https://example.org/oa-paper.pdf",
+                    },
+                    {
+                        "title": "Fe-N-C catalytic degradation study",
+                        "authors": ["Lin A", "Wang B"],
+                        "year": 2024,
+                        "venue": "Applied Catalysis",
+                        "doi": "10.1021/acscatal.4c01234",
+                        "abstract": "Existing paper updated during collection.",
+                    },
+                ],
+            }
+
+        async def fake_download_pdf(_url: str) -> bytes:
+            return _make_three_page_pdf()
+
+        monkeypatch.setattr(lit_library.literature, "search", fake_search)
+        monkeypatch.setattr(lit_library, "_download_pdf", fake_download_pdf)
+        cfg_open = config.AppConfig(default_workspace=str(Path(project["cwd"])))
+        monkeypatch.setattr(lit_library, "load_config", lambda: cfg_open)
+
+        collect_resp = client.post(
+            f"{base}/collect",
+            json={"query": "Fe-N-C", "limit": 5, "auto_fetch_pdf": True, "max_pdfs": 3},
+        )
+        assert collect_resp.status_code == 200
+        collect_payload = collect_resp.json()
+        assert collect_payload["ok"] is True
+        assert collect_payload["added"] == 1
+        assert collect_payload["updated"] == 1
+        assert collect_payload["pdfs_indexed"] == 1
+        assert any("Semantic Scholar: HTTP 429" in w for w in collect_payload["warnings"])
+        assert collect_payload["library_count"] == 3
+
+        # 7. POST /import-zotero exposes ok and error
+        class OfflineClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, *args, **kwargs):
+                raise httpx.ConnectError("Zotero offline")
+
+        monkeypatch.setattr(lit_library.httpx, "AsyncClient", OfflineClient)
+        zotero_resp = client.post(f"{base}/import-zotero")
+        assert zotero_resp.status_code == 200
+        zotero_payload = zotero_resp.json()
+        assert zotero_payload["zotero_reachable"] is False
+        assert zotero_payload["ok"] is False
+        assert zotero_payload["error"] == zotero_payload["message"]
+        assert "Zotero" in zotero_payload["error"]

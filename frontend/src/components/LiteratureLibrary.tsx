@@ -270,12 +270,38 @@ export const LiteratureLibrary: React.FC<Props> = ({
 
   useEffect(() => {
     if (libraryReady === null) return;
+    let disposed = false;
     void reloadPapers();
     setMatrix(null);
+    setMatrixNotice('');
     setQueryResult(null);
     setSource(null);
     setNotice(null);
-  }, [reloadPapers, libraryReady]);
+    if (libraryReady) {
+      api
+        .listLibraryMatrices(projectId)
+        .then((res) => {
+          if (disposed) return;
+          const list = Array.isArray(res?.matrices) ? res.matrices : [];
+          const latest =
+            list.find((item) => !item.requires_model && Array.isArray(item.rows) && item.rows.length > 0) ||
+            list[0] ||
+            null;
+          if (latest) {
+            setMatrix(latest);
+            if (Array.isArray(latest.columns) && latest.columns.length) {
+              setColumns(latest.columns);
+            }
+          }
+        })
+        .catch(() => {
+          // Ignore matrix restore errors when endpoint is unavailable
+        });
+    }
+    return () => {
+      disposed = true;
+    };
+  }, [projectId, reloadPapers, libraryReady]);
 
   const papersById = useMemo(() => {
     const map = new Map<string, LibraryPaper>();
@@ -477,10 +503,16 @@ export const LiteratureLibrary: React.FC<Props> = ({
         setMatrixNotice('后端未返回对比矩阵；请确认已配置模型或先收录文献。');
         return;
       }
-      setMatrix(m);
+      const requiresModel = Boolean(res?.requires_model || m.requires_model);
+      const modelError = res?.model_error || m.model_error || '';
+      setMatrix({
+        ...m,
+        requires_model: requiresModel,
+        model_error: modelError || m.model_error,
+      });
       if (Array.isArray(m.columns) && m.columns.length) setColumns(m.columns);
-      if (m.requires_model || m.model_error) {
-        setMatrixNotice(m.model_error || '当前操作需要可用的对话模型，未生成对比矩阵。请先在设置中配置模型后重试。');
+      if (requiresModel || modelError) {
+        setMatrixNotice(modelError || '当前操作需要可用的对话模型，未生成对比矩阵。请先在设置中配置模型后重试。');
       }
     } catch (err) {
       if (isMissingEndpoint(err)) {
@@ -774,7 +806,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
                               </div>
                             </td>
                             <td className="py-2.5 px-3 align-top dl-tabular" style={{ color: 'var(--dl-text-secondary)' }}>
-                              {paper.citation_count ?? '—'}
+                              {paper.citation_count ?? paper.cited_by_count ?? '—'}
                             </td>
                             <td className="py-2.5 px-3 align-top">
                               <Badge
