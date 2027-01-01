@@ -19,8 +19,21 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Table2,
   Trash2,
 } from 'lucide-react';
+import { generateBooktabsViaApiOrLocal } from '../apiMatrixR7';
+import type { BooktabsExportResult, BooktabsTableSpec } from '../types/r7Matrix';
+import {
+  SCIENTIFIC_UNIT_CHIPS,
+  applyUnitChipToLabel,
+  buildBooktabsLatex,
+  buildCsvTable,
+  buildMarkdownTable,
+  downloadTextFile,
+  fitResultToBooktabsSpec,
+  statResultToBooktabsSpec,
+} from '../utils/booktabsExport';
 import { Badge, EmptyState, SegmentedControl, StatusBanner } from './ui';
 
 // ---------------------------------------------------------------------------
@@ -198,6 +211,7 @@ interface PubFigureSpec {
   x_label?: string;
   y_label?: string;
   title?: string;
+  show_title?: boolean;
   data: Record<string, unknown>;
 }
 
@@ -988,6 +1002,134 @@ const CollapsibleCode: React.FC<{
   );
 };
 
+const BooktabsExportCard: React.FC<{
+  spec: BooktabsTableSpec;
+  copyPrefix: string;
+  copiedKey: string | null;
+  onCopy: (key: string, value: string) => void;
+}> = ({ spec, copyPrefix, copiedKey, onCopy }) => {
+  const [open, setOpen] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [result, setResult] = useState<BooktabsExportResult>(() => ({
+    latex: buildBooktabsLatex(spec),
+    markdown: buildMarkdownTable(spec),
+    csv: buildCsvTable(spec),
+    mode: 'local',
+  }));
+
+  useEffect(() => {
+    setResult({
+      latex: buildBooktabsLatex(spec),
+      markdown: buildMarkdownTable(spec),
+      csv: buildCsvTable(spec),
+      mode: 'local',
+    });
+  }, [spec]);
+
+  const handleToggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (next) {
+      setSyncing(true);
+      void generateBooktabsViaApiOrLocal(spec)
+        .then((res) => setResult(res))
+        .finally(() => setSyncing(false));
+    }
+  };
+
+  return (
+    <div
+      data-testid={`${copyPrefix}-booktabs-card`}
+      className="rounded-xl border overflow-hidden"
+      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+    >
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+        style={{ backgroundColor: 'var(--dl-subtle)' }}
+      >
+        <button
+          type="button"
+          data-testid={`${copyPrefix}-booktabs-toggle`}
+          onClick={handleToggle}
+          className="inline-flex items-center gap-1.5 text-[12.5px] font-medium min-w-0"
+          style={{ color: 'var(--dl-text)' }}
+        >
+          {open ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
+          <Table2 className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">生成 LaTeX booktabs 三线表</span>
+          {syncing && <Loader2 className="h-3 w-3 animate-spin shrink-0" />}
+        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onCopy(`${copyPrefix}-bt-latex`, result.latex)}
+            className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] font-medium"
+            style={{
+              borderColor: 'var(--dl-border)',
+              backgroundColor: 'var(--dl-card)',
+              color: 'var(--dl-text)',
+            }}
+          >
+            {copiedKey === `${copyPrefix}-bt-latex` ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+            {copiedKey === `${copyPrefix}-bt-latex` ? '已复制 LaTeX' : '复制 LaTeX'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onCopy(`${copyPrefix}-bt-md`, result.markdown)}
+            className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] font-medium"
+            style={{
+              borderColor: 'var(--dl-border)',
+              backgroundColor: 'var(--dl-card)',
+              color: 'var(--dl-text-secondary)',
+            }}
+          >
+            {copiedKey === `${copyPrefix}-bt-md` ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+            {copiedKey === `${copyPrefix}-bt-md` ? '已复制 MD' : 'Markdown'}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              downloadTextFile(
+                result.csv,
+                `${(spec.label || copyPrefix).replace(/[^A-Za-z0-9_-]+/g, '-')}.csv`,
+                'text/csv;charset=utf-8',
+                true,
+              )
+            }
+            className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] font-medium"
+            style={{
+              borderColor: 'var(--dl-border)',
+              backgroundColor: 'var(--dl-card)',
+              color: 'var(--dl-text-secondary)',
+            }}
+          >
+            <Download className="h-3 w-3" />
+            CSV
+          </button>
+        </div>
+      </div>
+      {open && (
+        <div className="p-3 space-y-2 border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+          <div className="flex items-center justify-between text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+            <span>Nature / ACS 标准三线表（依赖 \usepackage&#123;booktabs&#125;）</span>
+            <span>{result.mode === 'server' ? '后端模板生成' : '本地即时生成'}</span>
+          </div>
+          <pre
+            className="m-0 max-h-72 overflow-auto rounded-lg border px-3.5 py-2.5 text-[12px] leading-relaxed font-mono whitespace-pre"
+            style={{
+              backgroundColor: 'var(--dl-code-surface)',
+              borderColor: 'var(--dl-border-soft)',
+              color: 'var(--dl-text)',
+            }}
+          >
+            {result.latex}
+          </pre>
+        </div>
+      )}
+    </div>
+  );
+};
+
 // ---------------------------------------------------------------------------
 // Main Component
 // ---------------------------------------------------------------------------
@@ -1407,6 +1549,8 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
   const [figPreset, setFigPreset] = useState<JournalPresetId>('nature_single');
   const [figPalette, setFigPalette] = useState<PaletteId>('okabe_ito');
   const [figTitle, setFigTitle] = useState('');
+  const [figShowTitle, setFigShowTitle] = useState(false);
+  const [unitTargetAxis, setUnitTargetAxis] = useState<'y' | 'x'>('y');
   const [figXLabel, setFigXLabel] = useState('Catalyst System');
   const [figYLabel, setFigYLabel] = useState('k_obs (min⁻¹)');
   const [figErrorBar, setFigErrorBar] = useState<ErrorBarMode>('ci95');
@@ -1444,10 +1588,11 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
         x_label: (override?.x_label ?? figXLabel).trim() || undefined,
         y_label: (override?.y_label ?? figYLabel).trim() || undefined,
         title: (override?.title ?? figTitle).trim() || undefined,
+        show_title: override?.show_title ?? figShowTitle,
         data: override?.data ?? dataCopy,
       };
     },
-    [figDataJson, figType, figPreset, figPalette, figXLabel, figYLabel, figTitle, figErrorBar],
+    [figDataJson, figType, figPreset, figPalette, figXLabel, figYLabel, figTitle, figShowTitle, figErrorBar],
   );
 
   const renderFigureSpec = useCallback(
@@ -2543,6 +2688,19 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                     </div>
                   )}
 
+                  {/* Nature/ACS LaTeX booktabs Three-Line Table */}
+                  <BooktabsExportCard
+                    copyPrefix="stat"
+                    copiedKey={copiedKey}
+                    onCopy={handleCopy}
+                    spec={statResultToBooktabsSpec(
+                      statResult as unknown as Record<string, any>,
+                      testType,
+                      activeStatMeta.label,
+                      lastStatParsed?.groups?.map((g) => g.label),
+                    )}
+                  />
+
                   {/* Reproducible Python Script */}
                   <CollapsibleCode
                     title="reproduce.py — 独立纯 NumPy 复现脚本"
@@ -2998,6 +3156,18 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                       </div>
                     )}
 
+                    {/* Nature/ACS LaTeX booktabs Three-Line Table */}
+                    <BooktabsExportCard
+                      copyPrefix="fit"
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                      spec={fitResultToBooktabsSpec(
+                        fitResult as unknown as Record<string, any>,
+                        fitModel,
+                        activeFitMeta.label,
+                      )}
+                    />
+
                     <CollapsibleCode
                       title="reproduce.py — 独立纯 NumPy 拟合复现脚本"
                       code={fitResult.reproduce_python || ''}
@@ -3138,16 +3308,31 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
 
                 {/* Title & Axis Labels */}
                 <div className="space-y-2">
-                  <div className="space-y-1">
-                    <label htmlFor="sf-title" className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                      图标题（可选）
-                    </label>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="sf-title" className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        图标题（可选）
+                      </label>
+                      <label
+                        className="inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer select-none"
+                        style={{ color: 'var(--dl-text-muted)' }}
+                      >
+                        <input
+                          type="checkbox"
+                          data-testid="sf-show-title-toggle"
+                          checked={figShowTitle}
+                          onChange={(e) => setFigShowTitle(e.target.checked)}
+                          style={{ accentColor: 'var(--dl-accent)' }}
+                        />
+                        画布内显示标题
+                      </label>
+                    </div>
                     <input
                       id="sf-title"
                       type="text"
                       value={figTitle}
                       onChange={(e) => setFigTitle(e.target.value)}
-                      placeholder="投稿版通常留空写入 Caption"
+                      placeholder="投稿版默认不在画布内渲染标题，写入 Caption"
                       className="w-full rounded-md border px-2.5 py-1.5 text-[12.5px] outline-none"
                       style={{
                         backgroundColor: 'var(--dl-bg)',
@@ -3165,11 +3350,12 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                         id="sf-xlabel"
                         type="text"
                         value={figXLabel}
+                        onFocus={() => setUnitTargetAxis('x')}
                         onChange={(e) => setFigXLabel(e.target.value)}
                         className="w-full rounded-md border px-2 py-1 text-[12px] outline-none"
                         style={{
                           backgroundColor: 'var(--dl-bg)',
-                          borderColor: 'var(--dl-border)',
+                          borderColor: unitTargetAxis === 'x' ? 'var(--dl-accent)' : 'var(--dl-border)',
                           color: 'var(--dl-text)',
                         }}
                       />
@@ -3182,14 +3368,46 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                         id="sf-ylabel"
                         type="text"
                         value={figYLabel}
+                        onFocus={() => setUnitTargetAxis('y')}
                         onChange={(e) => setFigYLabel(e.target.value)}
                         className="w-full rounded-md border px-2 py-1 text-[12px] outline-none"
                         style={{
                           backgroundColor: 'var(--dl-bg)',
-                          borderColor: 'var(--dl-border)',
+                          borderColor: unitTargetAxis === 'y' ? 'var(--dl-accent)' : 'var(--dl-border)',
                           color: 'var(--dl-text)',
                         }}
                       />
+                    </div>
+                  </div>
+                  {/* Mixed Chinese-English Scientific Unit Quick Chips */}
+                  <div className="space-y-1 pt-0.5">
+                    <div className="flex items-center justify-between text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                      <span>高频科学单位快填（当前：{unitTargetAxis === 'y' ? 'Y 轴' : 'X 轴'}）</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {SCIENTIFIC_UNIT_CHIPS.map((chip) => (
+                        <button
+                          key={chip.value}
+                          type="button"
+                          data-testid={`sf-unit-chip-${chip.value}`}
+                          title={`${chip.hint} — 点击填入${unitTargetAxis === 'y' ? 'Y' : 'X'}轴标签`}
+                          onClick={() => {
+                            if (unitTargetAxis === 'y') {
+                              setFigYLabel((prev) => applyUnitChipToLabel(prev, chip.value));
+                            } else {
+                              setFigXLabel((prev) => applyUnitChipToLabel(prev, chip.value));
+                            }
+                          }}
+                          className="rounded-md border px-2 py-0.5 text-[11.5px] font-mono transition hover:bg-[var(--dl-hover)]"
+                          style={{
+                            borderColor: 'var(--dl-border)',
+                            backgroundColor: 'var(--dl-subtle)',
+                            color: 'var(--dl-text-secondary)',
+                          }}
+                        >
+                          {chip.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
                 </div>

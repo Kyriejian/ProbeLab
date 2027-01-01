@@ -19,6 +19,7 @@ import {
   FileBarChart2,
   FlaskConical,
   FolderKanban,
+  Gem,
   History,
   Lightbulb,
   Loader2,
@@ -40,6 +41,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
+import { promoteKnowledgeCardToCrystal } from '../apiMatrixR7';
 import { ProjectArchiveControls } from '../components/ProjectArchiveControls';
 import {
   EmptyState,
@@ -362,6 +364,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   const [busyCardId, setBusyCardId] = useState<string | null>(null);
   const [editingCard, setEditingCard] = useState<CardEditDraft | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [crystallizingCardId, setCrystallizingCardId] = useState<string | null>(null);
+  const [crystallizedCardIds, setCrystallizedCardIds] = useState<Record<string, boolean>>({});
 
   // Manual new knowledge card form
   const [newCardOpen, setNewCardOpen] = useState(false);
@@ -877,6 +881,33 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
       onShowToast('已切换至研究对话，知识卡要点已复制到剪贴板，可直接粘贴提问');
     },
     [onNavigateView, onShowToast],
+  );
+
+  const handlePromoteCardToCrystal = useCallback(
+    async (card: KnowledgeCard) => {
+      if (crystallizingCardId) return;
+      setCrystallizingCardId(card.id);
+      try {
+        const res = await promoteKnowledgeCardToCrystal(card.id, {
+          project_id: effectivePid,
+          title: card.title,
+          content: [card.summary, card.avoid_rule ? `避坑约束：${card.avoid_rule}` : '']
+            .filter(Boolean)
+            .join('\n'),
+          origin_type: card.card_type === 'literature_evidence' ? 'literature' : 'internal',
+          source_kind: 'knowledge_card',
+          source_quote: card.evidence || undefined,
+          doi: card.doi_or_ref || undefined,
+        });
+        setCrystallizedCardIds((prev) => ({ ...prev, [card.id]: true }));
+        onShowToast(res.message);
+      } catch (err: any) {
+        onShowToast(err?.message || '沉淀至结晶区失败');
+      } finally {
+        setCrystallizingCardId(null);
+      }
+    },
+    [crystallizingCardId, effectivePid, onShowToast],
   );
 
   const handleJumpStage = (stage: PipelineStage) => {
@@ -2083,7 +2114,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
               />
             </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 min-w-0">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 min-w-0">
               {displayedCards.map((card) => {
                 const tMeta = CARD_TYPE_META[card.card_type] || CARD_TYPE_META.verified_finding;
                 const isCandidate = card.status === 'candidate';
@@ -2599,14 +2630,32 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                         )}
 
                         {card.status === 'active' && (
-                          <button
-                            type="button"
-                            onClick={() => handleSendCardToChat(card)}
-                            className="dl-btn dl-btn-sm dl-btn-outline"
-                          >
-                            <MessageSquare className="h-3.5 w-3.5" />
-                            <span>带入研究对话</span>
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              data-testid="hub-card-crystallize-btn"
+                              disabled={crystallizingCardId === card.id}
+                              onClick={() => void handlePromoteCardToCrystal(card)}
+                              className={`dl-btn dl-btn-sm ${
+                                crystallizedCardIds[card.id] ? 'dl-status-ok border' : 'dl-btn-outline'
+                              }`}
+                            >
+                              {crystallizingCardId === card.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Gem className="h-3.5 w-3.5" />
+                              )}
+                              <span>{crystallizedCardIds[card.id] ? '已沉淀 ✓' : '沉淀至结晶区'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSendCardToChat(card)}
+                              className="dl-btn dl-btn-sm dl-btn-outline"
+                            >
+                              <MessageSquare className="h-3.5 w-3.5" />
+                              <span>带入研究对话</span>
+                            </button>
+                          </>
                         )}
 
                         {/* Compact overflow menu for Pin / Paper Quote / Archive / Reject / Delete */}
