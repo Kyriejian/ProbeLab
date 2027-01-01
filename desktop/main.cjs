@@ -1,45 +1,178 @@
-const {
-  app,
-  BrowserWindow,
-  Menu,
-  dialog,
-  ipcMain,
-  nativeTheme,
-  shell,
-} = require('electron');
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
 
+const IS_ELECTRON_MAIN = Boolean(process.versions && process.versions.electron);
+const electron = IS_ELECTRON_MAIN ? require('electron') : null;
+const app = electron ? electron.app : null;
+const BrowserWindow = electron ? electron.BrowserWindow : null;
+const Menu = electron ? electron.Menu : null;
+const dialog = electron ? electron.dialog : null;
+const ipcMain = electron ? electron.ipcMain : null;
+const nativeTheme = electron ? electron.nativeTheme : null;
+const shell = electron ? electron.shell : null;
+
 const DEV_MODE = process.argv.includes('--dev');
 const FRONTEND_DEV_URL = 'http://127.0.0.1:5173';
 const BACKEND_HEALTH_TIMEOUT_MS = 45000;
 const SHUTDOWN_TIMEOUT_MS = 2500;
+const LOG_MAX_BYTES = 5 * 1024 * 1024;
+const LOG_MAX_BACKUPS = 3;
+const REDACTED_TOKEN = '***REDACTED***';
 
 let mainWindow = null;
 let backendProc = null;
 let backendPort = 0;
 let backendUrl = '';
 let isQuitting = false;
+let quitCleanupDone = false;
 let startingBackend = false;
+let nativeSplashShown = false;
 let lastExitInfo = '';
+
+// ---- Redaction, rotation & URL security helpers (pure / testable) ----
+
+function redactSensitive(raw) {
+  if (raw === null || raw === undefined) return '';
+  let text = String(raw);
+  if (!text) return '';
+
+  // Bearer tokens in headers or logs
+  text = text.replace(/\b(Bearer\s+)[^\s"'&,;)}\]]+/gi, `$1${REDACTED_TOKEN}`);
+
+  // Common provider API key / token prefixes
+  text = text.replace(/\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{8,}\b/g, `sk-${REDACTED_TOKEN}`);
+  text = text.replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, REDACTED_TOKEN);
+  text = text.replace(/\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{20,}\b/g, REDACTED_TOKEN);
+  text = text.replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, REDACTED_TOKEN);
+  text = text.replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, REDACTED_TOKEN);
+  text = text.replace(/\bAKIA[0-9A-Z]{16}\b/g, REDACTED_TOKEN);
+  text = text.replace(/\bpplx-[A-Za-z0-9_-]{16,}\b/g, REDACTED_TOKEN);
+  text = text.replace(/\bhf_[A-Za-z0-9]{20,}\b/g, REDACTED_TOKEN);
+
+  // Sensitive query parameters in URLs
+  text = text.replace(
+    /([?&](?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|client[_-]?secret|authorization|x-api-key|key)=)([^&#\s"']+)/gi,
+    `$1${REDACTED_TOKEN}`,
+  );
+
+  // Header or key/value assignments containing secret fields
+  text = text.replace(
+    /(["']?(?:x-api-key|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|password|secret)["']?\s*[:=]\s*["']?)([^"'\s,;}\]&#]+)/gi,
+    (match, prefix, value) => {
+      if (value === REDACTED_TOKEN || value.startsWith('sk-' + REDACTED_TOKEN) || value === 'Bearer') {
+        return match;
+      }
+      return `${prefix}${REDACTED_TOKEN}`;
+    },
+  );
+
+  return text;
+}
+
+function rotateLogIfNeeded(logFile, maxBytes = LOG_MAX_BYTES, maxBackups = LOG_MAX_BACKUPS) {
+  try {
+    if (!logFile || !fs.existsSync(logFile)) return false;
+    const stat = fs.statSync(logFile);
+    if (stat.size < maxBytes) return false;
+
+    const keep = Math.max(1, Math.floor(maxBackups));
+    const oldest = `${logFile}.${keep}`;
+    if (fs.existsSync(oldest)) {
+      fs.unlinkSync(oldest);
+    }
+    for (let i = keep - 1; i >= 1; i -= 1) {
+      const src = `${logFile}.${i}`;
+      const dst = `${logFile}.${i + 1}`;
+      if (fs.existsSync(src)) {
+        fs.renameSync(src, dst);
+      }
+    }
+    fs.renameSync(logFile, `${logFile}.1`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isSafeExternalUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function extractOrigin(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedAppUrl(targetUrl, options = {}) {
+  if (!targetUrl || typeof targetUrl !== 'string') return false;
+  const effectiveBackendUrl = options.backendUrl !== undefined ? options.backendUrl : backendUrl;
+  const effectiveDevMode = options.devMode !== undefined ? Boolean(options.devMode) : DEV_MODE;
+  const effectiveDevUrl = options.frontendDevUrl !== undefined ? options.frontendDevUrl : FRONTEND_DEV_URL;
+
+  let parsed;
+  try {
+    parsed = new URL(targetUrl.trim());
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+
+  const allowedOrigins = new Set();
+  const backendOrigin = extractOrigin(effectiveBackendUrl);
+  if (backendOrigin) allowedOrigins.add(backendOrigin);
+  if (effectiveDevMode) {
+    const devOrigin = extractOrigin(effectiveDevUrl);
+    if (devOrigin) allowedOrigins.add(devOrigin);
+  }
+  return allowedOrigins.has(parsed.origin);
+}
+
+function buildTargetUrlWithSplashFlag(baseUrl, splashShown) {
+  try {
+    const parsed = new URL(String(baseUrl || '').trim());
+    if (splashShown) {
+      parsed.searchParams.set('native_splash', '1');
+    }
+    return parsed.toString();
+  } catch {
+    return String(baseUrl || '');
+  }
+}
 
 // ---- Paths & logging ----
 
 function resolveDataDir() {
   const explicit = (process.env.PROBELAB_DATA_DIR || process.env.DEEPLAB_DATA_DIR || '').trim();
   if (explicit) return path.resolve(explicit);
-  return path.join(app.getPath('userData'), 'data');
+  if (app) return path.join(app.getPath('userData'), 'data');
+  return path.join(process.cwd(), 'data');
 }
 
-const DATA_DIR = resolveDataDir();
-const LOG_DIR = path.join(DATA_DIR, 'desktop-logs');
-const LOG_FILE = path.join(LOG_DIR, 'probelab-desktop.log');
-const RUNTIME_STATE_FILE = path.join(DATA_DIR, 'desktop-runtime.json');
+const DATA_DIR = IS_ELECTRON_MAIN ? resolveDataDir() : '';
+const LOG_DIR = DATA_DIR ? path.join(DATA_DIR, 'desktop-logs') : '';
+const LOG_FILE = LOG_DIR ? path.join(LOG_DIR, 'probelab-desktop.log') : '';
+const RUNTIME_STATE_FILE = DATA_DIR ? path.join(DATA_DIR, 'desktop-runtime.json') : '';
 
 function ensureDir(dir) {
+  if (!dir) return;
   try {
     fs.mkdirSync(dir, { recursive: true });
   } catch {
@@ -48,9 +181,12 @@ function ensureDir(dir) {
 }
 
 function appendLog(line) {
-  const entry = `[${new Date().toISOString()}] ${line}\n`;
+  if (!LOG_FILE) return;
+  const safeLine = redactSensitive(line);
+  const entry = `[${new Date().toISOString()}] ${safeLine}\n`;
   try {
     ensureDir(LOG_DIR);
+    rotateLogIfNeeded(LOG_FILE, LOG_MAX_BYTES, LOG_MAX_BACKUPS);
     fs.appendFileSync(LOG_FILE, entry, { encoding: 'utf8' });
   } catch {
     // ignore logging failure
@@ -59,16 +195,17 @@ function appendLog(line) {
 
 function readLogTail(maxLines = 40) {
   try {
-    if (!fs.existsSync(LOG_FILE)) return '（暂无日志输出）';
+    if (!LOG_FILE || !fs.existsSync(LOG_FILE)) return '（暂无日志输出）';
     const raw = fs.readFileSync(LOG_FILE, 'utf8');
     const lines = raw.trim().split(/\r?\n/);
-    return lines.slice(-maxLines).join('\n');
+    return redactSensitive(lines.slice(-maxLines).join('\n'));
   } catch {
     return '（日志读取失败）';
   }
 }
 
 function writeRuntimeState(extra = {}) {
+  if (!RUNTIME_STATE_FILE || !app) return;
   try {
     ensureDir(DATA_DIR);
     const payload = {
@@ -80,6 +217,7 @@ function writeRuntimeState(extra = {}) {
       log_file: LOG_FILE,
       packaged: app.isPackaged,
       version: app.getVersion(),
+      native_splash_shown: nativeSplashShown,
       updated_at: new Date().toISOString(),
       ...extra,
     };
@@ -90,6 +228,7 @@ function writeRuntimeState(extra = {}) {
 }
 
 function removeRuntimeState() {
+  if (!RUNTIME_STATE_FILE) return;
   try {
     if (fs.existsSync(RUNTIME_STATE_FILE)) fs.unlinkSync(RUNTIME_STATE_FILE);
   } catch {
@@ -185,6 +324,39 @@ function resolveDevBackend() {
   return { pythonBin, backendCwd: path.join(repoRoot, 'backend'), frontendDist };
 }
 
+function notifyRenderer(channel, payload) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    if (!mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send(channel, payload);
+    }
+  } catch {
+    // ignore IPC send failure when renderer is gone
+  }
+}
+
+function handleUnexpectedBackendExit(detail, code, signal) {
+  const timestamp = new Date().toISOString();
+  const safeDetail = redactSensitive(detail);
+  const payload = {
+    source: 'backend',
+    detail: safeDetail,
+    code,
+    signal: signal || null,
+    logFile: LOG_FILE,
+    timestamp,
+  };
+  writeRuntimeState({ status: 'backend_crashed', error: safeDetail, crash: payload });
+  notifyRenderer('probelab:backendCrashed', payload);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    void loadUrlIntoWindow(
+      mainWindow,
+      buildErrorHtml(`本地科研引擎运行期间意外退出（${safeDetail}）。可点击下方按钮立即重启恢复。`),
+      true,
+    ).catch(() => {});
+  }
+}
+
 function startBackendProcess(port) {
   lastExitInfo = '';
   const url = `http://127.0.0.1:${port}`;
@@ -245,15 +417,19 @@ function startBackendProcess(port) {
     if (text) appendLog(`[backend:err] ${text}`);
   });
   proc.on('error', (err) => {
-    lastExitInfo = err.message;
+    lastExitInfo = redactSensitive(err.message);
     appendLog(`[backend:error] ${err.message}`);
   });
   proc.on('exit', (code, signal) => {
     const detail = `exit code=${code}, signal=${signal || 'none'}`;
     appendLog(`[backend:exit] ${detail}`);
-    if (backendProc === proc) backendProc = null;
-    if (!isQuitting) {
+    const isActiveBackend = backendProc === proc;
+    if (isActiveBackend) backendProc = null;
+    if (!isQuitting && isActiveBackend) {
       lastExitInfo = detail;
+      if (!startingBackend) {
+        handleUnexpectedBackendExit(detail, code, signal);
+      }
     }
   });
 
@@ -262,7 +438,118 @@ function startBackendProcess(port) {
   return { proc, url };
 }
 
-function stopBackendProcessTree() {
+function isProcessAlive(pid) {
+  if (!pid || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function stopProcessTreeGracefully(proc, options = {}) {
+  const timeoutMs = Number(options.timeoutMs ?? SHUTDOWN_TIMEOUT_MS);
+  const pollMs = Number(options.pollMs ?? 50);
+  const platform = options.platform || process.platform;
+  const killFn = options.killFn || ((pid, sig) => process.kill(pid, sig));
+
+  if (!proc || proc.exitCode !== null || !proc.pid) {
+    return Promise.resolve({ stopped: true, forced: false });
+  }
+  const pid = proc.pid;
+
+  if (platform === 'win32') {
+    return new Promise((resolve) => {
+      try {
+        const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+          windowsHide: true,
+          stdio: 'ignore',
+        });
+        let settled = false;
+        const finish = (forced) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve({ stopped: true, forced });
+        };
+        const timer = setTimeout(() => {
+          try {
+            killFn(pid, 'SIGKILL');
+          } catch {
+            // ignore
+          }
+          finish(true);
+        }, timeoutMs);
+        killer.once('exit', () => finish(true));
+        killer.once('error', () => {
+          try {
+            spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+              windowsHide: true,
+              stdio: 'ignore',
+            });
+          } catch {
+            // ignore
+          }
+          finish(true);
+        });
+      } catch {
+        resolve({ stopped: false, forced: true });
+      }
+    });
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let pollTimer = null;
+    let forceTimer = null;
+
+    const cleanup = () => {
+      if (pollTimer) clearInterval(pollTimer);
+      if (forceTimer) clearTimeout(forceTimer);
+      if (typeof proc.removeListener === 'function') {
+        proc.removeListener('exit', onExit);
+      }
+    };
+    const finish = (forced) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ stopped: true, forced });
+    };
+    const onExit = () => finish(false);
+
+    if (typeof proc.once === 'function') {
+      proc.once('exit', onExit);
+    }
+
+    try {
+      killFn(pid, 'SIGTERM');
+    } catch {
+      finish(false);
+      return;
+    }
+
+    pollTimer = setInterval(() => {
+      if (proc.exitCode !== null || !isProcessAlive(pid)) {
+        finish(false);
+      }
+    }, pollMs);
+
+    forceTimer = setTimeout(() => {
+      if (proc.exitCode === null) {
+        try {
+          killFn(pid, 'SIGKILL');
+        } catch {
+          // already exited
+        }
+      }
+      finish(true);
+    }, timeoutMs);
+  });
+}
+
+async function stopBackendProcessTree() {
   const proc = backendProc;
   backendProc = null;
   if (!proc || proc.exitCode !== null || !proc.pid) {
@@ -272,33 +559,9 @@ function stopBackendProcessTree() {
   const pid = proc.pid;
   appendLog(`Stopping backend process tree (pid=${pid})...`);
   try {
-    if (process.platform === 'win32') {
-      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-    } else {
-      try {
-        process.kill(pid, 'SIGTERM');
-      } catch {
-        // already exited
-      }
-      const deadline = Date.now() + SHUTDOWN_TIMEOUT_MS;
-      while (Date.now() < deadline && proc.exitCode === null) {
-        try {
-          process.kill(pid, 0);
-        } catch {
-          break;
-        }
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-      }
-      if (proc.exitCode === null) {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {
-          // ignore
-        }
-      }
+    const result = await stopProcessTreeGracefully(proc, { timeoutMs: SHUTDOWN_TIMEOUT_MS });
+    if (result.forced) {
+      appendLog(`Backend process (pid=${pid}) required forced termination.`);
     }
   } catch (err) {
     appendLog(`Backend stop error: ${err instanceof Error ? err.message : String(err)}`);
@@ -310,7 +573,9 @@ function stopBackendProcessTree() {
 // ---- Inline native loading & error diagnostic screens ----
 
 function themeColors(darkOverride = undefined) {
-  const dark = typeof darkOverride === 'boolean' ? darkOverride : nativeTheme.shouldUseDarkColors;
+  const dark = typeof darkOverride === 'boolean'
+    ? darkOverride
+    : Boolean(nativeTheme && nativeTheme.shouldUseDarkColors);
   return dark
     ? {
         dark: true,
@@ -584,6 +849,8 @@ function buildLoadingHtml(darkOverride = undefined) {
 function buildErrorHtml(message) {
   const c = themeColors();
   const tail = escapeHtml(readLogTail(28));
+  const safeMsg = escapeHtml(redactSensitive(message));
+  const safeExit = lastExitInfo ? `（${escapeHtml(redactSensitive(lastExitInfo))}）` : '';
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>ProbeLab</title><style>
     html,body{margin:0;height:100%;background:${c.bg};color:${c.text};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box}
     .card{width:100%;max-width:640px;background:${c.card};border:1px solid ${c.border};border-radius:12px;padding:24px;display:flex;flex-direction:column;gap:14px}
@@ -595,8 +862,8 @@ function buildErrorHtml(message) {
     button{height:32px;padding:0 14px;border-radius:7px;font-size:12.5px;font-weight:500;cursor:pointer;border:1px solid ${c.border};background:transparent;color:${c.text}}
     button.primary{background:${c.accent};color:${c.accentFg};border-color:transparent}
   </style></head><body><div class="card">
-    <h1>本地科研引擎未能正常启动</h1>
-    <p>${escapeHtml(message)}${lastExitInfo ? `（${escapeHtml(lastExitInfo)}）` : ''}</p>
+    <h1>本地科研引擎未能正常运行</h1>
+    <p>${safeMsg}${safeExit}</p>
     <div class="meta">日志路径：${escapeHtml(LOG_FILE)}</div>
     <pre>${tail}</pre>
     <div class="row">
@@ -641,8 +908,9 @@ async function bootBackendAndNavigate() {
   try {
     const splashShownAt = Date.now();
     await loadUrlIntoWindow(mainWindow, buildLoadingHtml(), true);
+    nativeSplashShown = true;
     setSplashProgress(18, '正在准备...');
-    stopBackendProcessTree();
+    await stopBackendProcessTree();
     const port = await findFreeLoopbackPort();
     setSplashProgress(42, '正在启动本地引擎...');
     const { proc, url } = startBackendProcess(port);
@@ -659,10 +927,11 @@ async function bootBackendAndNavigate() {
     }
     finishSplashTransition();
     await new Promise((r) => setTimeout(r, 220));
-    const target = DEV_MODE ? FRONTEND_DEV_URL : url;
+    const baseTarget = DEV_MODE ? FRONTEND_DEV_URL : url;
+    const target = buildTargetUrlWithSplashFlag(baseTarget, nativeSplashShown);
     await loadUrlIntoWindow(mainWindow, target, false);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = redactSensitive(err instanceof Error ? err.message : String(err));
     appendLog(`Boot failed: ${msg}`);
     writeRuntimeState({ status: 'error', error: msg });
     await loadUrlIntoWindow(mainWindow, buildErrorHtml(msg), true);
@@ -741,14 +1010,6 @@ function buildAppMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function isAllowedAppUrl(targetUrl) {
-  if (!targetUrl) return false;
-  if (targetUrl.startsWith('data:text/html')) return true;
-  if (DEV_MODE && targetUrl.startsWith(FRONTEND_DEV_URL)) return true;
-  if (backendUrl && targetUrl.startsWith(backendUrl)) return true;
-  return false;
-}
-
 function createMainWindow() {
   const c = themeColors();
   const win = new BrowserWindow({
@@ -780,7 +1041,7 @@ function createMainWindow() {
 
   // External http(s) links open in system browser; the ProbeLab app itself stays native
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
+    if (isSafeExternalUrl(url)) {
       void shell.openExternal(url);
     }
     return { action: 'deny' };
@@ -789,9 +1050,27 @@ function createMainWindow() {
   win.webContents.on('will-navigate', (event, url) => {
     if (!isAllowedAppUrl(url)) {
       event.preventDefault();
-      if (url.startsWith('http://') || url.startsWith('https://')) {
+      if (isSafeExternalUrl(url)) {
         void shell.openExternal(url);
+      } else {
+        appendLog(`[nav:blocked] ${url}`);
       }
+    }
+  });
+
+  win.webContents.on('render-process-gone', (_event, details) => {
+    const reason = (details && details.reason) ? String(details.reason) : 'unknown';
+    const exitCode = (details && details.exitCode !== undefined) ? details.exitCode : 'unknown';
+    const timestamp = new Date().toISOString();
+    appendLog(`[renderer:gone] reason=${reason}, exitCode=${exitCode}`);
+    const crashPayload = { source: 'renderer', reason, exitCode, logFile: LOG_FILE, timestamp };
+    writeRuntimeState({ status: 'renderer_gone', error: `renderer ${reason}`, crash: crashPayload });
+    if (!isQuitting && reason !== 'clean-exit' && !win.isDestroyed()) {
+      void loadUrlIntoWindow(
+        win,
+        buildErrorHtml(`界面渲染进程异常终止（${reason}, exitCode=${exitCode}）。可点击下方按钮恢复工作区。`),
+        true,
+      ).catch(() => {});
     }
   });
 
@@ -803,47 +1082,58 @@ function createMainWindow() {
   return win;
 }
 
-// ---- IPC handlers ----
+// ---- Electron IPC & single-instance lifecycle ----
 
-ipcMain.handle('deeplab:pickDirectory', async () => {
-  const win = mainWindow || BrowserWindow.getFocusedWindow();
-  const res = await dialog.showOpenDialog(win, {
-    properties: ['openDirectory', 'createDirectory'],
+function registerIpcHandlers() {
+  ipcMain.handle('deeplab:pickDirectory', async () => {
+    const win = mainWindow || BrowserWindow.getFocusedWindow();
+    const res = await dialog.showOpenDialog(win, {
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return res.canceled ? null : res.filePaths[0] || null;
   });
-  return res.canceled ? null : res.filePaths[0] || null;
-});
 
-ipcMain.on('deeplab:revealPath', (_, targetPath) => {
-  if (typeof targetPath === 'string' && targetPath.trim()) {
-    shell.showItemInFolder(targetPath);
+  ipcMain.on('deeplab:revealPath', (_, targetPath) => {
+    if (typeof targetPath !== 'string') return;
+    const trimmed = targetPath.trim();
+    if (!trimmed || trimmed.includes('\0')) return;
+    shell.showItemInFolder(path.resolve(trimmed));
+  });
+
+  ipcMain.handle('probelab:getRuntimeInfo', () => ({
+    platform: process.platform,
+    arch: process.arch,
+    appVersion: app.getVersion(),
+    isPackaged: app.isPackaged,
+    dataDir: DATA_DIR,
+    logFile: LOG_FILE,
+    backendUrl,
+    nativeSplashShown,
+  }));
+
+  ipcMain.handle('probelab:getSplashState', () => ({
+    nativeSplashShown,
+  }));
+
+  ipcMain.handle('probelab:retryBackend', async () => {
+    await bootBackendAndNavigate();
+  });
+
+  ipcMain.on('probelab:openLogDir', () => {
+    ensureDir(LOG_DIR);
+    void shell.openPath(LOG_DIR);
+  });
+}
+
+function bootstrapElectronApp() {
+  registerIpcHandlers();
+
+  const gotLock = app.requestSingleInstanceLock();
+  if (!gotLock) {
+    app.quit();
+    return;
   }
-});
 
-ipcMain.handle('probelab:getRuntimeInfo', () => ({
-  platform: process.platform,
-  arch: process.arch,
-  appVersion: app.getVersion(),
-  isPackaged: app.isPackaged,
-  dataDir: DATA_DIR,
-  logFile: LOG_FILE,
-  backendUrl,
-}));
-
-ipcMain.handle('probelab:retryBackend', async () => {
-  await bootBackendAndNavigate();
-});
-
-ipcMain.on('probelab:openLogDir', () => {
-  ensureDir(LOG_DIR);
-  void shell.openPath(LOG_DIR);
-});
-
-// ---- Single-instance lock & graceful lifecycle ----
-
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
-  app.quit();
-} else {
   app.on('second-instance', () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -861,7 +1151,8 @@ if (!gotLock) {
       if (BrowserWindow.getAllWindows().length === 0) {
         createMainWindow();
         if (backendUrl) {
-          void loadUrlIntoWindow(mainWindow, DEV_MODE ? FRONTEND_DEV_URL : backendUrl, false);
+          const baseTarget = DEV_MODE ? FRONTEND_DEV_URL : backendUrl;
+          void loadUrlIntoWindow(mainWindow, buildTargetUrlWithSplashFlag(baseTarget, nativeSplashShown), false);
         } else {
           void bootBackendAndNavigate();
         }
@@ -869,15 +1160,22 @@ if (!gotLock) {
     });
   });
 
-  app.on('before-quit', () => {
+  app.on('before-quit', (event) => {
     isQuitting = true;
-    stopBackendProcessTree();
+    if (quitCleanupDone || !backendProc) {
+      removeRuntimeState();
+      return;
+    }
+    event.preventDefault();
+    void stopBackendProcessTree().finally(() => {
+      quitCleanupDone = true;
+      app.quit();
+    });
   });
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
       isQuitting = true;
-      stopBackendProcessTree();
       app.quit();
     }
   });
@@ -885,8 +1183,26 @@ if (!gotLock) {
   for (const sig of ['SIGINT', 'SIGTERM']) {
     process.on(sig, () => {
       isQuitting = true;
-      stopBackendProcessTree();
-      app.quit();
+      void stopBackendProcessTree().finally(() => {
+        quitCleanupDone = true;
+        app.quit();
+      });
     });
   }
 }
+
+if (IS_ELECTRON_MAIN && require.main === module) {
+  bootstrapElectronApp();
+}
+
+module.exports = {
+  LOG_MAX_BYTES,
+  LOG_MAX_BACKUPS,
+  REDACTED_TOKEN,
+  redactSensitive,
+  rotateLogIfNeeded,
+  isSafeExternalUrl,
+  isAllowedAppUrl,
+  buildTargetUrlWithSplashFlag,
+  stopProcessTreeGracefully,
+};

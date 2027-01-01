@@ -23,6 +23,8 @@ def default_user_data_root() -> Path:
     if os.name == "nt":
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return (Path(base).expanduser() / "ProbeLab" / "data").resolve()
+    if sys.platform == "darwin":
+        return (Path.home() / "Library" / "Application Support" / "ProbeLab" / "data").resolve()
     xdg = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
     return (Path(xdg).expanduser() / "probelab").resolve()
 
@@ -408,12 +410,16 @@ def normalize_base_url(url: str) -> str:
     return raw
 
 
-def mask_secret(value: str) -> str:
-    val = (value or "").strip()
+def mask_secret(value: str | None) -> str:
+    if value is None:
+        return ""
+    val = str(value).strip()
     if not val:
         return ""
-    if len(val) <= 8:
+    if len(val) <= 10:
         return "*" * len(val)
+    if len(val) <= 16:
+        return f"{val[:2]}***{val[-2:]}"
     return f"{val[:4]}...{val[-4:]}"
 
 
@@ -585,21 +591,45 @@ def public_config_dict(cfg: AppConfig) -> dict[str, Any]:
     }
 
 
+def _parse_extra_skill_dir_env() -> list[tuple[str, Path]]:
+    """Parse optional external skill directories from PROBELAB_EXTRA_SKILL_DIRS.
+
+    Entries are separated by `os.pathsep` and may use either `label=path` or plain `path`.
+    """
+    raw = (os.environ.get("PROBELAB_EXTRA_SKILL_DIRS") or "").strip()
+    if not raw:
+        return []
+    entries: list[tuple[str, Path]] = []
+    for item in raw.split(os.pathsep):
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        if "=" in cleaned:
+            label, path_str = cleaned.split("=", 1)
+            label = label.strip() or Path(path_str.strip()).name or "External Skills"
+            path_val = path_str.strip()
+        else:
+            path_val = cleaned
+            label = Path(path_val).name or "External Skills"
+        if path_val:
+            entries.append((label, Path(path_val).expanduser()))
+    return entries
+
+
 def detect_suggested_skill_dirs() -> list[dict[str, Any]]:
-    """Detect existing local standard SKILL.md repositories the user can mount."""
+    """Detect built-in, user-data, and explicitly configured skill directories."""
     if IS_FROZEN:
-        candidates = [
+        candidates: list[tuple[str, Path]] = [
             ("内置科研技能", DEFAULT_SKILLS_DIR),
             ("用户数据目录技能", USER_SKILLS_DIR),
         ]
     else:
-        home = Path.home()
         candidates = [
             ("Project Built-in Skills", DEFAULT_SKILLS_DIR),
-            ("DeepLab Local Skills (198+)", home / "AppData" / "Local" / "DeepLab" / "ExternalAPI" / "local_skills"),
-            ("User Shared .agents Skills", home / ".agents" / "skills"),
-            ("Antigravity Global Skills", home / ".gemini" / "config" / "skills"),
         ]
+        if USER_SKILLS_DIR != DEFAULT_SKILLS_DIR:
+            candidates.append(("User Data Skills", USER_SKILLS_DIR))
+        candidates.extend(_parse_extra_skill_dir_env())
     results: list[dict[str, Any]] = []
     seen: set[Path] = set()
     for label, path in candidates:

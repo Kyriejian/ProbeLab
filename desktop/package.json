@@ -4,10 +4,29 @@
   "private": true,
   "description": "ProbeLab Scientific Research Agent — Native Cross-Platform Electron Desktop App",
   "homepage": "https://github.com/Kyriejian/ProbeLab",
-  "repository": "https://github.com/Kyriejian/ProbeLab.git",
-  "author": "ProbeLab Maintainers <maintainers@probelab.local>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kyriejian/ProbeLab.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Kyriejian/ProbeLab/issues"
+  },
+  "keywords": [
+    "probelab",
+    "scientific-research",
+    "desktop",
+    "electron",
+    "offline-first"
+  ],
+  "author": {
+    "name": "ProbeLab Maintainers",
+    "email": "maintainers@probelab.local"
+  },
   "license": "Apache-2.0",
   "main": "main.cjs",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
@@ -18,6 +37,12 @@
   "devDependencies": {
     "electron": "^35.0.0",
     "electron-builder": "^25.1.8"
+  },
+  "autoUpdate": {
+    "enabled": false,
+    "channel": "stable",
+    "provider": "generic",
+    "notes": "Auto-update is intentionally disabled for offline builds. Configure an official release feed URL and add electron-updater only in a dedicated online release pipeline."
   },
   "build": {
     "appId": "io.github.kyriejian.probelab",
