@@ -57,14 +57,35 @@ def extract(raw, allow_scans=False):
             raise ValueError("PDF 已加密，请使用你有权阅读的解锁版本。")
         if not 1 <= len(reader.pages) <= MAX_PAGES:
             raise ValueError(f"当前支持 1 到 {MAX_PAGES} 页全文，请按章节拆分。")
+        structured_pages = None
+        try:
+            from . import pdf_struct
+
+            parsed = pdf_struct.parse_pdf_structured(raw)
+            cand_pages = parsed.get("pages") if isinstance(parsed, dict) else None
+            if isinstance(cand_pages, list) and len(cand_pages) == len(reader.pages):
+                structured_pages = cand_pages
+        except Exception:
+            structured_pages = None
+
         pages = []
         length = 0
         for idx, page in enumerate(reader.pages, 1):
-            text = normalize(page.extract_text() or "")
+            text = ""
+            extra: dict[str, Any] = {}
+            if structured_pages is not None:
+                sp = structured_pages[idx - 1]
+                text = normalize(str(sp.get("text") or ""))
+                if sp.get("is_two_column") is not None:
+                    extra["is_two_column"] = bool(sp.get("is_two_column"))
+                if sp.get("section"):
+                    extra["section"] = str(sp.get("section"))
+            if not text:
+                text = normalize(page.extract_text() or "")
             length += len(text)
             if length > 2_500_000:
                 raise ValueError("全文超过 250 万字符，请拆分。")
-            pages.append({"page": idx, "text": text, "chars": len(text)})
+            pages.append({"page": idx, "text": text, "chars": len(text), **extra})
     except ValueError:
         raise
     except Exception as exc:

@@ -24,7 +24,22 @@ from ..files.workspace_fs import resolve_safe_path
 from .paper_studio import build_latex_skeleton, get_venue
 from .pipelines import get_workflow_mode
 from . import cli_agents, council, discovery, exploration, harness, infra, parallel, pacing, project_hub, stages
-from .tools import ToolExecutor, is_destructive_command, tool_definitions
+from .tools import ToolExecutor, _R5_SUMMARY_TOOLS, _tool_summary, is_destructive_command, tool_definitions
+
+
+def _extract_tool_summary(tool_name: str, executor: ToolExecutor, output_text: str) -> str:
+    """Return pre-truncation tool summary from executor, with safe JSON fallback for R5 tools."""
+    existing = str(getattr(executor, "last_summary", "") or "").strip()
+    if existing:
+        return existing
+    if tool_name in _R5_SUMMARY_TOOLS:
+        try:
+            parsed = json.loads(output_text)
+        except Exception:
+            parsed = None
+        if isinstance(parsed, dict):
+            return _tool_summary(tool_name, parsed, [])
+    return ""
 
 
 def _auto_title(text: str) -> str:
@@ -506,8 +521,9 @@ async def _run_react_loop(
             if not is_error:
                 if getattr(executor, "last_citations", None):
                     extra_fields["citations"] = executor.last_citations
-                if getattr(executor, "last_summary", ""):
-                    extra_fields["summary"] = executor.last_summary
+                summary_text = _extract_tool_summary(tc.name, executor, output_text)
+                if summary_text:
+                    extra_fields["summary"] = summary_text
             event_bus.upsert_part(conversation_id, {
                 **tool, "status": "error" if is_error else "done",
                 "output": output_text[:6000], "error": is_error,

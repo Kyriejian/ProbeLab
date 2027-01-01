@@ -23,8 +23,20 @@ import httpx
 from pypdf import PdfReader
 
 from .. import storage
-from ..config import IS_FROZEN, resolve_external_python
-from . import fulltext, infra, lit_library, literature, mcp_manager, table_analysis
+from ..config import IS_FROZEN, load_config, resolve_external_python
+from . import (
+    claim_entailment,
+    data_profiler,
+    fulltext,
+    infra,
+    lit_library,
+    literature,
+    mcp_manager,
+    pub_figure,
+    self_healing_repro,
+    stats_engine,
+    table_analysis,
+)
 from ..files.workspace_fs import (
     detect_preview_kind,
     list_workspace_tree,
@@ -526,6 +538,117 @@ def tool_definitions() -> list[dict[str, Any]]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_statistical_test",
+                "description": "Run pure-numpy scientific statistical hypothesis tests offline (Welch/Student t-test, paired/one-sample t-test, one-way ANOVA with Tukey HSD, Mann-Whitney U, Wilcoxon, Kruskal-Wallis, chi-square, Fisher exact, normality diagnostics, p-value adjustment, Pearson/Spearman correlation, OLS regression).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "test_type": {
+                            "type": "string",
+                            "description": "Statistical test identifier, e.g. 'ttest_independent', 'anova_one_way', 'mann_whitney_u', 'correlation', 'ols', 'chi2_independence', 'fisher_exact_2x2', 'normality', 'adjust_pvalues'.",
+                        },
+                        "data": {
+                            "type": "object",
+                            "description": "Input data dictionary (e.g. {'a': [...], 'b': [...]} or {'groups': [[...], [...]]} or {'x': [...], 'y': [...]}).",
+                        },
+                        "options": {
+                            "type": "object",
+                            "description": "Optional test options (e.g. {'equal_var': false}, {'method': 'bh_fdr'}).",
+                        },
+                    },
+                    "required": ["test_type", "data"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "fit_scientific_model",
+                "description": "Fit nonlinear scientific models offline with parameter standard errors, 95% CIs, R², RMSE, and AIC/BIC (pseudo_first_order, pseudo_second_order, first_order_decay, langmuir, freundlich, michaelis_menten, arrhenius, spectrum_deconvolution for XPS/XRD/Raman/FTIR, eis_nyquist).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "model_type": {
+                            "type": "string",
+                            "description": "Model name, e.g. 'pseudo_first_order', 'first_order_decay', 'arrhenius', 'langmuir', 'spectrum_deconvolution', 'eis_nyquist'.",
+                        },
+                        "x": {"type": "array", "items": {"type": "number"}, "description": "Independent variable values."},
+                        "y": {"type": "array", "items": {"type": "number"}, "description": "Dependent response values."},
+                        "options": {
+                            "type": "object",
+                            "description": "Optional model options (e.g. {'temperature_unit': 'C'}, {'peak_shape': 'gaussian', 'n_peaks': 2}, {'wavelength_nm': 0.15406, 'spectrum_kind': 'xrd'}).",
+                        },
+                    },
+                    "required": ["model_type", "x", "y"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "render_publication_figure",
+                "description": "Render a journal-grade publication figure (Nature/ACS/Science/RSC presets, colourblind-safe palettes) and write both SVG and 300 DPI PNG files into the workspace, returning concise metadata and file paths.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "spec": {
+                            "type": "object",
+                            "description": "Figure specification with figure_type ('scatter_fit', 'group_comparison', 'kinetics_isotherm', 'spectrum_deconv', 'nyquist_eis', 'multi_panel'), preset, palette, x_label, y_label, and data.",
+                        },
+                        "filename": {
+                            "type": "string",
+                            "description": "Optional output stem or workspace-relative path (defaults to figures/<figure_type>_<id>).",
+                        },
+                    },
+                    "required": ["spec"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_self_healing_analysis",
+                "description": "Profile a workspace CSV/TSV dataset and run self-healing Python replication with automatic error repair and independent dual-algorithm cross-verification.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "file_path": {"type": "string", "description": "Workspace-relative path to the CSV/TSV data file."},
+                        "task_spec": {
+                            "type": "object",
+                            "description": "Replication task specification (e.g. {'task_type': 'summary_stats', 'columns': [...]} or 'group_diff', 'correlation', 'linear_regression', 'classification_eval', 'regression_eval', 'pca_variance').",
+                        },
+                        "max_repairs": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 8,
+                            "description": "Maximum self-healing repair attempts (default 3).",
+                        },
+                    },
+                    "required": ["file_path", "task_spec"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "audit_manuscript_citations",
+                "description": "Audit every cited LaTeX claim in a Paper Studio manuscript against the project literature library's indexed fulltext chunks, reporting supported, partial, contradicted, and missing-fulltext citations with exact line numbers.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "paper_id": {"type": "string", "description": "Target Paper Studio paper_id."},
+                        "use_llm": {
+                            "type": "boolean",
+                            "description": "Whether to request optional LLM NLI review (strictly blocked under local_only privacy mode; defaults to false).",
+                        },
+                    },
+                    "required": ["paper_id"],
+                },
+            },
+        },
     ] + mcp_manager.build_agent_mcp_tools()[0]
 
 
@@ -583,7 +706,51 @@ def _tool_citations(parsed: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+_R5_SUMMARY_TOOLS = {
+    "run_statistical_test",
+    "fit_scientific_model",
+    "render_publication_figure",
+    "run_self_healing_analysis",
+    "audit_manuscript_citations",
+}
+
+
 def _tool_summary(name: str, data: dict[str, Any], citations: list[dict[str, Any]]) -> str:
+    if name == "run_statistical_test":
+        snippet = str(data.get("report_snippet_zh") or data.get("report_snippet_en") or "").strip()
+        if snippet:
+            return snippet[:240]
+        tname = data.get("test_type") or data.get("test") or "统计检验"
+        pval = data.get("p_value", data.get("p"))
+        if pval is None and isinstance(data.get("welch"), dict):
+            pval = data["welch"].get("p")
+        return f"统计检验 {tname}" + (f" (p={pval:.4g})" if isinstance(pval, (int, float)) else "")
+    if name == "fit_scientific_model":
+        snippet = str(data.get("report_snippet_zh") or data.get("report_snippet_en") or "").strip()
+        if snippet:
+            return snippet[:240]
+        mname = data.get("model") or data.get("model_type") or "模型拟合"
+        r2 = data.get("r2")
+        return f"科学拟合 {mname}" + (f" (R²={r2:.4f})" if isinstance(r2, (int, float)) else "")
+    if name == "render_publication_figure":
+        preset = data.get("preset") or "publication"
+        svg_p = data.get("svg_path") or ""
+        png_p = data.get("png_path") or ""
+        return f"已生成出版级图件 ({preset})：{svg_p} & {png_p}"[:240]
+    if name == "run_self_healing_analysis":
+        task = data.get("task_type") or "analysis"
+        status = data.get("status") or ("passed" if data.get("passed") else "failed")
+        repairs = int(data.get("repair_attempts") or 0)
+        dual = data.get("dual_verify") if isinstance(data.get("dual_verify"), dict) else {}
+        verdict = dual.get("verdict") or "not_run"
+        return f"自愈复算 ({task})：{status}，修复 {repairs} 次，双算法核验 {verdict}"[:240]
+    if name == "audit_manuscript_citations":
+        s = data.get("summary") if isinstance(data.get("summary"), dict) else {}
+        return (
+            f"引文句级核查共 {int(s.get('total_claims') or 0)} 条："
+            f"支持 {int(s.get('supported') or 0)} / 部分 {int(s.get('partial') or 0)} / "
+            f"矛盾 {int(s.get('contradicted') or 0)} / 缺全文 {int(s.get('unverified_no_fulltext') or 0)}"
+        )[:240]
     if isinstance(data.get("summary"), str) and data["summary"].strip():
         return data["summary"].strip()[:240]
     if name == "get_library_paper_pages":
@@ -740,6 +907,16 @@ class ToolExecutor:
                 out = self._tool_create_presentation(arguments)
             elif name == "vectorize_image":
                 out = self._tool_vectorize_image(arguments)
+            elif name == "run_statistical_test":
+                out = self._tool_run_statistical_test(arguments)
+            elif name == "fit_scientific_model":
+                out = self._tool_fit_scientific_model(arguments)
+            elif name == "render_publication_figure":
+                out = self._tool_render_publication_figure(arguments)
+            elif name == "run_self_healing_analysis":
+                out = await self._tool_run_self_healing_analysis(arguments)
+            elif name == "audit_manuscript_citations":
+                out = await self._tool_audit_manuscript_citations(arguments)
             elif name.startswith("mcp__"):
                 _, routes = mcp_manager.build_agent_mcp_tools()
                 target = routes.get(name)
@@ -764,7 +941,7 @@ class ToolExecutor:
                 )
             except Exception:
                 pass
-            if not failed and name in _CITATION_BEARING_TOOLS | {"list_project_hypotheses", "record_hypothesis_evidence"}:
+            if not failed and name in _CITATION_BEARING_TOOLS | {"list_project_hypotheses", "record_hypothesis_evidence"} | _R5_SUMMARY_TOOLS:
                 try:
                     data = json.loads(out)
                 except ValueError:
@@ -1640,3 +1817,268 @@ class ToolExecutor:
             ensure_ascii=False,
             indent=2,
         )
+
+    def _tool_run_statistical_test(self, args: dict[str, Any]) -> str:
+        test_type = str(args.get("test_type") or "").strip()
+        if not test_type:
+            raise ValueError("必须提供 test_type。")
+        data = args.get("data")
+        if data is None:
+            raise ValueError("必须提供 data。")
+        options = args.get("options") if isinstance(args.get("options"), dict) else {}
+        result = stats_engine.run_statistical_test(test_type, data, options)
+        if isinstance(result, dict):
+            compact = {k: v for k, v in result.items() if k != "reproduce_python"}
+            result = {"ok": True, "test_type": test_type, **compact}
+        return json.dumps(result, ensure_ascii=False, indent=2)
+
+    def _tool_fit_scientific_model(self, args: dict[str, Any]) -> str:
+        model_type = str(args.get("model_type") or "").strip()
+        if not model_type:
+            raise ValueError("必须提供 model_type。")
+        x = args.get("x")
+        y = args.get("y")
+        if not isinstance(x, list) or not isinstance(y, list):
+            raise ValueError("x 和 y 必须是数值数组。")
+        options = args.get("options") if isinstance(args.get("options"), dict) else {}
+        result = stats_engine.fit_scientific_model(model_type, x, y, options)
+        if isinstance(result, dict):
+            # Omit verbose script & dense curve arrays so LLM tool responses stay valid, compact JSON.
+            compact = {
+                k: v
+                for k, v in result.items()
+                if k not in {
+                    "reproduce_python",
+                    "x_fit",
+                    "y_fit",
+                    "ci_lo",
+                    "ci_hi",
+                    "components",
+                    "baseline",
+                    "background_subtracted",
+                    "envelope",
+                }
+            }
+            if isinstance(result.get("x_fit"), list):
+                compact["fit_points_count"] = len(result["x_fit"])
+            result = {"ok": True, "model_type": result.get("model") or model_type, **compact}
+        return json.dumps(result, ensure_ascii=False, indent=2)
+
+    def _tool_render_publication_figure(self, args: dict[str, Any]) -> str:
+        spec = args.get("spec")
+        if not isinstance(spec, dict):
+            raise ValueError("spec 必须是图表规格对象。")
+        rendered = pub_figure.render_publication_figure(spec)
+        if not rendered.get("ok"):
+            raise ValueError(str(rendered.get("error") or "出版级图件渲染失败。"))
+        dpi = int(spec.get("dpi") or rendered.get("dpi") or 300)
+        png_bytes = pub_figure.render_png_preview_bytes(spec, dpi=dpi)
+        svg_text = str(rendered.get("svg_text") or rendered.get("svg") or "")
+
+        raw_name = str(args.get("filename") or "").strip()
+        if raw_name:
+            cleaned = raw_name.replace("\\", "/").strip("/")
+            if cleaned.lower().endswith((".svg", ".png")):
+                cleaned = cleaned[:-4]
+            if "/" in cleaned:
+                rel_base = cleaned
+            else:
+                safe_stem = re.sub(r"[^A-Za-z0-9_\-.]+", "_", cleaned).strip("._-") or "pub_figure"
+                rel_base = f"figures/{safe_stem}"
+        else:
+            ft_slug = re.sub(r"[^A-Za-z0-9_\-]+", "_", str(spec.get("figure_type") or "figure")).strip("_-") or "figure"
+            rel_base = f"figures/{ft_slug}_{uuid.uuid4().hex[:8]}"
+
+        svg_path = resolve_safe_path(self.workspace_root, f"{rel_base}.svg")
+        png_path = resolve_safe_path(self.workspace_root, f"{rel_base}.png")
+        svg_path.parent.mkdir(parents=True, exist_ok=True)
+        svg_path.write_text(svg_text, encoding="utf-8")
+        png_path.write_bytes(png_bytes)
+        self._record_artifact(svg_path)
+        self._record_artifact(png_path)
+
+        svg_rel = svg_path.relative_to(self.workspace_root).as_posix()
+        png_rel = png_path.relative_to(self.workspace_root).as_posix()
+        payload = {
+            "ok": True,
+            "svg_path": svg_rel,
+            "png_path": png_rel,
+            "preset": rendered.get("preset"),
+            "palette": rendered.get("palette"),
+            "width_mm": rendered.get("width_mm"),
+            "height_mm": rendered.get("height_mm"),
+            "dpi": dpi,
+            "svg_bytes": len(svg_text.encode("utf-8")),
+            "png_bytes": len(png_bytes),
+            "caption_suggestion": rendered.get("caption_suggestion") or "",
+            "data_summary": rendered.get("data_summary") or {},
+            "warnings": rendered.get("warnings") or [],
+        }
+        return json.dumps(payload, ensure_ascii=False, indent=2)
+
+    async def _tool_run_self_healing_analysis(self, args: dict[str, Any]) -> str:
+        raw_path = str(args.get("file_path") or "").strip()
+        task_spec = args.get("task_spec")
+        if not raw_path:
+            raise ValueError("必须提供 file_path。")
+        if not isinstance(task_spec, dict):
+            raise ValueError("task_spec 必须是对象。")
+        max_repairs = max(0, min(int(args.get("max_repairs", 3)), 8))
+
+        target = self._resolve_readable(raw_path)
+        if not target.is_file() and "/" not in raw_path and "\\" not in raw_path:
+            try:
+                alt = resolve_safe_path(self.workspace_root, f"data/{raw_path}")
+                if alt.is_file():
+                    target = alt
+            except ValueError:
+                pass
+        if not target.is_file():
+            raise FileNotFoundError(f"工作区内找不到数据文件：{raw_path}")
+
+        profile = await asyncio.to_thread(data_profiler.profile_tabular_file, target)
+        report = await asyncio.to_thread(
+            self_healing_repro.run_and_verify_repro,
+            target,
+            task_spec,
+            max_repairs=max_repairs,
+        )
+        dual = report.get("dual_verification")
+        repair_summary = [
+            {
+                "attempt": r.get("attempt"),
+                "error_class": r.get("error_class"),
+                "root_cause": r.get("root_cause"),
+                "patch_summary": r.get("patch_summary"),
+                "repair_source": r.get("repair_source"),
+            }
+            for r in (report.get("repair_log") or [])
+        ]
+        try:
+            rel_display = target.resolve().relative_to(self.workspace_root).as_posix()
+        except ValueError:
+            rel_display = target.name
+        payload = {
+            "ok": bool(report.get("passed")),
+            "status": report.get("status"),
+            "passed": bool(report.get("passed")),
+            "task_type": report.get("task_type"),
+            "file_path": rel_display,
+            "dataset_sha256": report.get("dataset_sha256") or profile.get("sha256") or "",
+            "profile_summary": {
+                "n_rows": profile.get("n_rows"),
+                "n_cols": profile.get("n_cols"),
+                "column_names": profile.get("column_names") or [],
+                "encoding": profile.get("encoding"),
+                "delimiter": profile.get("delimiter"),
+                "warning_count": len(profile.get("quality_warnings") or []),
+            },
+            "repair_attempts": int(report.get("repair_attempts") or 0),
+            "repair_log_summary": repair_summary,
+            "metrics": report.get("metrics") or (report.get("results") or {}).get("metrics") or {},
+            "dual_verify": (
+                {
+                    "verdict": dual.get("verdict"),
+                    "primary_algorithm": dual.get("primary_algorithm"),
+                    "secondary_algorithm": dual.get("secondary_algorithm"),
+                    "sha256_matched": dual.get("sha256_matched"),
+                    "max_abs_diff": dual.get("max_abs_diff"),
+                    "max_rel_diff": dual.get("max_rel_diff"),
+                }
+                if isinstance(dual, dict)
+                else None
+            ),
+            "diagnostics": report.get("diagnostics"),
+        }
+        return json.dumps(payload, ensure_ascii=False, indent=2)
+
+    async def _tool_audit_manuscript_citations(self, args: dict[str, Any]) -> str:
+        paper_id = str(args.get("paper_id") or "").strip()
+        if not paper_id:
+            raise ValueError("必须提供 paper_id。")
+        use_llm = bool(args.get("use_llm", False))
+        paper = storage.get_paper_project(paper_id)
+        if not paper:
+            raise ValueError(f"找不到论文项目：{paper_id}")
+        tex_source = str(paper.get("manuscript_tex") or "")
+        bib_text = str(paper.get("references_bib") or "")
+        cwd = Path(paper["cwd"]) if paper.get("cwd") else None
+        if not tex_source.strip() and cwd:
+            for candidate in ("main.tex", "manuscript.tex"):
+                candidate_path = cwd / candidate
+                if candidate_path.is_file():
+                    tex_source = candidate_path.read_text(encoding="utf-8", errors="replace")
+                    break
+        if not bib_text.strip() and cwd:
+            bib_path = cwd / "references.bib"
+            if bib_path.is_file():
+                bib_text = bib_path.read_text(encoding="utf-8", errors="replace")
+
+        pid = str(paper.get("project_id") or self._effective_project_id())
+        project_papers = storage.list_project_papers(pid, limit=500)
+        paper_chunks_by_id = {
+            str(p["id"]): storage.list_paper_chunks(pid, str(p["id"]))
+            for p in project_papers
+        }
+
+        cfg = load_config()
+        is_local_only = cfg.privacy.mode == "local_only"
+        llm_judge_fn = None
+        if use_llm and is_local_only:
+            def _blocked_judge(_claim: str, _ev: list[dict[str, Any]]) -> dict[str, Any]:
+                raise RuntimeError("LLM judge must never execute in local_only mode.")
+
+            llm_judge_fn = _blocked_judge
+
+        report = await asyncio.to_thread(
+            claim_entailment.audit_paper_citations,
+            tex_source,
+            bib_text,
+            project_papers,
+            paper_chunks_by_id,
+            llm_judge_fn=llm_judge_fn,
+            local_only=is_local_only,
+        )
+        claims = report.get("claims") or []
+        contradicted = [
+            {
+                "line_no": c.get("line_no"),
+                "cite_keys": c.get("cite_keys"),
+                "claim_text": c.get("claim_text"),
+                "rationale": c.get("rationale"),
+                "mismatch_details": c.get("mismatch_details") or [],
+            }
+            for c in claims
+            if c.get("verdict") == "contradicted"
+        ]
+        missing_fulltext = [
+            {
+                "line_no": c.get("line_no"),
+                "cite_keys": c.get("cite_keys"),
+                "claim_text": c.get("claim_text"),
+                "verdict": c.get("verdict"),
+                "rationale": c.get("rationale"),
+            }
+            for c in claims
+            if c.get("verdict") in {"unverified_no_fulltext", "missing_bib_entry"}
+        ]
+        payload = {
+            "ok": True,
+            "paper_id": paper_id,
+            "mode": report.get("mode"),
+            "privacy_blocked_llm": bool(report.get("privacy_blocked_llm")),
+            "summary": report.get("summary") or {},
+            "contradicted_claims": contradicted,
+            "missing_fulltext_claims": missing_fulltext,
+            "claims": [
+                {
+                    "line_no": c.get("line_no"),
+                    "cite_keys": c.get("cite_keys"),
+                    "verdict": c.get("verdict"),
+                    "confidence": c.get("confidence"),
+                    "rationale": c.get("rationale"),
+                }
+                for c in claims
+            ],
+        }
+        return json.dumps(payload, ensure_ascii=False, indent=2)

@@ -9,9 +9,11 @@ from urllib.parse import quote
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
+import asyncio
 import os
 import re
 import json
+import tempfile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
@@ -21,7 +23,40 @@ from .agents.llm_client import list_models, test_connection
 from .agents.paper_studio import DISCIPLINES, list_venues
 from .agents.pipelines import CASE_GALLERY, NOVIX_FIVE_AGENTS, WORKFLOW_MODES
 from .agents.runtime import execute_conversation_turn, resume_research
-from .agents import background, brainstorm, cli_agents, council, discovery, exploration, harness, hypothesis_engine, infra, literature, lit_library, mcp_manager, missions, orchestrator, paper_audit, paper_studio, plan_weave, privacy, project_hub, replication, replication_audit, replication_research, research_diagnostics
+from .agents import (
+    background,
+    brainstorm,
+    claim_entailment,
+    cli_agents,
+    council,
+    data_profiler,
+    diagnostics_update,
+    discovery,
+    exploration,
+    harness,
+    hypothesis_engine,
+    infra,
+    licensing,
+    literature,
+    lit_library,
+    mcp_manager,
+    missions,
+    onboarding_demo,
+    orchestrator,
+    paper_audit,
+    paper_studio,
+    plan_weave,
+    privacy,
+    project_archive,
+    project_hub,
+    pub_figure,
+    replication,
+    replication_audit,
+    replication_research,
+    research_diagnostics,
+    self_healing_repro,
+    stats_engine,
+)
 from .agents.tools import ToolExecutor
 from .config import (
     APP_ROOT,
@@ -149,6 +184,13 @@ def api_meta() -> dict[str, Any]:
             "literature_library": True,
             "hypothesis_engine": True,
             "precedent_check": True,
+            "stats_engine": True,
+            "pub_figure": True,
+            "self_healing_repro": True,
+            "claim_entailment": True,
+            "commercial_onboarding": True,
+            "project_archive": True,
+            "offline_licensing": True,
         },
         "workflow_modes": WORKFLOW_MODES,
         "case_gallery": CASE_GALLERY,
@@ -3602,6 +3644,458 @@ async def api_brainstorm_roundtable(session_id: str, req: council.BrainstormRoun
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---- Round 5 Scientific Engines: Statistics, Publication Figures, Self-Healing Repro & Claim Entailment ----
+
+_MAX_REPRO_UPLOAD_BYTES = 32 * 1024 * 1024
+
+
+class StatsRunReq(BaseModel):
+    test_type: str
+    data: Any
+    options: dict[str, Any] | None = None
+
+
+class StatsFitReq(BaseModel):
+    model_type: str
+    x: list[float]
+    y: list[float]
+    options: dict[str, Any] | None = None
+
+
+class FigureRenderReq(BaseModel):
+    spec: dict[str, Any]
+    include_png_base64: bool = True
+
+
+class FigureExportPngReq(BaseModel):
+    spec: dict[str, Any]
+    dpi: int = 300
+    filename: str | None = None
+
+
+class FigureSaveToPaperReq(BaseModel):
+    paper_id: str
+    spec: dict[str, Any]
+    label: str | None = None
+    caption: str | None = None
+    title: str | None = None
+
+
+class ReproWritebackReq(BaseModel):
+    project_id: str
+    hypothesis_id: str
+    repro_report: dict[str, Any]
+    threshold_rule: dict[str, Any] | list[dict[str, Any]] | None = None
+
+
+class AuditPaperCitationsReq(BaseModel):
+    use_llm: bool = False
+    top_k: int = 5
+
+
+def _resolve_project_tabular_path(project_id: str, file_path: str) -> Path:
+    pid = str(project_id or "").strip()
+    rel = str(file_path or "").strip()
+    if not pid:
+        raise HTTPException(status_code=400, detail="project_id 不能为空。")
+    if not rel:
+        raise HTTPException(status_code=400, detail="file_path 不能为空。")
+    project = storage.get_project(pid)
+    if not project:
+        raise HTTPException(status_code=404, detail="找不到该科研项目。")
+    try:
+        target = resolve_safe_path(project["cwd"], rel)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"非法文件路径：{exc}") from exc
+    if not target.is_file() and "/" not in rel and "\\" not in rel:
+        try:
+            alt = resolve_safe_path(project["cwd"], f"data/{rel}")
+            if alt.is_file():
+                target = alt
+        except ValueError:
+            pass
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=f"项目工作区内找不到数据文件：{rel}")
+    return target
+
+
+async def _parse_repro_request(
+    request: Request,
+    *,
+    require_task_spec: bool = False,
+) -> tuple[Path, tempfile.TemporaryDirectory[str] | None, dict[str, Any] | None, int]:
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            raise HTTPException(status_code=400, detail="请通过 multipart 字段 `file` 上传 CSV/TSV 文件。")
+        raw = await upload.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="上传的数据文件为空。")
+        if len(raw) > _MAX_REPRO_UPLOAD_BYTES:
+            raise HTTPException(status_code=400, detail="上传的数据文件超过 32 MiB 限制。")
+        raw_name = Path(getattr(upload, "filename", None) or "dataset.csv").name
+        safe_name = re.sub(r"[^A-Za-z0-9._\-]+", "_", raw_name).strip("._-") or "dataset.csv"
+        tmp_dir = tempfile.TemporaryDirectory(prefix="probelab_repro_")
+        target = Path(tmp_dir.name) / safe_name
+        target.write_bytes(raw)
+        task_spec: dict[str, Any] | None = None
+        max_repairs = 3
+        if require_task_spec:
+            raw_spec = form.get("task_spec")
+            if not raw_spec:
+                tmp_dir.cleanup()
+                raise HTTPException(status_code=400, detail="缺少必填字段 `task_spec`。")
+            try:
+                parsed_spec = json.loads(str(raw_spec))
+            except Exception as exc:
+                tmp_dir.cleanup()
+                raise HTTPException(status_code=400, detail=f"task_spec 不是合法 JSON：{exc}") from exc
+            if not isinstance(parsed_spec, dict):
+                tmp_dir.cleanup()
+                raise HTTPException(status_code=400, detail="task_spec 必须是 JSON 对象。")
+            task_spec = parsed_spec
+            raw_mr = form.get("max_repairs")
+            if raw_mr is not None and str(raw_mr).strip():
+                try:
+                    max_repairs = int(str(raw_mr).strip())
+                except ValueError as exc:
+                    tmp_dir.cleanup()
+                    raise HTTPException(status_code=400, detail="max_repairs 必须是整数。") from exc
+        return target, tmp_dir, task_spec, max(0, min(max_repairs, 8))
+
+    try:
+        body = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"请求体必须为合法 JSON 或 multipart/form-data：{exc}") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="JSON 请求体必须是对象。")
+    target = _resolve_project_tabular_path(str(body.get("project_id") or ""), str(body.get("file_path") or ""))
+    task_spec = None
+    max_repairs = 3
+    if require_task_spec:
+        raw_spec = body.get("task_spec")
+        if not isinstance(raw_spec, dict):
+            raise HTTPException(status_code=400, detail="task_spec 必须是对象。")
+        task_spec = raw_spec
+        if body.get("max_repairs") is not None:
+            try:
+                max_repairs = int(body["max_repairs"])
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="max_repairs 必须是整数。") from exc
+    return target, None, task_spec, max(0, min(max_repairs, 8))
+
+
+@app.post("/api/stats/run")
+def api_stats_run(req: StatsRunReq) -> dict[str, Any]:
+    try:
+        result = stats_engine.run_statistical_test(req.test_type, req.data, req.options or {})
+    except (ValueError, KeyError, TypeError, ZeroDivisionError, ArithmeticError) as exc:
+        raise HTTPException(status_code=400, detail=f"统计检验失败：{exc}") from exc
+    if isinstance(result, dict):
+        result.setdefault("test_type", req.test_type)
+        if "p_value" not in result:
+            if isinstance(result.get("p"), (int, float)):
+                result["p_value"] = result["p"]
+            elif isinstance(result.get("welch"), dict) and isinstance(result["welch"].get("p"), (int, float)):
+                rec = str(result.get("recommended") or "").lower()
+                preferred = result.get("student") if rec == "student" and isinstance(result.get("student"), dict) else result["welch"]
+                if isinstance(preferred.get("p"), (int, float)):
+                    result["p_value"] = preferred["p"]
+    return result
+
+
+@app.post("/api/stats/fit")
+def api_stats_fit(req: StatsFitReq) -> dict[str, Any]:
+    try:
+        result = stats_engine.fit_scientific_model(req.model_type, req.x, req.y, req.options or {})
+    except (ValueError, KeyError, TypeError, ZeroDivisionError, ArithmeticError) as exc:
+        raise HTTPException(status_code=400, detail=f"科学模型拟合失败：{exc}") from exc
+    if isinstance(result, dict):
+        result.setdefault("model_type", result.get("model") or req.model_type)
+    return result
+
+
+@app.post("/api/figures/render")
+def api_figures_render(req: FigureRenderReq) -> dict[str, Any]:
+    result = pub_figure.render_publication_figure(req.spec)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=str(result.get("error") or "出版级图件渲染失败。"))
+    if not req.include_png_base64:
+        result.pop("png_base64", None)
+    result.setdefault("format", "svg")
+    return result
+
+
+@app.post("/api/figures/export-png")
+def api_figures_export_png(req: FigureExportPngReq) -> Response:
+    dpi = int(req.dpi)
+    if not 36 <= dpi <= 1200:
+        raise HTTPException(status_code=400, detail="DPI 必须在 36 到 1200 之间。")
+    try:
+        png_bytes = pub_figure.render_png_preview_bytes(req.spec, dpi=dpi)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=f"PNG 导出失败：{exc}") from exc
+    raw_name = (req.filename or str(req.spec.get("figure_type") or "figure")).strip()
+    safe_stem = re.sub(r"[^A-Za-z0-9_\-.]+", "_", Path(raw_name).stem).strip("._-") or "figure"
+    fname = f"{safe_stem}_{dpi}dpi.png"
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@app.post("/api/figures/save-to-paper")
+def api_figures_save_to_paper(req: FigureSaveToPaperReq) -> dict[str, Any]:
+    paper = storage.get_paper_project(req.paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    bundle = pub_figure.build_paper_figure_bundle(req.spec)
+    if not bundle.get("ok"):
+        raise HTTPException(status_code=400, detail=str(bundle.get("error") or "论文图件生成失败。"))
+    cwd = Path(paper["cwd"]).resolve()
+    fig_dir = cwd / "figures"
+    fig_dir.mkdir(parents=True, exist_ok=True)
+
+    raw_label = (req.label or "").strip()
+    stem_seed = raw_label.removeprefix("fig:") if raw_label else str(req.spec.get("figure_type") or "pub_figure")
+    safe_stem = re.sub(r"[^A-Za-z0-9_\-]+", "_", stem_seed).strip("_-") or "pub_figure"
+    base_stem = safe_stem
+    idx = 2
+    while any((fig_dir / f"{base_stem}{ext}").exists() for ext in (".png", ".svg", ".csv")):
+        base_stem = f"{safe_stem}_{idx}"
+        idx += 1
+
+    png_path = fig_dir / f"{base_stem}.png"
+    svg_path = fig_dir / f"{base_stem}.svg"
+    csv_path = fig_dir / f"{base_stem}.csv"
+    png_path.write_bytes(bundle["png_bytes"])
+    svg_path.write_text(str(bundle.get("svg_text") or bundle.get("svg") or ""), encoding="utf-8")
+    csv_path.write_text(str(bundle.get("csv_truth_text") or ""), encoding="utf-8")
+
+    png_rel = png_path.relative_to(cwd).as_posix()
+    svg_rel = svg_path.relative_to(cwd).as_posix()
+    csv_rel = csv_path.relative_to(cwd).as_posix()
+
+    try:
+        meta = paper_studio.inspect_figure_file(cwd, png_rel)
+    except Exception:
+        meta = {
+            "width_px": 0,
+            "height_px": 0,
+            "dpi": int(bundle.get("dpi") or 300),
+            "file_kind": "png",
+            "preview_path": png_rel,
+        }
+
+    existing_labels = {str(f["label"]) for f in (paper.get("figures") or [])}
+    if raw_label:
+        cand = raw_label if raw_label.startswith("fig:") else f"fig:{re.sub(r'[^a-zA-Z0-9_:\\-]+', '_', raw_label)}"
+        if cand in existing_labels:
+            suffix = 2
+            while f"{cand}_{suffix}" in existing_labels:
+                suffix += 1
+            label = f"{cand}_{suffix}"
+        else:
+            label = cand
+    else:
+        label = paper_studio.slugify_figure_label(base_stem, existing_labels)
+
+    preset = str(bundle.get("preset") or "nature_single")
+    span = "double" if "double" in preset else "single"
+    width_spec = r"0.92\textwidth" if (paper.get("two_column") and span == "double") else r"0.96\linewidth"
+    caption = (req.caption or "").strip() or str(bundle.get("caption_en") or bundle.get("caption_suggestion") or "").strip()
+    title = (req.title or "").strip() or str(req.spec.get("title") or base_stem.replace("_", " ")).strip()
+    data_summary = bundle.get("data_summary") if isinstance(bundle.get("data_summary"), dict) else {}
+
+    fig = storage.create_paper_figure(
+        paper_id=req.paper_id,
+        label=label,
+        title=title,
+        file_path=png_rel,
+        preview_path=meta.get("preview_path") or png_rel,
+        file_kind="png",
+        width_px=int(meta.get("width_px") or 0),
+        height_px=int(meta.get("height_px") or 0),
+        dpi=int(meta.get("dpi") or bundle.get("dpi") or 300),
+        layout_span=span,
+        width_spec=width_spec,
+        caption=caption,
+        key_findings=[],
+        data_file_path=csv_rel,
+        data_summary=data_summary,
+    )
+    updated_paper = storage.get_paper_project(req.paper_id)
+    assert updated_paper is not None
+    paper_studio.sync_paper_workspace_files(updated_paper)
+    latex_snippet = paper_studio.build_figure_latex(fig, two_column=bool(updated_paper.get("two_column")))
+    enriched_fig = {**fig, "latex_snippet": latex_snippet}
+    return {
+        "ok": True,
+        "paper_id": req.paper_id,
+        "figure_id": fig["id"],
+        "label": fig["label"],
+        "file_path": png_rel,
+        "figure": enriched_fig,
+        "latex_snippet": latex_snippet,
+        "files": {
+            "png": png_rel,
+            "svg": svg_rel,
+            "csv": csv_rel,
+        },
+        "warnings": bundle.get("warnings") or [],
+    }
+
+
+@app.post("/api/repro/profile-csv")
+async def api_repro_profile_csv(request: Request) -> dict[str, Any]:
+    target, tmp_dir, _, _ = await _parse_repro_request(request, require_task_spec=False)
+    try:
+        return await asyncio.to_thread(data_profiler.profile_tabular_file, target)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=f"表格数据剖析失败：{exc}") from exc
+    finally:
+        if tmp_dir is not None:
+            tmp_dir.cleanup()
+
+
+@app.post("/api/repro/self-healing-run")
+async def api_repro_self_healing_run(request: Request) -> dict[str, Any]:
+    target, tmp_dir, task_spec, max_repairs = await _parse_repro_request(request, require_task_spec=True)
+    assert task_spec is not None
+    try:
+        profile = await asyncio.to_thread(data_profiler.profile_tabular_file, target)
+        report = await asyncio.to_thread(
+            self_healing_repro.run_and_verify_repro,
+            target,
+            task_spec,
+            max_repairs=max_repairs,
+        )
+        exec_snapshot = dict(report)
+        return {
+            **report,
+            "profile": profile,
+            "execution": exec_snapshot,
+            "dual_verify": report.get("dual_verification"),
+            "reproduce_script": report.get("final_script") or "",
+        }
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=f"自愈复算执行失败：{exc}") from exc
+    finally:
+        if tmp_dir is not None:
+            tmp_dir.cleanup()
+
+
+@app.post("/api/repro/writeback-hypothesis")
+def api_repro_writeback_hypothesis(req: ReproWritebackReq) -> dict[str, Any]:
+    try:
+        return self_healing_repro.writeback_repro_to_hypothesis(
+            req.project_id,
+            req.hypothesis_id,
+            req.repro_report,
+            threshold_rule=req.threshold_rule,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        code = 404 if "not found" in msg.lower() else 400
+        raise HTTPException(status_code=code, detail=msg) from exc
+
+
+@app.post("/api/papers/{paper_id}/audit-citations")
+async def api_audit_paper_citations(
+    paper_id: str,
+    req: AuditPaperCitationsReq | None = Body(default=None),
+) -> dict[str, Any]:
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    opts = req or AuditPaperCitationsReq()
+    tex_source = str(paper.get("manuscript_tex") or "")
+    bib_text = str(paper.get("references_bib") or "")
+    cwd = Path(paper["cwd"]) if paper.get("cwd") else None
+    if not tex_source.strip() and cwd:
+        for candidate in ("main.tex", "manuscript.tex"):
+            candidate_path = cwd / candidate
+            if candidate_path.is_file():
+                tex_source = candidate_path.read_text(encoding="utf-8", errors="replace")
+                break
+    if not bib_text.strip() and cwd:
+        bib_path = cwd / "references.bib"
+        if bib_path.is_file():
+            bib_text = bib_path.read_text(encoding="utf-8", errors="replace")
+
+    project_id = str(paper.get("project_id") or "default")
+    project_papers = storage.list_project_papers(project_id, limit=500)
+    paper_chunks_by_id = {
+        str(p["id"]): storage.list_paper_chunks(project_id, str(p["id"]))
+        for p in project_papers
+    }
+
+    cfg = load_config()
+    is_local_only = cfg.privacy.mode == "local_only"
+    has_chat_model = bool(
+        cfg.chat.api_key.strip()
+        or (privacy.is_local_url(cfg.chat.base_url) and cfg.chat.model.strip())
+    )
+    llm_judge_fn = None
+    if opts.use_llm:
+        if is_local_only:
+            def _blocked_judge(_claim: str, _ev: list[dict[str, Any]]) -> dict[str, Any]:
+                raise RuntimeError("LLM judge must never execute in local_only mode.")
+
+            llm_judge_fn = _blocked_judge
+        elif has_chat_model:
+            chat_cfg = cfg.chat
+
+            def _sync_llm_judge(claim_text: str, evidence_items: list[dict[str, Any]]) -> dict[str, Any]:
+                from .agents.llm_client import complete_chat
+
+                ev_lines = [
+                    f"[{idx}] ({ev.get('bib_key')}, p.{ev.get('page_number')}): {ev.get('exact_quote')}"
+                    for idx, ev in enumerate(evidence_items)
+                ]
+                prompt = (
+                    "Verify whether the manuscript claim is entailed by the cited paper quotes.\n"
+                    f"Claim: {claim_text}\n"
+                    "Quotes:\n" + "\n".join(ev_lines) + "\n"
+                    'Reply strictly with JSON: {"verdict":"supported|partial|contradicted","confidence":0.0-1.0,"quote_index":0,"rationale":"..."}'
+                )
+                resp = asyncio.run(
+                    complete_chat(
+                        cfg=chat_cfg,
+                        messages=[{"role": "user", "content": prompt}],
+                        stream=False,
+                        max_tokens=300,
+                    )
+                )
+                raw = (resp.text or "").strip()
+                m = re.search(r"\{.*\}", raw, re.S)
+                return json.loads(m.group(0) if m else raw)
+
+            llm_judge_fn = _sync_llm_judge
+
+    return await asyncio.to_thread(
+        claim_entailment.audit_paper_citations,
+        tex_source,
+        bib_text,
+        project_papers,
+        paper_chunks_by_id,
+        llm_judge_fn=llm_judge_fn,
+        local_only=is_local_only,
+        top_k=max(1, min(int(opts.top_k), 12)),
+    )
+
+
+# ---- Round 6 Commercial Infrastructure Routers ----
+
+app.include_router(onboarding_demo.router)
+app.include_router(project_archive.router)
+app.include_router(diagnostics_update.router)
+app.include_router(licensing.router)
 
 
 # ---- Serve built frontend when available (Production / Electron mode) ----
