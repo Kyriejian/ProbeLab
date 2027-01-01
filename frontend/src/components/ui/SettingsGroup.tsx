@@ -32,12 +32,12 @@ export const SettingsGroup: React.FC<SettingsGroupProps> = ({
       className={`space-y-1.5 ${className}`}
     >
       {hasHeader && (
-        <div className="flex items-center justify-between gap-4 min-h-[22px] pl-[15px] pr-1.5">
+        <div className="flex items-center justify-between gap-4 min-h-[22px] pl-[14px] pr-1.5">
           <div className="flex items-center gap-2 min-w-0">
             {title && (
               <h3
                 id={headingId}
-                className="text-[12px] font-medium leading-[1.4] truncate"
+                className="text-[12px] font-medium leading-[1.4] tracking-[0.01em] truncate"
                 style={{ color: 'var(--dl-text-muted)' }}
               >
                 {title}
@@ -59,18 +59,14 @@ export const SettingsGroup: React.FC<SettingsGroupProps> = ({
       )}
 
       <div
-        className={`rounded-xl border overflow-hidden divide-y divide-[var(--dl-border-soft)] ${bodyClassName}`}
-        style={{
-          backgroundColor: 'var(--dl-card)',
-          borderColor: 'var(--dl-border)',
-        }}
+        className={`rounded-xl border border-[var(--dl-border)] bg-[var(--dl-card)] overflow-hidden divide-y divide-[var(--dl-border-soft)] ${bodyClassName}`}
       >
         {children}
       </div>
 
       {description && (
         <p
-          className="px-[15px] text-[12px] leading-relaxed"
+          className="px-[14px] text-[12px] leading-relaxed"
           style={{ color: 'var(--dl-text-muted)' }}
         >
           {description}

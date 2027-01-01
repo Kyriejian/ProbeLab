@@ -278,6 +278,8 @@ export const SettingsModal: React.FC<Props> = ({
   const [testing, setTesting] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [navSearch, setNavSearch] = useState('');
+  const [highlightedSettingTitle, setHighlightedSettingTitle] = useState<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
   const [rendered, setRendered] = useState(open);
   const [closing, setClosing] = useState(false);
   const [cliBaselineJson, setCliBaselineJson] = useState('[]');
@@ -286,6 +288,12 @@ export const SettingsModal: React.FC<Props> = ({
   >(null);
   const navSearchRef = useRef<HTMLInputElement>(null);
   const contentScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (open) {
@@ -801,6 +809,33 @@ export const SettingsModal: React.FC<Props> = ({
       .filter((g) => g.items.length > 0);
   }, [navGroups, navSearch]);
 
+  const settingsSearchResults = useMemo(() => {
+    const q = navSearch.trim().toLowerCase();
+    if (!q) return [];
+    const results: Array<{ tab: SettingsTab; category: string; title: string; detail: string }> = [];
+    const seen = new Set<string>();
+    for (const group of navGroups) {
+      for (const item of group.items) {
+        const hitItems = item.searchItems.filter((entry) => entry.toLowerCase().includes(q));
+        for (const title of hitItems) {
+          const key = `${item.id}:${title}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          results.push({ tab: item.id, category: item.label, title, detail: item.subtitle });
+        }
+        const metaMatches = `${item.label} ${item.subtitle} ${item.keywords}`.toLowerCase().includes(q);
+        if (metaMatches && hitItems.length === 0) {
+          const key = `${item.id}:__tab__`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            results.push({ tab: item.id, category: item.label, title: item.label, detail: item.subtitle });
+          }
+        }
+      }
+    }
+    return results.slice(0, 36);
+  }, [navGroups, navSearch]);
+
   const activeNavMeta = useMemo(() => {
     for (const g of navGroups) {
       const hit = g.items.find((it) => it.id === tab);
@@ -821,6 +856,60 @@ export const SettingsModal: React.FC<Props> = ({
 
   const updateAppearance = (patch: Partial<AppearanceSettings>, nextMode?: ThemeMode) => {
     onAppearanceChange(nextMode ?? themeMode, { ...appearance, ...patch });
+  };
+
+  const activePaperSurface: 'warm' | 'pure' | 'dark' = useMemo(() => {
+    if (themeMode === 'dark') return 'dark';
+    if (themeMode === 'light' && appearance.surface_tint === 'warm') return 'warm';
+    if (typeof document !== 'undefined' && document.documentElement.dataset.paperSurface === 'warm' && !document.documentElement.classList.contains('dark')) {
+      return 'warm';
+    }
+    return 'pure';
+  }, [themeMode, appearance.surface_tint]);
+
+  const applyPaperSurface = (surface: 'warm' | 'pure' | 'dark') => {
+    try {
+      if (surface === 'dark') {
+        document.documentElement.classList.add('dark');
+        onAppearanceChange('dark', appearance);
+        return;
+      }
+      localStorage.setItem('probelab-paper-surface-v1', surface);
+      document.documentElement.dataset.paperSurface = surface;
+      document.documentElement.classList.remove('dark');
+    } catch {
+      // ignore storage failures
+    }
+    const isDarkPreset = appearance.preset === 'obsidian' || appearance.preset === 'soft-dark';
+    onAppearanceChange('light', {
+      ...appearance,
+      surface_tint: surface === 'warm' ? 'warm' : 'pure',
+      preset: isDarkPreset ? (surface === 'warm' ? 'warm' : 'percho') : appearance.preset,
+    });
+  };
+
+  const jumpToSearchResult = (targetTab: SettingsTab, title: string) => {
+    setTab(targetTab);
+    setNavSearch('');
+    setHighlightedSettingTitle(title);
+    if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    window.setTimeout(() => {
+      const container = contentScrollRef.current;
+      if (!container) return;
+      const needle = title.trim().toLowerCase();
+      const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-settings-row="true"]'));
+      const matchedRow =
+        rows.find((row) => {
+          const heading = row.querySelector('label, span');
+          const txt = (heading?.textContent || '').trim().toLowerCase();
+          return txt === needle || txt.includes(needle) || needle.includes(txt);
+        }) ||
+        Array.from(container.querySelectorAll<HTMLElement>('h2,h3,label')).find((el) =>
+          (el.textContent || '').trim().toLowerCase().includes(needle),
+        );
+      matchedRow?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }, 90);
+    highlightTimerRef.current = window.setTimeout(() => setHighlightedSettingTitle(null), 1800);
   };
 
   const applyPreset = (presetId: string) => {
@@ -1205,7 +1294,7 @@ export const SettingsModal: React.FC<Props> = ({
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
           {/* Left Navigation Rail */}
           <aside
-            className="sm:w-[232px] shrink-0 flex flex-col border-b sm:border-b-0 sm:border-r select-none"
+            className="sm:w-[216px] shrink-0 flex flex-col border-b sm:border-b-0 sm:border-r select-none"
             style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-sidebar)' }}
           >
             <div className="px-4 pt-3.5 pb-2.5">
@@ -1224,7 +1313,7 @@ export const SettingsModal: React.FC<Props> = ({
             {/* Instant Search */}
             <div className="px-3 pb-2.5">
               <div
-                className="flex items-center gap-2 rounded-lg border h-[30px] px-2.5 dl-interactive focus-within:border-[var(--dl-border-strong)]"
+                className="flex items-center gap-2 rounded-full border h-[30px] px-3 dl-interactive focus-within:border-[var(--dl-border-strong)]"
                 style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
               >
                 <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
@@ -1233,7 +1322,7 @@ export const SettingsModal: React.FC<Props> = ({
                   type="text"
                   value={navSearch}
                   onChange={(e) => setNavSearch(e.target.value)}
-                  placeholder="搜索设置…"
+                  placeholder="搜索"
                   aria-label="搜索设置"
                   className="dl-input-bare flex-1 min-w-0 bg-transparent text-[12.5px] outline-none"
                   style={{ color: 'var(--dl-text)' }}
@@ -1333,6 +1422,8 @@ export const SettingsModal: React.FC<Props> = ({
                   className="flex items-center gap-2 text-[15px] font-semibold tracking-[-0.01em]"
                   style={{ color: 'var(--dl-text)' }}
                 >
+                  <span style={{ color: 'var(--dl-text-secondary)' }}>设置</span>
+                  <span style={{ color: 'var(--dl-text-muted)' }}>/</span>
                   <span style={{ color: 'var(--dl-text-secondary)' }}>{activeNavMeta.icon}</span>
                   <span>{activeNavMeta.label}</span>
                 </div>
@@ -1361,9 +1452,113 @@ export const SettingsModal: React.FC<Props> = ({
                   </StatusBanner>
                 )}
 
+                {navSearch.trim() && (
+                  <SettingsGroup
+                    title="跨分类搜索结果"
+                    note={`${settingsSearchResults.length} 项`}
+                  >
+                    {settingsSearchResults.length ? (
+                      settingsSearchResults.map((result, index) => (
+                        <button
+                          key={`${result.tab}-${result.title}-${index}`}
+                          type="button"
+                          onClick={() => jumpToSearchResult(result.tab, result.title)}
+                          className="dl-interactive w-full flex items-center justify-between gap-3 px-[15px] py-2.5 text-left hover:bg-[var(--dl-hover)]"
+                        >
+                          <span className="min-w-0 flex-1">
+                            <span
+                              className="block text-[13.5px] font-medium truncate"
+                              style={{ color: 'var(--dl-text)' }}
+                            >
+                              {result.title}
+                            </span>
+                            <span
+                              className="block truncate text-[12px]"
+                              style={{ color: 'var(--dl-text-muted)' }}
+                            >
+                              {result.detail}
+                            </span>
+                          </span>
+                          <span
+                            className="shrink-0 rounded-md border px-2 py-0.5 text-[11.5px]"
+                            style={{
+                              borderColor: 'var(--dl-border)',
+                              backgroundColor: 'var(--dl-sidebar)',
+                              color: 'var(--dl-text-secondary)',
+                            }}
+                          >
+                            {result.category}
+                          </span>
+                        </button>
+                      ))
+                    ) : (
+                      <div
+                        className="px-[15px] py-4 text-[12.5px]"
+                        style={{ color: 'var(--dl-text-muted)' }}
+                      >
+                        没有匹配的设置项，请尝试其他关键词。
+                      </div>
+                    )}
+                  </SettingsGroup>
+                )}
+
                 {tab === 'appearance' && (
                   <div className="space-y-5 pb-6">
                     <SettingsGroup title="外观与配色">
+                      <SettingsRow
+                        title="界面材质 / 主题预设"
+                        description="切换阅读画布材质，同步兼容明暗外观偏好"
+                        highlighted={Boolean(highlightedSettingTitle && '界面材质 / 主题预设'.includes(highlightedSettingTitle))}
+                        onReset={
+                          activePaperSurface !== 'pure'
+                            ? () => applyPaperSurface('pure')
+                            : undefined
+                        }
+                        resetLabel="重置界面材质为纯白科研"
+                        control={
+                          <div
+                            role="radiogroup"
+                            aria-label="界面材质 / 主题预设"
+                            className="grid grid-cols-3 gap-1.5"
+                          >
+                            {(
+                              [
+                                { value: 'warm', label: '暖纸书房', bg: '#faf8f2', rail: '#f0ebe0', border: '#e2dccc' },
+                                { value: 'pure', label: '纯白科研', bg: '#ffffff', rail: '#f4f4f6', border: '#dcdce2' },
+                                { value: 'dark', label: '深曜夜间', bg: '#1a1a1e', rail: '#26262b', border: '#383840' },
+                              ] as const
+                            ).map((opt) => {
+                              const active = activePaperSurface === opt.value;
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={active}
+                                  onClick={() => applyPaperSurface(opt.value)}
+                                  className="dl-interactive inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] whitespace-nowrap"
+                                  style={{
+                                    borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
+                                    backgroundColor: active ? 'var(--dl-sel)' : 'var(--dl-card)',
+                                    color: active ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+                                    fontWeight: active ? 500 : 400,
+                                  }}
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className="inline-flex h-3.5 w-4 rounded-[3px] overflow-hidden border shrink-0"
+                                    style={{ borderColor: opt.border }}
+                                  >
+                                    <span className="w-[40%] h-full" style={{ backgroundColor: opt.rail }} />
+                                    <span className="w-[60%] h-full" style={{ backgroundColor: opt.bg }} />
+                                  </span>
+                                  <span>{opt.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        }
+                      />
                       <SettingsRow
                         title="明暗外观"
                         description="更改后即时生效"
@@ -1530,6 +1725,12 @@ export const SettingsModal: React.FC<Props> = ({
                       <SettingsRow
                         title="界面文字大小"
                         description="全局基础字号缩放"
+                        highlighted={Boolean(highlightedSettingTitle && '界面文字大小'.includes(highlightedSettingTitle))}
+                        onReset={
+                          appearance.font_scale !== 'normal'
+                            ? () => updateAppearance({ font_scale: 'normal' })
+                            : undefined
+                        }
                         control={
                           <SegmentedControl
                             mode="radiogroup"
@@ -1573,6 +1774,12 @@ export const SettingsModal: React.FC<Props> = ({
                     <SettingsGroup title="品牌与欢迎语">
                       <SettingsRow
                         title="工作台标题"
+                        highlighted={Boolean(highlightedSettingTitle && '工作台标题'.includes(highlightedSettingTitle))}
+                        onReset={
+                          appearance.brand_name !== DEFAULT_APPEARANCE.brand_name
+                            ? () => updateAppearance({ brand_name: DEFAULT_APPEARANCE.brand_name })
+                            : undefined
+                        }
                         control={
                           <input
                             value={appearance.brand_name}
@@ -1584,6 +1791,12 @@ export const SettingsModal: React.FC<Props> = ({
                       />
                       <SettingsRow
                         title="首页欢迎语"
+                        highlighted={Boolean(highlightedSettingTitle && '首页欢迎语'.includes(highlightedSettingTitle))}
+                        onReset={
+                          appearance.hero_slogan !== DEFAULT_APPEARANCE.hero_slogan
+                            ? () => updateAppearance({ hero_slogan: DEFAULT_APPEARANCE.hero_slogan })
+                            : undefined
+                        }
                         control={
                           <input
                             value={appearance.hero_slogan}
@@ -1796,6 +2009,8 @@ export const SettingsModal: React.FC<Props> = ({
                       <SettingsRow
                         title="上下文窗口（Tokens）"
                         description="控制单次推理可装载的对话与文件上下文上限"
+                        highlighted={Boolean(highlightedSettingTitle && '上下文窗口'.includes(highlightedSettingTitle))}
+                        onReset={contextWindow !== 256000 ? () => setContextWindow(256000) : undefined}
                         control={
                           <select
                             value={contextWindow}
@@ -1812,6 +2027,8 @@ export const SettingsModal: React.FC<Props> = ({
                       <SettingsRow
                         title="最大推理轮次"
                         description="单次任务允许连续调用工具的最大回合数（5–160）"
+                        highlighted={Boolean(highlightedSettingTitle && '最大推理轮次'.includes(highlightedSettingTitle))}
+                        onReset={maxTurns !== 40 ? () => setMaxTurns(40) : undefined}
                         control={
                           <div className="flex items-center gap-1.5">
                             <input
@@ -2406,6 +2623,12 @@ export const SettingsModal: React.FC<Props> = ({
                       <SettingsRow
                         title="外发隐私策略"
                         description={PRIVACY_MODE_DESC[privacy.mode]}
+                        highlighted={Boolean(highlightedSettingTitle && '外发隐私策略'.includes(highlightedSettingTitle))}
+                        onReset={
+                          privacy.mode !== 'shield'
+                            ? () => setPrivacy((p) => ({ ...p, mode: 'shield' }))
+                            : undefined
+                        }
                         control={
                           <SegmentedControl
                             mode="radiogroup"
