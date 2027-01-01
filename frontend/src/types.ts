@@ -75,6 +75,7 @@ export interface HealthResponse {
 }
 
 export interface MetaResponse {
+  capabilities?: Record<string, unknown>;
   workflow_modes: WorkflowMode[];
   case_gallery: CaseGalleryItem[];
   five_agents: { id: string; name: string; label_zh: string }[];
@@ -2537,4 +2538,237 @@ export interface LibraryMatrixResponse {
 
 export interface LibraryMatricesResponse {
   matrices: LibraryMatrix[];
+}
+
+// ---- Round 3 Track 3C: Research Gap Discovery, Precedent Check & Falsifiable Hypotheses ----
+
+export interface HypothesisEvidenceAnchor {
+  paper_id: string;
+  title?: string;
+  year?: number | string | null;
+  doi?: string;
+  page_number?: number | null;
+  exact_quote?: string;
+  quote_verified?: boolean;
+  match_score?: number | null;
+  source_scope?: string;
+}
+
+export interface PrecedentComparison {
+  system_overlap?: string;
+  method_overlap?: string;
+  key_difference?: string;
+}
+
+export interface PrecedentItem {
+  paper_id?: string | null;
+  title: string;
+  authors?: string | string[];
+  year?: number | string | null;
+  venue?: string;
+  doi?: string;
+  url?: string;
+  source_origin: 'library' | 'external' | string;
+  sources?: string[];
+  overlap_score: number;
+  matched_terms?: string[];
+  abstract_snippet?: string;
+  page_number?: number | null;
+  exact_quote?: string;
+  comparison?: PrecedentComparison | null;
+}
+
+export type NoveltyVerdict =
+  | 'high_novelty'
+  | 'partial_overlap'
+  | 'likely_duplicate'
+  | 'insufficient_evidence';
+
+export interface PrecedentCheckResult {
+  id?: string;
+  ok?: boolean;
+  project_id?: string;
+  hypothesis_id?: string | null;
+  idea_text: string;
+  title?: string;
+  novelty_verdict: NoveltyVerdict | string;
+  verdict_label: string;
+  confidence?: number | string | null;
+  summary?: string;
+  differentiation_advice?: string;
+  decomposed_facets?: string[] | Record<string, unknown>;
+  queries_used?: string[];
+  sources_checked?: string[];
+  precedents: PrecedentItem[];
+  mode?: string;
+  local_only?: boolean;
+  warnings?: string[];
+  errors?: string[];
+  created_at?: string | number;
+}
+
+export interface HypothesisFeasibility {
+  synthesis_or_impl_difficulty?: string;
+  required_characterization_or_data?: string[];
+  compute_or_resource_cost?: string;
+  key_failure_modes?: string[];
+  mitigation_plan?: string;
+}
+
+export interface HypothesisFalsificationTest {
+  mvp_experiment?: string;
+  control_groups?: string[];
+  quantitative_metrics?: string[];
+  falsification_threshold?: string;
+  expected_timeline?: string;
+}
+
+export interface PairwiseDimensionNote {
+  dimension?: string;
+  label?: string;
+  winner?: string;
+  comment?: string;
+  hypothesis_a?: string;
+  hypothesis_b?: string;
+  [key: string]: unknown;
+}
+
+export interface PairwiseReviewRecord {
+  id?: string;
+  match_id?: string;
+  review_mode?: 'multi_model_pairwise' | 'single_model_review' | 'requires_model' | string;
+  opponent_id?: string;
+  opponent_title?: string;
+  hypothesis_a_id?: string;
+  hypothesis_b_id?: string;
+  winner_id?: string | null;
+  loser_id?: string | null;
+  outcome?: 'win' | 'loss' | 'tie' | string;
+  reviewer_model?: string;
+  reviewer_name?: string;
+  reviewer_models?: string[];
+  rationale?: string;
+  winner_reason?: string;
+  dimension_notes?: Record<string, string> | PairwiseDimensionNote[];
+  dimensions?: Record<string, string> | PairwiseDimensionNote[];
+  revision_suggestions?: string[] | string;
+  created_at?: string | number;
+  [key: string]: unknown;
+}
+
+export interface PairwiseReviewerJudgment {
+  profile_id?: string;
+  reviewer_name?: string;
+  model?: string;
+  winner_id?: string | null;
+  rationale?: string;
+  dimension_notes?: Record<string, string> | PairwiseDimensionNote[];
+  dimensions?: Record<string, string> | PairwiseDimensionNote[];
+  revision_suggestions?: string[] | string;
+}
+
+export interface PairwiseMatch {
+  id?: string;
+  hypothesis_a_id: string;
+  hypothesis_b_id: string;
+  hypothesis_a_title?: string;
+  hypothesis_b_title?: string;
+  winner_id?: string | null;
+  loser_id?: string | null;
+  review_mode?: 'multi_model_pairwise' | 'single_model_review' | string;
+  reviewer_models?: string[];
+  reviewer_judgments?: PairwiseReviewerJudgment[];
+  rationale?: string;
+  summary?: string;
+  dimension_notes?: Record<string, string> | PairwiseDimensionNote[];
+  dimensions?: Record<string, string> | PairwiseDimensionNote[];
+  revision_suggestions?: string[] | string;
+  created_at?: string | number;
+  [key: string]: unknown;
+}
+
+export interface ResearchGap {
+  id?: string;
+  title?: string;
+  summary?: string;
+  description?: string;
+  evidence_anchors?: HypothesisEvidenceAnchor[];
+  [key: string]: unknown;
+}
+
+export type HypothesisStatus = 'draft' | 'verified' | 'selected' | 'rejected';
+
+export interface ResearchHypothesis {
+  id: string;
+  project_id: string;
+  title: string;
+  gap_summary: string;
+  hypothesis_statement: string;
+  mechanism_rationale: string;
+  evidence_anchors: HypothesisEvidenceAnchor[];
+  novelty_verdict: NoveltyVerdict | string;
+  precedent_check?: PrecedentCheckResult | null;
+  feasibility: HypothesisFeasibility;
+  falsification_test: HypothesisFalsificationTest;
+  review_history?: PairwiseReviewRecord[];
+  pairwise_wins?: number;
+  pairwise_losses?: number;
+  status: HypothesisStatus;
+  source_mode?: string;
+  created_at?: string | number;
+  updated_at?: string | number;
+}
+
+export interface LibraryHypothesesListResponse {
+  hypotheses: ResearchHypothesis[];
+  total: number;
+}
+
+export interface LibraryHypothesesGenerateResponse {
+  ok: boolean;
+  requires_model?: boolean;
+  requires_library?: boolean;
+  model_error?: string;
+  warning?: string;
+  gaps?: ResearchGap[];
+  hypotheses?: ResearchHypothesis[];
+}
+
+export interface LibraryHypothesisPatchResponse {
+  ok: boolean;
+  hypothesis: ResearchHypothesis;
+}
+
+export interface LibraryHypothesisDeleteResponse {
+  ok: boolean;
+  deleted: boolean;
+  hypothesis_id: string;
+}
+
+export interface LibraryPrecedentCheckResponse {
+  ok: boolean;
+  check: PrecedentCheckResult;
+  hypothesis?: ResearchHypothesis | null;
+}
+
+export interface LibraryPrecedentChecksListResponse {
+  checks: PrecedentCheckResult[];
+  total: number;
+}
+
+export interface LibraryPairwiseReviewResponse {
+  ok: boolean;
+  review_mode: 'multi_model_pairwise' | 'single_model_review' | 'requires_model';
+  requires_model?: boolean;
+  model_error?: string;
+  warning?: string;
+  matches?: PairwiseMatch[];
+  hypotheses?: ResearchHypothesis[];
+}
+
+export interface LibraryHypothesisHandoffResponse {
+  ok: boolean;
+  hypothesis_id: string;
+  prompt: string;
+  workflow_mode?: string;
 }

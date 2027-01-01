@@ -8,7 +8,6 @@ import {
   ExternalLink,
   FileSearch,
   FileText,
-  FlaskConical,
   Lightbulb,
   Loader2,
   Plus,
@@ -29,8 +28,10 @@ import type {
   LibraryStats,
 } from '../types';
 import { Badge, EmptyState, SegmentedControl, WorkspaceHeaderSlot } from './ui';
+import { HypothesisWorkbench } from './HypothesisWorkbench';
 
-type SubView = 'papers' | 'matrix' | 'query';
+export type LibrarySubView = 'papers' | 'matrix' | 'query' | 'gaps';
+type SubView = LibrarySubView;
 type SourceStatus = 'fulltext' | 'abstract' | 'unverified';
 
 export interface ProvenanceTarget {
@@ -48,6 +49,9 @@ interface Props {
   projectId: string;
   projectName?: string;
   hasModelKey: boolean;
+  initialSubView?: LibrarySubView | null;
+  onConsumeInitialSubView?: () => void;
+  onStartConversationWithPrompt?: (prompt: string, mode?: string) => void;
   onOpenSettings?: (tab?: string) => void;
   onShowToast?: (msg: string) => void;
 }
@@ -172,10 +176,13 @@ export const LiteratureLibrary: React.FC<Props> = ({
   projectId,
   projectName,
   hasModelKey,
+  initialSubView,
+  onConsumeInitialSubView,
+  onStartConversationWithPrompt,
   onOpenSettings,
   onShowToast,
 }) => {
-  const [subView, setSubView] = useState<SubView>('papers');
+  const [subView, setSubView] = useState<SubView>(initialSubView || 'papers');
   const [papers, setPapers] = useState<LibraryPaper[]>([]);
   const [stats, setStats] = useState<LibraryStats | null>(null);
   const [listLoading, setListLoading] = useState(false);
@@ -219,10 +226,19 @@ export const LiteratureLibrary: React.FC<Props> = ({
 
   const showToast = useCallback((msg: string) => onShowToast?.(msg), [onShowToast]);
 
-  // Probe the backend once before calling /library/* so a pre-Track-2B server
-  // never emits 404 console noise. When capabilities are advertised, probe once
-  // and cache the result for the session.
+  // Probe the backend once before calling /library/* so a pre-Track-2B/3B server
+  // never emits 404 console noise. When capabilities are advertised, cache them
+  // for the session.
   const [libraryReady, setLibraryReady] = useState<boolean | null>(null);
+  const [hypothesisReady, setHypothesisReady] = useState<boolean | null>(null);
+  const [precedentReady, setPrecedentReady] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    if (!initialSubView) return;
+    setSubView(initialSubView);
+    onConsumeInitialSubView?.();
+  }, [initialSubView, onConsumeInitialSubView]);
+
   useEffect(() => {
     let disposed = false;
     api
@@ -235,9 +251,15 @@ export const LiteratureLibrary: React.FC<Props> = ({
           ? keys.some((k) => /librar|zotero/i.test(k))
           : /librar|zotero/i.test(JSON.stringify(m || {}));
         setLibraryReady(advertised);
+        setHypothesisReady(Boolean(caps.hypothesis_engine));
+        setPrecedentReady(Boolean(caps.precedent_check));
       })
       .catch(() => {
-        if (!disposed) setLibraryReady(false);
+        if (!disposed) {
+          setLibraryReady(false);
+          setHypothesisReady(false);
+          setPrecedentReady(false);
+        }
       });
     return () => {
       disposed = true;
@@ -610,13 +632,15 @@ export const LiteratureLibrary: React.FC<Props> = ({
               { value: 'papers', label: '项目文献列表', icon: <FileText className="h-3.5 w-3.5" /> },
               { value: 'matrix', label: '对比矩阵', icon: <Table2 className="h-3.5 w-3.5" /> },
               { value: 'query', label: '全文问答检索', icon: <FileSearch className="h-3.5 w-3.5" /> },
+              { value: 'gaps', label: '空白与创新查新', icon: <Lightbulb className="h-3.5 w-3.5" /> },
             ]}
           />
         }
       />
 
-      <div data-testid="literature-library" className="h-full flex flex-col min-w-0 overflow-hidden">
+      <div data-testid="literature-library" className="h-full flex-1 flex flex-col min-w-0 overflow-hidden">
         {/* Top minimal action bar: zero-form-friction research entry */}
+        {subView !== 'gaps' && (
         <div className="shrink-0 border-b px-4 sm:px-6 py-3 space-y-2.5" style={{ borderColor: 'var(--dl-border-soft)' }}>
           <form onSubmit={handleCollect} className="flex flex-wrap items-center gap-2" data-testid="library-collect-form">
             <div
@@ -733,6 +757,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
             </div>
           )}
         </div>
+        )}
 
         {/* Scrollable work area */}
         <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-4">
@@ -1148,6 +1173,22 @@ export const LiteratureLibrary: React.FC<Props> = ({
                 />
               )}
             </div>
+          )}
+
+          {subView === 'gaps' && (
+            <HypothesisWorkbench
+              projectId={projectId}
+              projectName={projectName}
+              papers={papers}
+              hasModelKey={hasModelKey}
+              hypothesisReady={hypothesisReady}
+              precedentReady={precedentReady}
+              onOpenSource={openSource}
+              onGoToPapers={() => setSubView('papers')}
+              onStartConversationWithPrompt={onStartConversationWithPrompt}
+              onOpenSettings={onOpenSettings}
+              onShowToast={onShowToast}
+            />
           )}
         </div>
       </div>

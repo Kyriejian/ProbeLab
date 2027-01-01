@@ -5,6 +5,7 @@ import type { CanonicalModeId } from '../workflowModes';
 interface ResearchStartCardsProps {
   onPick: (mode: CanonicalModeId, prompt: string) => void;
   onOpenLibrary?: () => void;
+  onOpenGaps?: () => void;
   disabled?: boolean;
 }
 
@@ -51,7 +52,12 @@ const START_CARDS: StartCard[] = [
   },
 ];
 
-export const ResearchStartCards: React.FC<ResearchStartCardsProps> = ({ onPick, onOpenLibrary, disabled = false }) => (
+export const ResearchStartCards: React.FC<ResearchStartCardsProps> = ({
+  onPick,
+  onOpenLibrary,
+  onOpenGaps,
+  disabled = false,
+}) => (
   <div
     data-testid="research-start-cards"
     className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full"
@@ -90,6 +96,17 @@ export const ResearchStartCards: React.FC<ResearchStartCardsProps> = ({ onPick, 
             style={{ color: 'var(--dl-text-secondary)' }}
           >
             先建项目文献库 <ArrowRight className="h-3 w-3" />
+          </button>
+        )}
+        {card.id === 'gap_hypothesis' && onOpenGaps && (
+          <button
+            type="button"
+            data-testid="research-start-open-gaps"
+            onClick={onOpenGaps}
+            className="mt-1.5 self-start inline-flex items-center gap-1 text-[12px] font-medium rounded px-1 py-0.5 hover:bg-[var(--dl-hover)]"
+            style={{ color: 'var(--dl-text-secondary)' }}
+          >
+            进入空白与创新查新 <ArrowRight className="h-3 w-3" />
           </button>
         )}
       </div>
