@@ -121,15 +121,188 @@ def _copy_clean_frontend_dist(src_dist: Path, dst_dist: Path) -> int:
     return count
 
 
-def _discover_agent_hidden_imports(backend_dir: Path) -> list[str]:
-    extras: list[str] = []
-    agents_dir = backend_dir / "app" / "agents"
-    if agents_dir.is_dir():
-        for py in sorted(agents_dir.glob("*.py")):
-            if py.stem.startswith("__"):
+BACKEND_SCAN_PACKAGES = (
+    "agents",
+    "files",
+    "media",
+    "presentation",
+    "skills",
+    "sse",
+)
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junction = getattr(os.path, "isjunction", None)
+    if callable(is_junction):
+        try:
+            if is_junction(str(path)):
+                return True
+        except OSError:
+            pass
+    if os.name == "nt":
+        try:
+            st = os.lstat(path)
+            return bool(getattr(st, "st_file_attributes", 0) & 0x0400)  # FILE_ATTRIBUTE_REPARSE_POINT
+        except OSError:
+            return False
+    return False
+
+
+def _safe_remove_dir(path: Path) -> None:
+    """Remove a directory tree without traversing into symlinks or Windows junctions."""
+    if not path.exists() and not _is_link_or_junction(path):
+        return
+    if _is_link_or_junction(path):
+        try:
+            if os.name == "nt" and path.is_dir():
+                os.rmdir(path)
+            else:
+                path.unlink()
+        except OSError:
+            pass
+        return
+    # Unlink nested links/junctions before shutil.rmtree so target contents are never touched
+    for root, dirs, files in os.walk(path, topdown=True):
+        root_p = Path(root)
+        for d in list(dirs):
+            dp = root_p / d
+            if _is_link_or_junction(dp):
+                try:
+                    if os.name == "nt":
+                        os.rmdir(dp)
+                    else:
+                        dp.unlink()
+                except OSError:
+                    pass
+                dirs.remove(d)
+        for f in files:
+            fp = root_p / f
+            if _is_link_or_junction(fp):
+                try:
+                    fp.unlink()
+                except OSError:
+                    pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _link_directory_readonly(src: Path, dst: Path) -> None:
+    if dst.exists() or _is_link_or_junction(dst):
+        _safe_remove_dir(dst)
+    if os.name == "nt":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(dst), str(src)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        os.symlink(str(src), str(dst), target_is_directory=True)
+
+
+def prepare_desktop_workspace(
+    source_dir: Path,
+    work_dir: Path,
+    *,
+    reuse_node_modules: bool = True,
+) -> Path:
+    """Create an isolated desktop build workspace under `work_dir/desktop` without mutating `source_dir`."""
+    src_root = source_dir.resolve()
+    src_desktop = (src_root / "desktop").resolve()
+    work_root = work_dir.resolve()
+    if work_root == src_root or work_root == src_desktop or src_desktop in work_root.parents:
+        raise ValueError(
+            f"Build work_dir ({work_root}) must not reside inside source desktop directory ({src_desktop})."
+        )
+    if not src_desktop.is_dir():
+        raise FileNotFoundError(f"Desktop source directory missing: {src_desktop}")
+
+    dst_desktop = work_root / "desktop"
+    if dst_desktop.exists() or _is_link_or_junction(dst_desktop):
+        _safe_remove_dir(dst_desktop)
+
+    skip_names = {"node_modules", "stage", "build", "dist", "dist-electron", ".git", "__pycache__", ".pytest_cache"}
+
+    def _ignore(_dir: str, names: list[str]) -> set[str]:
+        return {n for n in names if n in skip_names or n.endswith((".pyc", ".pyo", ".log"))}
+
+    shutil.copytree(src_desktop, dst_desktop, ignore=_ignore)
+
+    src_nm = src_desktop / "node_modules"
+    if reuse_node_modules and src_nm.is_dir():
+        _link_directory_readonly(src_nm, dst_desktop / "node_modules")
+
+    return dst_desktop
+
+
+def _discover_backend_hidden_imports(
+    backend_dir: Path,
+    packages: tuple[str, ...] = BACKEND_SCAN_PACKAGES,
+) -> list[str]:
+    """Recursively discover non-private Python modules across backend subpackages."""
+    discovered: set[str] = set()
+    app_dir = backend_dir / "app"
+    for pkg in packages:
+        pkg_dir = app_dir / pkg
+        if not pkg_dir.is_dir():
+            continue
+        for py in pkg_dir.rglob("*.py"):
+            rel = py.relative_to(backend_dir)
+            parts = list(rel.with_suffix("").parts)
+            if any(part.startswith("_") for part in parts):
                 continue
-            extras.append(f"app.agents.{py.stem}")
-    return extras
+            discovered.add(".".join(parts))
+    return sorted(discovered)
+
+
+def _discover_agent_hidden_imports(backend_dir: Path) -> list[str]:
+    """Backward-compatible wrapper returning all discovered backend subpackage hidden imports."""
+    return _discover_backend_hidden_imports(backend_dir)
+
+
+def _stage_sample_data(backend_dir: Path, staging_res: Path) -> tuple[Path | None, int]:
+    """Copy whitelisted built-in `backend/app/sample_data` assets into staging resources if present."""
+    src = backend_dir / "app" / "sample_data"
+    if not src.is_dir():
+        return None, 0
+    dst = staging_res / "sample_data"
+    if dst.exists():
+        shutil.rmtree(dst)
+    count = 0
+    for item in sorted(src.rglob("*")):
+        if not item.is_file():
+            continue
+        rel = item.relative_to(src)
+        if any(part.startswith(".") or part == "__pycache__" for part in rel.parts):
+            continue
+        if item.suffix.lower() in (".pyc", ".pyo", ".map"):
+            continue
+        target = dst / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(item, target)
+        count += 1
+    if count == 0:
+        return None, 0
+    return dst, count
+
+
+def _collect_add_data_entries(
+    *,
+    backend_dir: Path,
+    skills_dst: Path,
+    scripts_dst: Path,
+    staging_res: Path,
+    add_sep: str = os.pathsep,
+) -> tuple[list[str], int]:
+    entries = [
+        f"{skills_dst}{add_sep}skills",
+        f"{scripts_dst}{add_sep}bundled_scripts",
+    ]
+    sample_dst, sample_count = _stage_sample_data(backend_dir, staging_res)
+    if sample_dst is not None:
+        entries.append(f"{sample_dst}{add_sep}sample_data")
+    return entries, sample_count
 
 
 def _stage_icons(icons_dir: Path, desktop_build_dir: Path) -> dict[str, Path]:
@@ -190,7 +363,14 @@ def _build_embedded_backend(
 
     backend_dir = stage_src / "backend"
     add_sep = os.pathsep
-    hidden = list(dict.fromkeys([*build_app.HIDDEN_IMPORTS, *_discover_agent_hidden_imports(backend_dir)]))
+    hidden = list(dict.fromkeys([*build_app.HIDDEN_IMPORTS, *_discover_backend_hidden_imports(backend_dir)]))
+    add_data_entries, sample_data_files = _collect_add_data_entries(
+        backend_dir=backend_dir,
+        skills_dst=skills_dst,
+        scripts_dst=scripts_dst,
+        staging_res=staging_res,
+        add_sep=add_sep,
+    )
 
     cmd = [
         py_exe,
@@ -209,13 +389,11 @@ def _build_embedded_backend(
         str(pyi_work),
         "--specpath",
         str(pyi_spec),
-        "--add-data",
-        f"{skills_dst}{add_sep}skills",
-        "--add-data",
-        f"{scripts_dst}{add_sep}bundled_scripts",
         "--collect-data",
         "certifi",
     ]
+    for entry in add_data_entries:
+        cmd.extend(["--add-data", entry])
     if target_os == "windows":
         cmd.extend(["--noconsole", "--icon", str(icon_paths["ico"])])
     else:
@@ -255,7 +433,13 @@ def _build_embedded_backend(
     if target_os != "windows":
         os.chmod(bin_path, 0o755)
 
-    return {"binary": str(bin_path), "skill_files": skill_count, "bundled_scripts": len(build_app.BUNDLED_AGENT_SCRIPTS)}
+    return {
+        "binary": str(bin_path),
+        "skill_files": skill_count,
+        "bundled_scripts": len(build_app.BUNDLED_AGENT_SCRIPTS),
+        "sample_data_files": sample_data_files,
+        "hidden_imports_count": len(hidden),
+    }
 
 
 def _stage_legal(*, stage_src: Path, legal_stage_dir: Path, fe_license_dir: Path, py_exe: str) -> dict[str, Any]:
@@ -302,8 +486,18 @@ def _find_signtool() -> str | None:
     return None
 
 
-def _self_sign_windows_artifacts(artifacts: list[Path], out_dir: Path) -> dict[str, Any]:
-    """Sign Windows installers with a temporary self-signed TEST cert (never claimed official)."""
+def _self_sign_windows_artifacts(
+    artifacts: list[Path],
+    out_dir: Path,
+    *,
+    use_timestamp: bool = True,
+    allow_timestamp_fallback: bool = True,
+) -> dict[str, Any]:
+    """Sign Windows installers with a temporary self-signed TEST cert (never claimed official).
+
+    When `use_timestamp` is True and the RFC 3161 timestamp server is unreachable (offline build),
+    safely falls back to signing without a timestamp when `allow_timestamp_fallback` is True.
+    """
     signtool = _find_signtool()
     if not signtool:
         raise RuntimeError(
@@ -323,6 +517,8 @@ def _self_sign_windows_artifacts(artifacts: list[Path], out_dir: Path) -> dict[s
         "Write-Output $cert.Thumbprint"
     )
     thumb = ""
+    timestamped = False
+    timestamp_fallback = False
     try:
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-Command", ps_create],
@@ -335,29 +531,46 @@ def _self_sign_windows_artifacts(artifacts: list[Path], out_dir: Path) -> dict[s
         for exe in artifacts:
             if exe.suffix.lower() != ".exe":
                 continue
-            subprocess.run(
-                [
-                    signtool,
-                    "sign",
-                    "/f",
-                    str(pfx_path),
-                    "/p",
-                    "probelab-temp-test",
-                    "/fd",
-                    "sha256",
-                    "/tr",
-                    "http://timestamp.digicert.com",
-                    "/td",
-                    "sha256",
-                    str(exe),
-                ],
-                check=True,
-            )
+            base_cmd = [
+                signtool,
+                "sign",
+                "/f",
+                str(pfx_path),
+                "/p",
+                "probelab-temp-test",
+                "/fd",
+                "sha256",
+            ]
+            if use_timestamp and not timestamp_fallback:
+                ts_cmd = [*base_cmd, "/tr", "http://timestamp.digicert.com", "/td", "sha256", str(exe)]
+                try:
+                    subprocess.run(ts_cmd, check=True)
+                    timestamped = True
+                except subprocess.CalledProcessError as exc:
+                    if not allow_timestamp_fallback:
+                        raise
+                    print(
+                        f"[build_desktop] WARN: timestamp signing failed ({exc}); "
+                        f"retrying offline without RFC 3161 timestamp for {exe.name}."
+                    )
+                    subprocess.run([*base_cmd, str(exe)], check=True)
+                    timestamped = False
+                    timestamp_fallback = True
+            else:
+                subprocess.run([*base_cmd, str(exe)], check=True)
+
+        detail = "Signed locally with a self-signed TEST certificate (not trusted by Windows SmartScreen by default)."
+        if not use_timestamp:
+            detail += " Timestamp skipped (--no-timestamp)."
+        elif timestamp_fallback:
+            detail += " Timestamp server unreachable; signed offline without timestamp."
         return {
             "signing_status": "self_signed_test",
-            "detail": "Signed locally with a self-signed TEST certificate (not trusted by Windows SmartScreen by default).",
+            "detail": detail,
             "public_cert": cer_path.name,
             "thumbprint": thumb,
+            "timestamped": timestamped,
+            "timestamp_fallback": timestamp_fallback,
         }
     finally:
         if pfx_path.exists():
@@ -759,8 +972,10 @@ def main() -> int:
     ap.add_argument("--skip-installer", action="store_true", help="Stage resources only; do not invoke electron-builder.")
     ap.add_argument("--nsis-only", action="store_true", help="Windows: build NSIS Setup.exe only (skip portable).")
     ap.add_argument("--portable-only", action="store_true", help="Windows: build Portable.exe only (skip NSIS).")
+    ap.add_argument("--work-dir", default="", help="Isolated build workspace outside --source-dir (defaults to system temp dir).")
     ap.add_argument("--self-sign", action="store_true", help="Windows: sign locally with a temporary self-signed TEST cert.")
-    ap.add_argument("--keep-stage", action="store_true", help="Keep desktop/stage and desktop/build after completion.")
+    ap.add_argument("--no-timestamp", action="store_true", help="Windows: skip RFC 3161 timestamp server during --self-sign (offline-friendly).")
+    ap.add_argument("--keep-stage", action="store_true", help="Keep isolated work-dir staging artifacts after completion.")
     ap.add_argument("--smoke", action="store_true", help="Launch unpacked desktop binary and run standalone smoke test.")
     ap.add_argument("--smoke-only", action="store_true", help="Run smoke test only against an existing unpacked app.")
     ap.add_argument("--unpacked-dir", default="", help="Override executable path for --smoke-only.")
@@ -768,7 +983,6 @@ def main() -> int:
 
     t0 = time.perf_counter()
     source_dir = Path(args.source_dir).resolve()
-    desktop_dir = source_dir / "desktop"
     version = args.version.strip() or _read_default_version(source_dir)
     target_os = _normalize_os(args.platform)
     target_arch = _normalize_arch(args.arch)
@@ -786,18 +1000,29 @@ def main() -> int:
         )
         return 0
 
-    stage_dir = desktop_dir / "stage"
-    desktop_build_dir = desktop_dir / "build"
+    explicit_work_dir = bool(args.work_dir.strip())
+    if explicit_work_dir:
+        work_dir = Path(args.work_dir).resolve()
+        if work_dir == source_dir or source_dir in work_dir.parents:
+            raise ValueError(
+                f"--work-dir ({work_dir}) must not be inside --source-dir ({source_dir}) to keep the source tree clean."
+            )
+        work_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        work_dir = Path(tempfile.mkdtemp(prefix="probelab-desktop-work-"))
+
+    desktop_work_dir = prepare_desktop_workspace(source_dir, work_dir, reuse_node_modules=True)
+    stage_dir = desktop_work_dir / "stage"
+    desktop_build_dir = desktop_work_dir / "build"
     backend_stage = stage_dir / "backend-bin"
     frontend_stage = stage_dir / "frontend-dist"
     legal_stage = stage_dir / "legal"
 
-    work_dir = Path(tempfile.mkdtemp(prefix="probelab-desktop-work-", dir=str(out_dir.parent)))
     stage_src = work_dir / "src"
     icons_work = work_dir / "icons"
 
     try:
-        print(f"[build_desktop] ProbeLab v{version} -> {target_os}/{target_arch} (out={out_dir})")
+        print(f"[build_desktop] ProbeLab v{version} -> {target_os}/{target_arch} (out={out_dir}, work={work_dir})")
         build_app._copy_clean_source(source_dir, stage_src)
         align_info = build_app.align_version_and_platform_compat(stage_src, version)
 
@@ -825,6 +1050,10 @@ def main() -> int:
         if args.skip_backend_build:
             bin_name = "probelab-backend.exe" if target_os == "windows" else "probelab-backend"
             bin_path = backend_stage / bin_name
+            if not bin_path.is_file():
+                src_backend_stage = source_dir / "desktop" / "stage" / "backend-bin"
+                if (src_backend_stage / bin_name).is_file():
+                    shutil.copytree(src_backend_stage, backend_stage, symlinks=True)
             if not bin_path.is_file():
                 raise FileNotFoundError(f"--skip-backend-build requested but missing: {bin_path}")
             backend_info: dict[str, Any] = {"binary": str(bin_path), "reused": True}
@@ -855,11 +1084,11 @@ def main() -> int:
             print("[build_desktop] --skip-installer set; staging complete.")
             return 0
 
-        # 6. Build Electron installer(s)
+        # 6. Build Electron installer(s) inside isolated desktop workspace (zero source pollution)
         print("[build_desktop] [5/6] Packaging native installer via electron-builder...")
-        _ensure_desktop_node_modules(desktop_dir)
+        _ensure_desktop_node_modules(desktop_work_dir)
         _run_electron_builder(
-            desktop_dir=desktop_dir,
+            desktop_dir=desktop_work_dir,
             out_dir=out_dir,
             version=version,
             target_os=target_os,
@@ -872,11 +1101,16 @@ def main() -> int:
         if not artifacts:
             raise RuntimeError(f"No installer artifacts produced in {out_dir}")
 
-        # 7. Optional Windows self-sign test cert
+        # 7. Optional Windows self-sign test cert (offline-friendly timestamp fallback / --no-timestamp)
         sign_status, sign_detail = _detect_signing_status(target_os, args.self_sign)
         self_sign_info: dict[str, Any] | None = None
         if args.self_sign and target_os == "windows":
-            self_sign_info = _self_sign_windows_artifacts(artifacts, out_dir)
+            self_sign_info = _self_sign_windows_artifacts(
+                artifacts,
+                out_dir,
+                use_timestamp=not args.no_timestamp,
+                allow_timestamp_fallback=True,
+            )
             sign_status = self_sign_info["signing_status"]
             sign_detail = self_sign_info["detail"]
 
@@ -931,10 +1165,10 @@ def main() -> int:
             print(f"  - {a['name']} ({a['size_bytes'] / (1024*1024):.1f} MiB) sha256={a['sha256'][:16]}...")
         return 0
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
-        if not args.keep_stage and not args.skip_installer:
-            shutil.rmtree(stage_dir, ignore_errors=True)
-            shutil.rmtree(desktop_build_dir, ignore_errors=True)
+        if not args.keep_stage and not explicit_work_dir:
+            _safe_remove_dir(work_dir)
+        elif args.keep_stage:
+            print(f"[build_desktop] Kept isolated staging workspace at: {work_dir}")
 
 
 if __name__ == "__main__":
