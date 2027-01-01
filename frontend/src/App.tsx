@@ -848,10 +848,14 @@ export default function App() {
     }
 
     const unsubscribeCrash = bridge?.onBackendCrashed?.((payload) => {
-      const detail =
-        payload && typeof payload === 'object' && 'reason' in payload
-          ? String((payload as { reason?: unknown }).reason || '后端进程异常退出')
-          : '后端进程异常退出，可前往设置中心重启服务';
+      let detail = '后端进程异常退出，可前往设置中心重启服务';
+      if (payload && typeof payload === 'object') {
+        const p = payload as { detail?: unknown; reason?: unknown };
+        const raw = p.detail ?? p.reason;
+        if (raw !== undefined && raw !== null && String(raw).trim()) {
+          detail = String(raw).trim();
+        }
+      }
       setBackendCrashNotice(detail);
     });
 
@@ -5359,12 +5363,12 @@ export default function App() {
         </LazyBoundary>
       )}
 
-      {/* Floating Toast with semantic severity */}
+      {/* Floating Toast with semantic severity — anchored below top bar to avoid blocking bottom-right action bars */}
       {toast && (
         <div
           role={toast.variant === 'error' ? 'alert' : 'status'}
           aria-live={toast.variant === 'error' ? 'assertive' : 'polite'}
-          className={`dl-popover dl-pop-in fixed bottom-4 right-4 z-50 max-w-[calc(100vw-2rem)] rounded-xl border px-3.5 py-2 text-[13px] flex items-center gap-2 ${
+          className={`dl-popover dl-pop-in fixed top-14 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] rounded-xl border px-3.5 py-2 text-[13px] flex items-center gap-2 ${
             toast.variant === 'error'
               ? 'dl-status-err'
               : toast.variant === 'warning'

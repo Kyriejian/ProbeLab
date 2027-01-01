@@ -243,6 +243,19 @@ function getColumnTypeVariant(colType: string): BadgeVariant {
   }
 }
 
+function formatRecommendationColumns(rec: RecommendedAnalysis): string {
+  const spec = rec.suggested_spec;
+  if (!spec) return '';
+  if (spec.x_col && spec.y_col) return `${spec.x_col} → ${spec.y_col}`;
+  if (spec.group_col && spec.value_col) return `${spec.group_col} → ${spec.value_col}`;
+  if (spec.y_true_col && spec.y_pred_col) return `${spec.y_true_col} vs ${spec.y_pred_col}`;
+  if (Array.isArray(spec.columns) && spec.columns.length > 0) {
+    if (spec.columns.length <= 2) return spec.columns.join(', ');
+    return `${spec.columns[0]}, ${spec.columns[1]} +${spec.columns.length - 2}`;
+  }
+  return '';
+}
+
 export const SelfHealingReproPanel: React.FC<SelfHealingReproPanelProps> = ({
   projectId,
   hypotheses = [],
@@ -921,9 +934,10 @@ export const SelfHealingReproPanel: React.FC<SelfHealingReproPanelProps> = ({
                   const taskLabel =
                     TASK_OPTIONS.find((t) => t.value === (rec.suggested_spec?.task_type || rec.repro_task_type))
                       ?.label ?? rec.task_type;
+                  const colHint = formatRecommendationColumns(rec);
                   return (
                     <button
-                      key={`${rec.task_type}-${idx}`}
+                      key={`${rec.task_type}-${colHint || idx}-${idx}`}
                       type="button"
                       onClick={() => handleApplyRecommendation(rec)}
                       title={rec.reason}
@@ -935,9 +949,17 @@ export const SelfHealingReproPanel: React.FC<SelfHealingReproPanelProps> = ({
                       }}
                     >
                       <span>{taskLabel}</span>
+                      {colHint && (
+                        <span
+                          className="font-mono text-[11.5px] font-normal"
+                          style={{ color: 'var(--dl-text-muted)' }}
+                        >
+                          · {colHint}
+                        </span>
+                      )}
                       {rec.confidence === 'high' && (
                         <span
-                          className="h-[5px] w-[5px] rounded-full"
+                          className="h-[5px] w-[5px] rounded-full shrink-0"
                           style={{ backgroundColor: 'var(--dl-status-ok)' }}
                           aria-hidden="true"
                         />

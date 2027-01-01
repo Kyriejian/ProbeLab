@@ -772,10 +772,46 @@ function formatCi(ci: [number, number] | null | undefined): string {
   return `[${formatNum(ci[0], 4)}, ${formatNum(ci[1], 4)}]`;
 }
 
+const ALLOWED_SVG_TAGS = ['svg', 'rect', 'line', 'polyline', 'circle', 'text', 'tspan', 'g'];
+
+const ALLOWED_SVG_ATTR = [
+  'xmlns',
+  'width',
+  'height',
+  'viewBox',
+  'x',
+  'y',
+  'x1',
+  'y1',
+  'x2',
+  'y2',
+  'cx',
+  'cy',
+  'r',
+  'points',
+  'fill',
+  'fill-opacity',
+  'stroke',
+  'stroke-width',
+  'stroke-dasharray',
+  'opacity',
+  'transform',
+  'font-family',
+  'font-size',
+  'font-weight',
+  'text-anchor',
+  'dominant-baseline',
+  'baseline-shift',
+];
+
 function sanitizeSvgMarkup(rawSvg: string): string {
+  // Note: intentionally omit USE_PROFILES because DOMPurify ignores ALLOWED_TAGS when USE_PROFILES is set.
   return DOMPurify.sanitize(rawSvg, {
-    USE_PROFILES: { svg: true, svgFilters: false },
-    FORBID_TAGS: ['script', 'foreignObject', 'iframe', 'object', 'embed', 'image', 'style', 'a'],
+    ALLOWED_TAGS: ALLOWED_SVG_TAGS,
+    ALLOWED_ATTR: ALLOWED_SVG_ATTR,
+    ALLOW_DATA_ATTR: false,
+    ALLOW_ARIA_ATTR: false,
+    FORBID_TAGS: ['script', 'foreignObject', 'iframe', 'object', 'embed', 'image', 'style', 'a', 'use', 'animate', 'set'],
     FORBID_ATTR: [
       'onload',
       'onerror',

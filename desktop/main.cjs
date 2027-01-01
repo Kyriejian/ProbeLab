@@ -2,6 +2,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 
 const IS_ELECTRON_MAIN = Boolean(process.versions && process.versions.electron);
@@ -31,6 +32,7 @@ let quitCleanupDone = false;
 let startingBackend = false;
 let nativeSplashShown = false;
 let lastExitInfo = '';
+const userPickedDirs = new Set();
 
 // ---- Redaction, rotation & URL security helpers (pure / testable) ----
 
@@ -39,8 +41,20 @@ function redactSensitive(raw) {
   let text = String(raw);
   if (!text) return '';
 
-  // Bearer tokens in headers or logs
+  // Authorization headers (Bearer, Basic, Token, Digest, ApiKey) — redact full credential, not just scheme
+  text = text.replace(
+    /(\bAuthorization\s*[:=]\s*(?:Bearer|Basic|Token|Digest|ApiKey)\s+)([^\s"'&,;)}\]]+)/gi,
+    `$1${REDACTED_TOKEN}`,
+  );
+
+  // Standalone Bearer tokens in headers or logs
   text = text.replace(/\b(Bearer\s+)[^\s"'&,;)}\]]+/gi, `$1${REDACTED_TOKEN}`);
+
+  // URL Basic-Auth credentials (scheme://user:pass@host)
+  text = text.replace(
+    /(\b[a-z][a-z0-9+.-]*:\/\/)([^/\s:@?#]+):([^/\s@?#]+)@/gi,
+    `$1${REDACTED_TOKEN}:${REDACTED_TOKEN}@`,
+  );
 
   // Common provider API key / token prefixes
   text = text.replace(/\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{8,}\b/g, `sk-${REDACTED_TOKEN}`);
@@ -70,6 +84,89 @@ function redactSensitive(raw) {
   );
 
   return text;
+}
+
+function formatSafeLogPath(rawPath, options = {}) {
+  if (!rawPath || typeof rawPath !== 'string') return '';
+  const dataDir = options.dataDir !== undefined ? options.dataDir : DATA_DIR;
+  const homeDir = options.homeDir !== undefined ? options.homeDir : os.homedir();
+  const isWin = (options.platform || process.platform) === 'win32';
+  const norm = (s) => (isWin ? s.toLowerCase() : s);
+  const resolved = path.resolve(rawPath);
+
+  if (dataDir) {
+    const resolvedData = path.resolve(dataDir);
+    if (norm(resolved) === norm(resolvedData)) return '<DATA_DIR>';
+    if (isPathWithinDir(resolved, resolvedData, { platform: options.platform })) {
+      return path.join('<DATA_DIR>', path.relative(resolvedData, resolved));
+    }
+  }
+  if (homeDir) {
+    const resolvedHome = path.resolve(homeDir);
+    if (norm(resolved) === norm(resolvedHome)) return '<USER_HOME>';
+    if (isPathWithinDir(resolved, resolvedHome, { platform: options.platform })) {
+      return path.join('<USER_HOME>', path.relative(resolvedHome, resolved));
+    }
+  }
+  return resolved;
+}
+
+function isUncOrDevicePath(rawPath) {
+  if (typeof rawPath !== 'string') return true;
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes('\0')) return true;
+  return /^\\\\/.test(trimmed) || /^\/\//.test(trimmed);
+}
+
+function isPathWithinDir(targetPath, baseDir, options = {}) {
+  if (!targetPath || !baseDir || typeof targetPath !== 'string' || typeof baseDir !== 'string') {
+    return false;
+  }
+  const isWin = (options.platform || process.platform) === 'win32';
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(targetPath);
+  const cmpBase = isWin ? resolvedBase.toLowerCase() : resolvedBase;
+  const cmpTarget = isWin ? resolvedTarget.toLowerCase() : resolvedTarget;
+  const rel = path.relative(cmpBase, cmpTarget);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isAllowedRevealPath(targetPath, options = {}) {
+  if (typeof targetPath !== 'string') return false;
+  const trimmed = targetPath.trim();
+  if (!trimmed || trimmed.includes('\0') || isUncOrDevicePath(trimmed)) return false;
+
+  const resolved = path.resolve(trimmed);
+  const allowedDirs = Array.isArray(options.allowedDirs)
+    ? options.allowedDirs.filter((d) => typeof d === 'string' && d.trim())
+    : [DATA_DIR, os.tmpdir(), ...userPickedDirs].filter((d) => typeof d === 'string' && d.trim());
+
+  const withinAllowed = allowedDirs.some((dir) => isPathWithinDir(resolved, dir, options));
+  if (!withinAllowed) return false;
+
+  const checkExists = options.checkExists !== undefined ? Boolean(options.checkExists) : true;
+  if (checkExists) {
+    try {
+      if (!fs.existsSync(resolved)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isAllowedIpcSender(event, options = {}) {
+  const senderUrl = (event && event.senderFrame && typeof event.senderFrame.url === 'string')
+    ? event.senderFrame.url.trim()
+    : '';
+  if (!senderUrl) return false;
+  if (isAllowedAppUrl(senderUrl, options)) return true;
+  if (options.allowErrorPage) {
+    if (senderUrl === 'about:blank' || senderUrl.startsWith('data:text/html')) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function rotateLogIfNeeded(logFile, maxBytes = LOG_MAX_BYTES, maxBackups = LOG_MAX_BACKUPS) {
@@ -341,6 +438,7 @@ function handleUnexpectedBackendExit(detail, code, signal) {
   const payload = {
     source: 'backend',
     detail: safeDetail,
+    reason: safeDetail,
     code,
     signal: signal || null,
     logFile: LOG_FILE,
@@ -398,7 +496,7 @@ function startBackendProcess(port) {
     }
   }
 
-  appendLog(`Spawning backend: ${command} ${args.join(' ')} (cwd=${cwd})`);
+  appendLog(`Spawning backend: ${formatSafeLogPath(command)} (cwd=${formatSafeLogPath(cwd)})`);
   ensureDir(DATA_DIR);
 
   const proc = spawn(command, args, {
@@ -1085,41 +1183,73 @@ function createMainWindow() {
 // ---- Electron IPC & single-instance lifecycle ----
 
 function registerIpcHandlers() {
-  ipcMain.handle('deeplab:pickDirectory', async () => {
+  ipcMain.handle('deeplab:pickDirectory', async (event) => {
+    if (!isAllowedIpcSender(event)) {
+      appendLog('[ipc:blocked] deeplab:pickDirectory from unauthorized sender');
+      throw new Error('Unauthorized IPC sender');
+    }
     const win = mainWindow || BrowserWindow.getFocusedWindow();
     const res = await dialog.showOpenDialog(win, {
       properties: ['openDirectory', 'createDirectory'],
     });
-    return res.canceled ? null : res.filePaths[0] || null;
+    if (res.canceled || !res.filePaths[0]) return null;
+    const picked = path.resolve(res.filePaths[0]);
+    userPickedDirs.add(picked);
+    return picked;
   });
 
-  ipcMain.on('deeplab:revealPath', (_, targetPath) => {
-    if (typeof targetPath !== 'string') return;
-    const trimmed = targetPath.trim();
-    if (!trimmed || trimmed.includes('\0')) return;
-    shell.showItemInFolder(path.resolve(trimmed));
+  ipcMain.on('deeplab:revealPath', (event, targetPath) => {
+    if (!isAllowedIpcSender(event)) {
+      appendLog('[ipc:blocked] deeplab:revealPath from unauthorized sender');
+      return;
+    }
+    if (!isAllowedRevealPath(targetPath)) {
+      appendLog('[ipc:blocked] deeplab:revealPath rejected disallowed target path');
+      return;
+    }
+    shell.showItemInFolder(path.resolve(targetPath.trim()));
   });
 
-  ipcMain.handle('probelab:getRuntimeInfo', () => ({
-    platform: process.platform,
-    arch: process.arch,
-    appVersion: app.getVersion(),
-    isPackaged: app.isPackaged,
-    dataDir: DATA_DIR,
-    logFile: LOG_FILE,
-    backendUrl,
-    nativeSplashShown,
-  }));
+  ipcMain.handle('probelab:getRuntimeInfo', (event) => {
+    if (!isAllowedIpcSender(event)) {
+      appendLog('[ipc:blocked] probelab:getRuntimeInfo from unauthorized sender');
+      throw new Error('Unauthorized IPC sender');
+    }
+    return {
+      platform: process.platform,
+      arch: process.arch,
+      appVersion: app.getVersion(),
+      isPackaged: app.isPackaged,
+      dataDir: DATA_DIR,
+      logFile: LOG_FILE,
+      backendUrl,
+      nativeSplashShown,
+    };
+  });
 
-  ipcMain.handle('probelab:getSplashState', () => ({
-    nativeSplashShown,
-  }));
+  ipcMain.handle('probelab:getSplashState', (event) => {
+    if (!isAllowedIpcSender(event)) {
+      appendLog('[ipc:blocked] probelab:getSplashState from unauthorized sender');
+      throw new Error('Unauthorized IPC sender');
+    }
+    return {
+      nativeSplashShown,
+    };
+  });
 
-  ipcMain.handle('probelab:retryBackend', async () => {
+  ipcMain.handle('probelab:retryBackend', async (event) => {
+    if (!isAllowedIpcSender(event, { allowErrorPage: true })) {
+      appendLog('[ipc:blocked] probelab:retryBackend from unauthorized sender');
+      throw new Error('Unauthorized IPC sender');
+    }
     await bootBackendAndNavigate();
   });
 
-  ipcMain.on('probelab:openLogDir', () => {
+  ipcMain.on('probelab:openLogDir', (event) => {
+    if (!isAllowedIpcSender(event, { allowErrorPage: true })) {
+      appendLog('[ipc:blocked] probelab:openLogDir from unauthorized sender');
+      return;
+    }
     ensureDir(LOG_DIR);
     void shell.openPath(LOG_DIR);
   });
@@ -1142,7 +1272,7 @@ function bootstrapElectronApp() {
   });
 
   app.whenReady().then(async () => {
-    appendLog(`ProbeLab Desktop v${app.getVersion()} starting (packaged=${app.isPackaged}, dataDir=${DATA_DIR})`);
+    appendLog(`ProbeLab Desktop v${app.getVersion()} starting (packaged=${app.isPackaged}, dataDir=${formatSafeLogPath(DATA_DIR)})`);
     buildAppMenu();
     createMainWindow();
     await bootBackendAndNavigate();
@@ -1203,6 +1333,11 @@ module.exports = {
   rotateLogIfNeeded,
   isSafeExternalUrl,
   isAllowedAppUrl,
+  isUncOrDevicePath,
+  isPathWithinDir,
+  isAllowedRevealPath,
+  isAllowedIpcSender,
+  formatSafeLogPath,
   buildTargetUrlWithSplashFlag,
   stopProcessTreeGracefully,
 };

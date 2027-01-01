@@ -365,8 +365,25 @@ export interface ClaimEntailmentReport {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Reserved Stats & Publication Figure Types (Round 6 compatibility)
+// 3. Stats & Publication Figure Types (stats_engine.py / pub_figure.py / main.py)
 // ---------------------------------------------------------------------------
+
+export interface StatsSubTest {
+  t: number | null;
+  df: number | null;
+  p: number | null;
+  ci95: [number, number] | null;
+}
+
+export interface DeconvPeakSummary {
+  center: number;
+  fwhm: number;
+  height: number;
+  area: number;
+  eta?: number;
+  area_pct: number;
+  scherrer_nm?: number;
+}
 
 export interface StatsRunRequest {
   test_type: string;
@@ -375,11 +392,69 @@ export interface StatsRunRequest {
 }
 
 export interface StatsRunResult {
+  test?: string;
   test_type: string;
-  statistic?: number | null;
+  recommended?: 'Welch' | 'Student' | string;
+  student?: StatsSubTest;
+  welch?: StatsSubTest;
+  levene?: { W: number | null; p: number | null };
+  t?: number | null;
+  df?: number | null;
+  df1?: number | null;
+  df2?: number | null;
+  F?: number | null;
+  H?: number | null;
+  H_uncorrected?: number | null;
+  U?: number | null;
+  U1?: number | null;
+  U2?: number | null;
+  W_plus?: number | null;
+  W_minus?: number | null;
+  z?: number | null;
+  chi2?: number | null;
+  p?: number | null;
   p_value?: number | null;
+  statistic?: number | null;
   effect_size?: number | null;
+  mean?: number | null;
+  mean_diff?: number | null;
+  ci95?: [number, number] | null;
+  ci95_fisherz?: [number, number] | null;
   confidence_interval?: [number, number] | null;
+  cohens_d?: number | null;
+  cohens_dz?: number | null;
+  hedges_g?: number | null;
+  eta2?: number | null;
+  omega2?: number | null;
+  r?: number | null;
+  rho?: number | null;
+  p_method?: string;
+  r_rb?: number | null;
+  rank_biserial_r?: number | null;
+  cramers_v?: number | null;
+  min_expected?: number | null;
+  expected?: number[][];
+  odds_ratio?: number | null;
+  tie_correction?: number | null;
+  n?: number;
+  groups?: Array<{ n: number; mean: number; sd: number; sem: number }>;
+  posthoc_holm?: Array<{ pair: [number, number]; diff: number; p_raw: number; p_holm: number }>;
+  posthoc_tukey?: Array<{ pair: [number, number]; diff: number; q: number; p: number; hsd: number; significant: boolean }>;
+  posthoc_dunn?: Array<{ pair: [number, number]; z: number; p_raw: number; p_bonf: number }>;
+  coefficients?: Array<{ name: string; coef: number; se: number; t: number | null; p: number | null; ci95: [number, number] | null }>;
+  r2?: number | null;
+  r2_adj?: number | null;
+  rmse?: number | null;
+  mae?: number | null;
+  vif?: Array<number | null>;
+  durbin_watson?: number | null;
+  cooks_distance?: number[];
+  leverage?: number[];
+  residuals?: number[];
+  report_snippet_en?: string;
+  report_snippet_zh?: string;
+  reproduce_python?: string;
+  assumptions?: string[];
   summary?: string;
   details?: Record<string, unknown>;
   warnings?: string[];
@@ -393,20 +468,52 @@ export interface StatsFitRequest {
 }
 
 export interface StatsFitResult {
+  model?: string;
   model_type: string;
   params: Record<string, number>;
+  param_se?: Record<string, number | null>;
+  param_ci95?: Record<string, [number, number] | null>;
   r2?: number | null;
+  r2_adj?: number | null;
   rmse?: number | null;
   mae?: number | null;
-  y_fit?: number[];
-  residuals?: number[];
+  chi2_red?: number | null;
   aic?: number | null;
   bic?: number | null;
+  x_fit?: number[];
+  y_fit?: number[];
+  ci_lo?: number[];
+  ci_hi?: number[];
+  residuals?: number[];
+  converged?: boolean;
+  R_L?: number | null;
+  C0?: number | null;
+  Rs?: number | null;
+  Rct?: number | null;
+  center_x?: number | null;
+  center_y?: number | null;
+  radius?: number | null;
+  depression_angle_deg?: number | null;
+  peak_shape?: string;
+  n_peaks?: number;
+  baseline?: number[];
+  background_subtracted?: number[];
+  envelope?: number[];
+  components?: number[][];
+  peaks?: DeconvPeakSummary[];
+  scherrer?: number[];
+  report_snippet_en?: string;
+  report_snippet_zh?: string;
+  reproduce_python?: string;
+  assumptions?: string[];
+  warnings?: string[];
   details?: Record<string, unknown>;
 }
 
 export interface FigureSpec {
   figure_type: string;
+  preset?: string;
+  palette?: string;
   title?: string;
   x_label?: string;
   y_label?: string;
@@ -421,11 +528,23 @@ export interface FigureSpec {
 
 export interface FigureRenderResult {
   ok?: boolean;
+  error?: string;
   format: string;
+  preset?: string;
+  palette?: string;
+  width_mm?: number;
+  height_mm?: number;
+  dpi?: number;
   content?: string;
   data_url?: string;
   svg?: string;
+  svg_text?: string;
   png_base64?: string;
+  caption_suggestion?: string;
+  caption_en?: string;
+  caption_zh?: string;
+  matplotlib_script?: string;
+  data_summary?: Record<string, unknown>;
   path?: string;
   warnings?: string[];
   meta?: Record<string, unknown>;
@@ -433,11 +552,14 @@ export interface FigureRenderResult {
 
 export interface FigureSaveToPaperResult {
   ok: boolean;
+  error?: string;
   paper_id: string;
   figure_id?: string;
   label?: string;
   file_path?: string;
   latex_snippet?: string;
+  caption_zh?: string;
+  caption_en?: string;
   warnings?: string[];
 }
 
