@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronDown, Circle, CircleDashed, Pause, Play, Repeat2, Settings, Timer } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Circle, CircleDashed, Pause, Play, Repeat2, Settings, Timer } from 'lucide-react';
 import { api } from '../api';
 import { Scheduling, TaskTimeline, defaultPolicy, type Policy, type Work } from './Parallel';
 import { EvidenceInspectorDrawer } from './replication/EvidenceInspectorDrawer';
@@ -137,15 +137,18 @@ export function LoopProgress({ progress: p, cid, latest, parts, projectId, onOpe
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [inspectEv, setInspectEv] = useState<{ eid: string; el: HTMLElement | null } | null>(null);
   const running = p.status === 'running';
   const resume = latest && ['error','interrupted','paused'].includes(p.status || '');
   const diag = !running ? inlineDiagnosisBanner(p, parts) : null;
+
   useEffect(() => {
     if (!latest || (!running && !(p.wait_until && p.wait_until>Date.now()/1000))) return;
     const clock = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(clock);
   }, [running,latest,p.wait_until, !!p.wait_until && now/1000<p.wait_until]);
+
   async function control(action: 'pause'|'continue'|'resume') {
     setBusy(true);
     setError('');
@@ -156,100 +159,157 @@ export function LoopProgress({ progress: p, cid, latest, parts, projectId, onOpe
       setError(String(e));
     } finally { setBusy(false); }
   }
+
   const seconds = Math.floor(p.elapsed + (running ? Math.max(0,now/1000 - p.updated) : 0));
   const steps = p.mode === 'discovery' ? phases : phases.slice(1);
   const current = steps.findIndex(([key]) => key === p.phase);
   const finished = (key: string) => parts.some(part => part.type === 'agent_stage' && part.status === 'done'
     && part.id === `stage_${key}_${key === 'prepare' || key === 'plan' ? 1 : p.round}_`);
   const observations = parts.filter(part => part.evidence_id);
+  const hasExpandableDetails = Boolean(
+    p.document ||
+    p.backoffs?.length ||
+    p.parallel ||
+    p.reviews.length > 0 ||
+    p.criteria ||
+    p.guidance,
+  );
+
   return (
-    <section className="rounded-xl border p-3.5 space-y-3 text-xs dl-card" style={{ borderColor: 'var(--dl-border-strong)' }}>
-      <div className="flex gap-2 items-center flex-wrap">
-        <Repeat2 size={15} style={{ color: 'var(--dl-accent)' }}/>
-        <strong>{p.replication?'全文与实验复现':p.mode === 'master' ? '主从协作' : p.mode === 'loop' ? '迭代验证' : '自主探索'}</strong>
-        <span style={{ color: 'var(--dl-text-muted)' }}>第 {p.round} / {p.max_rounds} 轮</span>
-        <span className="ml-auto inline-flex gap-1 items-center" style={{ color: 'var(--dl-text-muted)' }}><Timer size={13}/>{Math.floor(seconds/60)} 分 {seconds%60} 秒</span>
-      </div>
-      <div className="flex gap-1.5">
-        {steps.map(([key,name], i) => <div key={key} className="flex-1 border-t-2 pt-2" style={{
-          borderColor: i === current ? 'var(--dl-accent)' : finished(key) ? 'var(--dl-status-ok)' : 'var(--dl-border-strong)',
-          color: i === current ? 'var(--dl-text)' : finished(key) ? 'var(--dl-text-secondary)' : 'var(--dl-text-muted)',
-        }}>
+    <section
+      data-testid="loop-progress-strip"
+      className="rounded-xl border px-3 py-2.5 space-y-2 text-[12px] dl-card"
+      style={{ borderColor: 'var(--dl-border)' }}
+    >
+      {/* Slim Top Phase Strip + Core Verdict */}
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+        <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: 'var(--dl-text)' }}>
+          <Repeat2 size={14} style={{ color: 'var(--dl-text-secondary)' }} />
+          <span>{p.replication ? '全文与实验复现' : p.mode === 'master' ? '主从协作' : p.mode === 'loop' ? '迭代验证' : '自主探索'}</span>
+        </span>
+
+        {/* Compact Inline Phase Pills */}
+        <div className="flex items-center gap-1 flex-wrap">
+          {steps.map(([key, name], i) => {
+            const isDone = finished(key);
+            const isCurrent = i === current;
+            return (
+              <span
+                key={key}
+                className="inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11.5px]"
+                style={{
+                  backgroundColor: isCurrent ? 'var(--dl-subtle)' : 'transparent',
+                  color: isCurrent ? 'var(--dl-text)' : isDone ? 'var(--dl-status-ok)' : 'var(--dl-text-muted)',
+                  fontWeight: isCurrent ? 500 : 400,
+                }}
+              >
+                {isDone ? (
+                  <Check size={11} />
+                ) : isCurrent && running ? (
+                  <CircleDashed className="animate-spin" size={11} />
+                ) : (
+                  <Circle size={8} />
+                )}
+                <span>{name}</span>
+              </span>
+            );
+          })}
+        </div>
+
+        <div className="ml-auto flex items-center gap-2 shrink-0 text-[11.5px] dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
+          <span>第 {p.round}/{p.max_rounds} 轮</span>
           <span className="inline-flex items-center gap-1">
-            {finished(key) ? <Check size={12}/> : i === current && running ? <CircleDashed className="animate-spin" size={12}/> : <Circle size={10}/>}{name}
+            <Timer size={12} />
+            {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
           </span>
-        </div>)}
+          {hasExpandableDetails && (
+            <button
+              type="button"
+              aria-expanded={detailsOpen}
+              onClick={() => setDetailsOpen((v) => !v)}
+              className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 transition hover:bg-[var(--dl-hover)]"
+              style={{ color: 'var(--dl-text-secondary)' }}
+            >
+              <span>{detailsOpen ? '收起明细' : '展开明细'}</span>
+              {detailsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            </button>
+          )}
+        </div>
       </div>
-      <div className="flex gap-2 items-center flex-wrap">
-        <strong style={{ color: p.verdict_status === 'discrepancy_rounding_explained' ? 'var(--dl-status-warn)' : p.status === 'completed' ? 'var(--dl-status-ok)' : running ? 'var(--dl-status-info)' : 'var(--dl-status-warn)' }}>{p.verdict_label || p.activity}</strong>
-        <span style={{ color: 'var(--dl-text-muted)' }}>调用 {p.calls}/{p.max_calls} · {observations.length} 条工具证据
-          {p.transport==='cpu'?' · 本机 CPU':p.transport==='json'?' · 非流式':p.transport==='stream'?' · 流式':''}</span>
+
+      {/* Core Verdict & Quick Actions Row */}
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[12px]">
+        <strong
+          style={{
+            color:
+              p.verdict_status === 'discrepancy_rounding_explained'
+                ? 'var(--dl-status-warn)'
+                : p.status === 'completed'
+                  ? 'var(--dl-status-ok)'
+                  : running
+                    ? 'var(--dl-status-info)'
+                    : 'var(--dl-status-warn)',
+          }}
+        >
+          {p.verdict_label || p.activity}
+        </strong>
+        <span className="text-[11.5px] dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
+          调用 {p.calls}/{p.max_calls} · {observations.length} 条工具证据
+          {p.reviews.length > 0 ? ` · ${p.reviews.length} 轮复核` : ''}
+          {p.transport === 'cpu' ? ' · 本机 CPU' : p.transport === 'json' ? ' · 非流式' : p.transport === 'stream' ? ' · 流式' : ''}
+        </span>
         {p.replication_audit_id && onOpenReplication && (
           <button
             type="button"
             onClick={() => onOpenReplication(p.replication_audit_id)}
-            className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border dl-status-info hover:opacity-85"
+            className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11.5px] dl-status-info hover:opacity-85"
           >
             打开复算追溯与核查包
           </button>
         )}
-        {latest && running && !['deliver','done'].includes(p.phase) &&
-          <button disabled={busy} onClick={() => control(p.pause_requested ? 'continue' : 'pause')}
-            className="ml-auto inline-flex items-center gap-1 px-2 py-1 border rounded-md hover:bg-[var(--dl-hover)]" style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}><Pause size={12}/>{p.pause_requested ? '取消暂停' : '阶段结束后暂停'}</button>}
+        {latest && running && !['deliver', 'done'].includes(p.phase) && (
+          <button
+            disabled={busy}
+            onClick={() => control(p.pause_requested ? 'continue' : 'pause')}
+            className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 border rounded-md text-[11.5px] hover:bg-[var(--dl-hover)]"
+            style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+          >
+            <Pause size={11} />
+            {p.pause_requested ? '取消暂停' : '阶段结束后暂停'}
+          </button>
+        )}
       </div>
-      {p.document&&<div className="rounded-lg px-3 py-2 space-y-2" style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-secondary)' }}>
-        <div>PDF 共 {p.document.pages} 页　提取 {p.document.characters.toLocaleString()} 个字符
-          {!!p.document.ocr_pages?.length&&<span className="ml-2" style={{ color: 'var(--dl-status-ok)' }}>OCR {p.document.ocr_pages.length} 页</span>}
-          {p.document.empty.length>0&&<span className="ml-2" style={{ color: 'var(--dl-status-warn)' }}>{p.document.empty.length} 页无文字</span>}</div>
-        {p.protocol_summary&&<details><summary className="cursor-pointer font-medium" style={{ color: 'var(--dl-status-info)' }}>自动提取的实验方案</summary><p className="whitespace-pre-wrap">{p.protocol_summary}</p></details>}
-        {p.scan_summary&&<details className="min-w-0"><summary className="cursor-pointer font-medium" style={{ color: 'var(--dl-status-ok)' }}>扫描识别 · 核对公式与数值表</summary>
-          <p className="whitespace-pre-wrap my-2" style={{ color: 'var(--dl-text-muted)' }}>{p.scan_summary.replace(/^## .+\n+/,'')}</p>
-          {p.scan_preview?.tables.map(t=><div key={t.csv} className="overflow-auto max-h-72 my-2">
-            <table className="w-full text-right tabular-nums"><caption className="text-left pb-2">第 {t.page} 页 · {t.csv} · {t.rows} 行 × {t.cols} 列（最多预览 15 行 × 12 列）</caption>
-              <thead><tr><th>行</th>{t.cells[0]?.map((_,i)=><th className="px-2" key={i}>c{i+1}</th>)}</tr></thead>
-              <tbody>{t.cells.map((row,i)=><tr key={i} className="border-t" style={{ borderColor: 'var(--dl-border)' }}><th>{i+1}</th>{row.map((cell,j)=><td key={j} className="p-1.5">{cell||<span style={{ color: 'var(--dl-status-warn)' }}>待核</span>}</td>)}</tr>)}</tbody>
-            </table></div>)}
-          {p.scan_preview?.formulas.map((f,i)=><div key={i} className="border-t py-2" style={{ borderColor: 'var(--dl-border)' }}>
-            第 {f.page} 页 · <span style={{ color: f.status==='same' ? 'var(--dl-status-ok)' : 'var(--dl-status-warn)' }}>{f.status==='same'?'两路一致，仍需核实':f.status==='disagree'?'两路有差异':'需核实'}</span>
-            <p className="py-1 break-all">{f.text}</p><code className="block rounded border p-2 break-all select-all" style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}>{f.latex||'未取得 LaTeX 结果'}</code>
-            {f.balanced===false&&f.latex&&<p style={{ color: 'var(--dl-status-warn)' }}>分组符号不完整或结果过长，请核实原图。</p>}
-            {f.consistent&&<p className="mt-1" style={{ color: 'var(--dl-status-ok)' }}>原图与去边识别一致</p>}
-            {f.alternative&&<details><summary className="cursor-pointer mt-1" style={{ color: 'var(--dl-status-info)' }}>查看去边识别候选</summary><code className="block rounded border p-2 break-all select-all" style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}>{f.alternative}</code></details>}
-          </div>)}
-        </details>}
-        {Object.values(p.training_runs||{}).map(({result:r},idx)=>r&&<div key={idx} className="border-t pt-2" style={{ borderColor: 'var(--dl-border)' }}>
-          <p>{r.gpu||r.device} · 种子 {r.trials[0].seed} · {r.metric}</p>
-          {r.trials[0].scores.map(s=><div key={s.model} className="grid grid-cols-3 items-center">
-            <span>{({mlp:'单隐层 MLP',resnet:'残差网络',transformer:'Transformer',linear:'线性模型',imagecnn:'残差 CNN',textcnn:'TextCNN'} as Record<string,string>)[s.model]||s.model}</span>
-            <strong className="tabular-nums" style={{ color: 'var(--dl-status-ok)' }}>{s.value.toFixed(4)}{r.metric==='accuracy_pct'?'%':''}</strong>
-            <span>{s.macro_f1!=null?'Macro F1 '+s.macro_f1.toFixed(4):s.mae!=null?'MAE '+s.mae.toFixed(4):'损失 '+s.loss[s.loss.length-1][1].toFixed(4)}</span>
-          </div>)}</div>)}
-        {p.document.windows.length>0&&<details><summary className="cursor-pointer" style={{ color: 'var(--dl-status-info)' }}>原文定位 {p.document.exact_pages?.length?'· 完整短语在第 '+p.document.exact_pages.join('、')+' 页':''}</summary>
-          {p.document.windows.map(w=><div className="mt-2 leading-5 break-words" style={{ color: 'var(--dl-text-muted)' }} key={w.page}>第 {w.page} 页　{w.text}</div>)}</details>}
-        {p.comparison&&<div className="grid grid-cols-3 gap-2 tabular-nums border-t pt-2" style={{ borderColor: 'var(--dl-border)' }}>
-          <div>论文目标<p className="text-base font-semibold" style={{ color: 'var(--dl-text)' }}>{p.comparison.target}{p.comparison.percent||p.comparison.separate_rounding!=null?'%':''}</p></div>
-          <div>直接复算<p className="text-base font-semibold" style={{ color: p.comparison.matches_printed ? 'var(--dl-status-ok)' : 'var(--dl-status-warn)' }}>{+p.comparison.observed.toFixed(6)}{p.comparison.percent||p.comparison.separate_rounding!=null?'%':''}</p></div>
-          <div>算法间差值<p className="text-base">{p.comparison.method_difference.toExponential(1)}</p></div>
-        </div>}
-        {p.comparison&&!p.comparison.matches_printed&&<p style={{ color: 'var(--dl-status-warn)' }}>直接舍入为 {p.comparison.rounded}{p.comparison.separate_rounding!=null?'%，分项舍入再求和为 '+p.comparison.separate_rounding+'%。':'。'}请核对原文口径。</p>}
-        {p.routes?.map((line,i)=><p style={{ color: 'var(--dl-text-muted)' }} key={i}>{line}</p>)}
-      </div>}
-      {!!p.wait_until&&p.wait_until*1000>now&&<div style={{ color: 'var(--dl-status-warn)' }} role="status">
-        下次模型请求最早于 {new Date(p.wait_until*1000).toLocaleTimeString('zh-CN')} {running?' · 还需 '+Math.ceil(p.wait_until-now/1000)+' 秒':''}
-      </div>}
-      {!!p.backoffs?.length&&<details style={{ color: 'var(--dl-status-warn)' }}>
-        <summary className="cursor-pointer">模型退避记录 · {p.backoffs.length} 次</summary>
-        {p.backoffs.map((b,i)=><p key={i}>{phases.find(a=>a[0]===b.phase)?.[1]} · 第 {b.attempt} 次 · {b.code==='429'?'HTTP 429 限流':b.code}
-          {b.category&&throttleLabels[b.category]?' · '+throttleLabels[b.category]:''}
-          {b.retry_after?' · 接口建议等待 '+b.retry_after+' 秒':''} · 等待至 {new Date(b.until*1000).toLocaleTimeString('zh-CN')}</p>)}
-      </details>}
-      <details style={{ color: 'var(--dl-text-muted)' }}>
-        <summary className="cursor-pointer">验收标准 · {p.model}</summary>
-        <p className="pt-2">只读复核 · {p.review_model || p.model}</p>
-        <p className="whitespace-pre-wrap pt-2">{p.criteria}</p>
-        {p.guidance && <p className="pt-1">补充意见　{p.guidance}</p>}
-      </details>
-      {p.parallel && <TaskTimeline parts={parts} now={now} round={p.round} count={p.parallelism} graph={p.graph||[]}/>}
+
+      {/* Live Backoff / Wait Indicator (always visible when actively waiting) */}
+      {!!p.wait_until && p.wait_until * 1000 > now && (
+        <div className="text-[11.5px]" style={{ color: 'var(--dl-status-warn)' }} role="status">
+          下次模型请求最早于 {new Date(p.wait_until * 1000).toLocaleTimeString('zh-CN')}{' '}
+          {running ? ` · 还需 ${Math.ceil(p.wait_until - now / 1000)} 秒` : ''}
+        </div>
+      )}
+
+      {/* Compact Numeric Comparison Summary (always visible when present, 1 line) */}
+      {p.comparison && (
+        <div
+          className="rounded-lg px-2.5 py-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] dl-tabular"
+          style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-secondary)' }}
+        >
+          <span>
+            论文目标 <strong style={{ color: 'var(--dl-text)' }}>{p.comparison.target}{p.comparison.percent || p.comparison.separate_rounding != null ? '%' : ''}</strong>
+          </span>
+          <span>
+            直接复算 <strong style={{ color: p.comparison.matches_printed ? 'var(--dl-status-ok)' : 'var(--dl-status-warn)' }}>{+p.comparison.observed.toFixed(6)}{p.comparison.percent || p.comparison.separate_rounding != null ? '%' : ''}</strong>
+          </span>
+          <span>差值 {p.comparison.method_difference.toExponential(1)}</span>
+          {!p.comparison.matches_printed && (
+            <span style={{ color: 'var(--dl-status-warn)' }}>
+              直接舍入 {p.comparison.rounded}{p.comparison.separate_rounding != null ? `%，分项舍入 ${p.comparison.separate_rounding}%` : ''}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Inline Diagnosis Banner (always visible when tripped) */}
       {diag && (
         <div
           data-testid="loop-inline-diagnosis"
@@ -273,31 +333,129 @@ export function LoopProgress({ progress: p, cid, latest, parts, projectId, onOpe
           )}
         </div>
       )}
-      {p.reviews.map(r => <details className="border-t pt-2" style={{ borderColor: 'var(--dl-border)' }} key={r.round}>
-        <summary className="cursor-pointer flex items-center gap-2 flex-wrap">
-          <ChevronDown size={13}/>第 {r.round} 轮
-          <span style={{ color: r.verdict === 'PASS' ? 'var(--dl-status-ok)' : 'var(--dl-status-warn)' }}>{verdictNames[r.verdict] || r.verdict}</span>
-          <span style={{ color: 'var(--dl-text-muted)' }}>{r.evidence.join(' · ') || '无引用'}</span>
-        </summary>
-        <p className="whitespace-pre-wrap leading-5 pt-2" style={{ color: 'var(--dl-text-secondary)' }}>{r.note}</p>
-        {r.checks?.map((c,i)=><div key={i} className="pt-2 flex flex-wrap items-center gap-1.5" style={{ color: 'var(--dl-text-muted)' }}>
-          <span>{i+1}. {c.item} · [{verdictNames[c.verdict] || c.verdict}]</span>
-          {c.evidence.map((eid) =>
-            projectId ? (
-              <button
-                key={`${i}-${eid}`}
-                type="button"
-                onClick={(e) => setInspectEv({ eid, el: e.currentTarget })}
-                className="rounded-[5px] border px-1.5 py-0.5 font-mono text-[11.5px] dl-status-info hover:opacity-85"
-              >
-                [{eid}]
-              </button>
-            ) : (
-              <span key={`${i}-${eid}`} className="font-mono">[{eid}]</span>
-            )
+
+      {/* Collapsible Detailed Process, Document Scan, Reviews & Parallel Timeline */}
+      {detailsOpen && (
+        <div className="border-t pt-2.5 space-y-2.5" style={{ borderColor: 'var(--dl-border-soft)' }}>
+          {p.document && (
+            <div className="rounded-lg px-3 py-2 space-y-2" style={{ backgroundColor: 'var(--dl-wash-bg)', color: 'var(--dl-text-secondary)' }}>
+              <div>
+                PDF 共 {p.document.pages} 页　提取 {p.document.characters.toLocaleString()} 个字符
+                {!!p.document.ocr_pages?.length && <span className="ml-2" style={{ color: 'var(--dl-status-ok)' }}>OCR {p.document.ocr_pages.length} 页</span>}
+                {p.document.empty.length > 0 && <span className="ml-2" style={{ color: 'var(--dl-status-warn)' }}>{p.document.empty.length} 页无文字</span>}
+              </div>
+              {p.protocol_summary && (
+                <details>
+                  <summary className="cursor-pointer font-medium" style={{ color: 'var(--dl-status-info)' }}>自动提取的实验方案</summary>
+                  <p className="whitespace-pre-wrap mt-1">{p.protocol_summary}</p>
+                </details>
+              )}
+              {p.scan_summary && (
+                <details className="min-w-0">
+                  <summary className="cursor-pointer font-medium" style={{ color: 'var(--dl-status-ok)' }}>扫描识别 · 核对公式与数值表</summary>
+                  <p className="whitespace-pre-wrap my-2" style={{ color: 'var(--dl-text-muted)' }}>{p.scan_summary.replace(/^## .+\n+/, '')}</p>
+                  {p.scan_preview?.tables.map((t) => (
+                    <div key={t.csv} className="overflow-auto max-h-72 my-2">
+                      <table className="w-full text-right tabular-nums">
+                        <caption className="text-left pb-2">第 {t.page} 页 · {t.csv} · {t.rows} 行 × {t.cols} 列（最多预览 15 行 × 12 列）</caption>
+                        <thead><tr><th>行</th>{t.cells[0]?.map((_, i) => <th className="px-2" key={i}>c{i + 1}</th>)}</tr></thead>
+                        <tbody>{t.cells.map((row, i) => <tr key={i} className="border-t" style={{ borderColor: 'var(--dl-border)' }}><th>{i + 1}</th>{row.map((cell, j) => <td key={j} className="p-1.5">{cell || <span style={{ color: 'var(--dl-status-warn)' }}>待核</span>}</td>)}</tr>)}</tbody>
+                      </table>
+                    </div>
+                  ))}
+                  {p.scan_preview?.formulas.map((f, i) => (
+                    <div key={i} className="border-t py-2" style={{ borderColor: 'var(--dl-border)' }}>
+                      第 {f.page} 页 · <span style={{ color: f.status === 'same' ? 'var(--dl-status-ok)' : 'var(--dl-status-warn)' }}>{f.status === 'same' ? '两路一致，仍需核实' : f.status === 'disagree' ? '两路有差异' : '需核实'}</span>
+                      <p className="py-1 break-all">{f.text}</p>
+                      <code className="block rounded border p-2 break-all select-all" style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}>{f.latex || '未取得 LaTeX 结果'}</code>
+                      {f.balanced === false && f.latex && <p style={{ color: 'var(--dl-status-warn)' }}>分组符号不完整或结果过长，请核实原图。</p>}
+                      {f.consistent && <p className="mt-1" style={{ color: 'var(--dl-status-ok)' }}>原图与去边识别一致</p>}
+                      {f.alternative && (
+                        <details>
+                          <summary className="cursor-pointer mt-1" style={{ color: 'var(--dl-status-info)' }}>查看去边识别候选</summary>
+                          <code className="block rounded border p-2 break-all select-all" style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}>{f.alternative}</code>
+                        </details>
+                      )}
+                    </div>
+                  ))}
+                </details>
+              )}
+              {Object.values(p.training_runs || {}).map(({ result: r }, idx) => r && (
+                <div key={idx} className="border-t pt-2" style={{ borderColor: 'var(--dl-border)' }}>
+                  <p>{r.gpu || r.device} · 种子 {r.trials[0].seed} · {r.metric}</p>
+                  {r.trials[0].scores.map((s) => (
+                    <div key={s.model} className="grid grid-cols-3 items-center">
+                      <span>{({ mlp: '单隐层 MLP', resnet: '残差网络', transformer: 'Transformer', linear: '线性模型', imagecnn: '残差 CNN', textcnn: 'TextCNN' } as Record<string, string>)[s.model] || s.model}</span>
+                      <strong className="tabular-nums" style={{ color: 'var(--dl-status-ok)' }}>{s.value.toFixed(4)}{r.metric === 'accuracy_pct' ? '%' : ''}</strong>
+                      <span>{s.macro_f1 != null ? 'Macro F1 ' + s.macro_f1.toFixed(4) : s.mae != null ? 'MAE ' + s.mae.toFixed(4) : '损失 ' + s.loss[s.loss.length - 1][1].toFixed(4)}</span>
+                    </div>
+                  ))}
+                </div>
+              ))}
+              {p.document.windows.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer" style={{ color: 'var(--dl-status-info)' }}>原文定位 {p.document.exact_pages?.length ? '· 完整短语在第 ' + p.document.exact_pages.join('、') + ' 页' : ''}</summary>
+                  {p.document.windows.map((w) => <div className="mt-2 leading-5 break-words" style={{ color: 'var(--dl-text-muted)' }} key={w.page}>第 {w.page} 页　{w.text}</div>)}
+                </details>
+              )}
+              {p.routes?.map((line, i) => <p style={{ color: 'var(--dl-text-muted)' }} key={i}>{line}</p>)}
+            </div>
           )}
-        </div>)}
-      </details>)}
+
+          {!!p.backoffs?.length && (
+            <details style={{ color: 'var(--dl-status-warn)' }}>
+              <summary className="cursor-pointer">模型退避记录 · {p.backoffs.length} 次</summary>
+              {p.backoffs.map((b, i) => (
+                <p key={i}>
+                  {phases.find((a) => a[0] === b.phase)?.[1]} · 第 {b.attempt} 次 · {b.code === '429' ? 'HTTP 429 限流' : b.code}
+                  {b.category && throttleLabels[b.category] ? ' · ' + throttleLabels[b.category] : ''}
+                  {b.retry_after ? ' · 接口建议等待 ' + b.retry_after + ' 秒' : ''} · 等待至 {new Date(b.until * 1000).toLocaleTimeString('zh-CN')}
+                </p>
+              ))}
+            </details>
+          )}
+
+          <details style={{ color: 'var(--dl-text-muted)' }}>
+            <summary className="cursor-pointer">验收标准 · {p.model}</summary>
+            <p className="pt-2">只读复核 · {p.review_model || p.model}</p>
+            <p className="whitespace-pre-wrap pt-2">{p.criteria}</p>
+            {p.guidance && <p className="pt-1">补充意见　{p.guidance}</p>}
+          </details>
+
+          {p.parallel && <TaskTimeline parts={parts} now={now} round={p.round} count={p.parallelism} graph={p.graph || []} />}
+
+          {p.reviews.map((r) => (
+            <details className="border-t pt-2" style={{ borderColor: 'var(--dl-border-soft)' }} key={r.round}>
+              <summary className="cursor-pointer flex items-center gap-2 flex-wrap">
+                <ChevronDown size={13} />第 {r.round} 轮
+                <span style={{ color: r.verdict === 'PASS' ? 'var(--dl-status-ok)' : 'var(--dl-status-warn)' }}>{verdictNames[r.verdict] || r.verdict}</span>
+                <span style={{ color: 'var(--dl-text-muted)' }}>{r.evidence.join(' · ') || '无引用'}</span>
+              </summary>
+              <p className="whitespace-pre-wrap leading-5 pt-2" style={{ color: 'var(--dl-text-secondary)' }}>{r.note}</p>
+              {r.checks?.map((c, i) => (
+                <div key={i} className="pt-2 flex flex-wrap items-center gap-1.5" style={{ color: 'var(--dl-text-muted)' }}>
+                  <span>{i + 1}. {c.item} · [{verdictNames[c.verdict] || c.verdict}]</span>
+                  {c.evidence.map((eid) =>
+                    projectId ? (
+                      <button
+                        key={`${i}-${eid}`}
+                        type="button"
+                        onClick={(e) => setInspectEv({ eid, el: e.currentTarget })}
+                        className="rounded-[5px] border px-1.5 py-0.5 font-mono text-[11.5px] dl-status-info hover:opacity-85"
+                      >
+                        [{eid}]
+                      </button>
+                    ) : (
+                      <span key={`${i}-${eid}`} className="font-mono">[{eid}]</span>
+                    ),
+                  )}
+                </div>
+              ))}
+            </details>
+          ))}
+        </div>
+      )}
+
       {inspectEv && projectId && (
         <EvidenceInspectorDrawer
           projectId={projectId}
@@ -308,13 +466,32 @@ export function LoopProgress({ progress: p, cid, latest, parts, projectId, onOpe
           onClose={() => setInspectEv(null)}
         />
       )}
-      {resume && <div className="space-y-2">
-        {p.status !== 'paused' && <p style={{ color: 'var(--dl-status-warn)' }}>恢复会重新执行未完成的阶段。请先检查该阶段可能已写入的文件。命令需要再次确认。</p>}
-        {p.replication?<p>继续时会核对 PDF 和数据版本。调整指标请新建复现任务。</p>:<textarea rows={2} value={note} onChange={e => setNote(e.target.value)} maxLength={1500}
-          placeholder="可给下一阶段补充意见或调整研究方向" className="w-full rounded-lg p-2 border outline-none" style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}/>}
-        <button className="px-3 py-1.5 rounded-lg inline-flex gap-1 items-center dl-btn-primary font-medium" disabled={busy}
-          onClick={() => control('resume')}><Play size={13}/>继续研究</button>
-      </div>}
+
+      {resume && (
+        <div className="space-y-2 border-t pt-2" style={{ borderColor: 'var(--dl-border-soft)' }}>
+          {p.status !== 'paused' && <p style={{ color: 'var(--dl-status-warn)' }}>恢复会重新执行未完成的阶段。请先检查该阶段可能已写入的文件。命令需要再次确认。</p>}
+          {p.replication ? (
+            <p>继续时会核对 PDF 和数据版本。调整指标请新建复现任务。</p>
+          ) : (
+            <textarea
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              maxLength={1500}
+              placeholder="可给下一阶段补充意见或调整研究方向"
+              className="w-full rounded-lg p-2 border outline-none"
+              style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+            />
+          )}
+          <button
+            className="px-3 py-1.5 rounded-lg inline-flex gap-1 items-center dl-btn-primary font-medium"
+            disabled={busy}
+            onClick={() => control('resume')}
+          >
+            <Play size={13} />继续研究
+          </button>
+        </div>
+      )}
       {error && <span style={{ color: 'var(--dl-status-err)' }}>{error}</span>}
     </section>
   );
