@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
 import os
@@ -21,7 +21,7 @@ from .agents.llm_client import list_models, test_connection
 from .agents.paper_studio import DISCIPLINES, list_venues
 from .agents.pipelines import CASE_GALLERY, NOVIX_FIVE_AGENTS, WORKFLOW_MODES
 from .agents.runtime import execute_conversation_turn, resume_research
-from .agents import background, brainstorm, cli_agents, council, discovery, exploration, harness, infra, literature, lit_library, mcp_manager, missions, orchestrator, paper_audit, paper_studio, plan_weave, privacy, project_hub, replication, replication_audit, replication_research, research_diagnostics
+from .agents import background, brainstorm, cli_agents, council, discovery, exploration, harness, hypothesis_engine, infra, literature, lit_library, mcp_manager, missions, orchestrator, paper_audit, paper_studio, plan_weave, privacy, project_hub, replication, replication_audit, replication_research, research_diagnostics
 from .agents.tools import ToolExecutor
 from .config import (
     APP_ROOT,
@@ -147,6 +147,8 @@ def api_meta() -> dict[str, Any]:
     return {
         "capabilities": {
             "literature_library": True,
+            "hypothesis_engine": True,
+            "precedent_check": True,
         },
         "workflow_modes": WORKFLOW_MODES,
         "case_gallery": CASE_GALLERY,
@@ -769,6 +771,144 @@ def api_library_bibtex(project_id: str, format: str = "bib") -> Any:
         media_type="application/x-bibtex; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="library.bib"'},
     )
+
+
+@app.get("/api/projects/{project_id}/library/hypotheses")
+def api_library_list_hypotheses(
+    project_id: str,
+    status: str | None = None,
+    limit: int = 100,
+) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    hypotheses = storage.list_research_hypotheses(project_id, status=status, limit=limit)
+    return {"hypotheses": hypotheses, "total": len(hypotheses)}
+
+
+@app.post("/api/projects/{project_id}/library/hypotheses/generate")
+async def api_library_generate_hypotheses(
+    project_id: str,
+    req: dict[str, Any] = Body(default_factory=dict),
+) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    try:
+        return await hypothesis_engine.generate_hypotheses(
+            project_id,
+            topic=str(req.get("topic") or "").strip(),
+            focus=str(req.get("focus") or "").strip(),
+            paper_ids=req.get("paper_ids") if isinstance(req.get("paper_ids"), list) else None,
+            count=int(req.get("count") or 3),
+            run_precedent_check=bool(req.get("run_precedent_check", True)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/library/hypotheses/pairwise-review")
+async def api_library_pairwise_review_hypotheses(
+    project_id: str,
+    req: dict[str, Any] = Body(default_factory=dict),
+) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    raw_ids = req.get("hypothesis_ids")
+    hypothesis_ids = [str(item) for item in raw_ids] if isinstance(raw_ids, list) else []
+    raw_profiles = req.get("profile_ids")
+    profile_ids = [str(item) for item in raw_profiles] if isinstance(raw_profiles, list) else None
+    try:
+        return await hypothesis_engine.pairwise_review_hypotheses(
+            project_id,
+            hypothesis_ids=hypothesis_ids,
+            profile_ids=profile_ids,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/projects/{project_id}/library/hypotheses/{hypothesis_id}")
+def api_library_update_hypothesis(
+    project_id: str,
+    hypothesis_id: str,
+    req: dict[str, Any] = Body(default_factory=dict),
+) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    if not storage.get_research_hypothesis(project_id, hypothesis_id):
+        raise HTTPException(status_code=404, detail="找不到该项目假说卡。")
+    patch_fields = {
+        k: v
+        for k, v in (req or {}).items()
+        if k
+        in {
+            "title",
+            "gap_summary",
+            "hypothesis_statement",
+            "mechanism_rationale",
+            "status",
+            "feasibility",
+            "falsification_test",
+            "novelty_verdict",
+        }
+    }
+    try:
+        updated = storage.update_research_hypothesis(project_id, hypothesis_id, **patch_fields)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not updated:
+        raise HTTPException(status_code=404, detail="找不到该项目假说卡。")
+    return {"ok": True, "hypothesis": updated}
+
+
+@app.delete("/api/projects/{project_id}/library/hypotheses/{hypothesis_id}")
+def api_library_delete_hypothesis(project_id: str, hypothesis_id: str) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    deleted = storage.delete_research_hypothesis(project_id, hypothesis_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="找不到该项目假说卡。")
+    return {"deleted": True, "hypothesis_id": hypothesis_id}
+
+
+@app.post("/api/projects/{project_id}/library/hypotheses/{hypothesis_id}/handoff-prompt")
+def api_library_hypothesis_handoff_prompt(project_id: str, hypothesis_id: str) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    hyp = storage.get_research_hypothesis(project_id, hypothesis_id)
+    if not hyp:
+        raise HTTPException(status_code=404, detail="找不到该项目假说卡。")
+    return {
+        "ok": True,
+        "hypothesis_id": hypothesis_id,
+        "prompt": hypothesis_engine.build_experiment_handoff_prompt(hyp),
+        "workflow_mode": "ideation",
+    }
+
+
+@app.post("/api/projects/{project_id}/library/precedent-check")
+async def api_library_precedent_check(
+    project_id: str,
+    req: dict[str, Any] = Body(default_factory=dict),
+) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    idea_text = str(req.get("idea_text") or req.get("idea") or req.get("hypothesis_statement") or "").strip()
+    sources = req.get("sources") if isinstance(req.get("sources"), list) else None
+    try:
+        return await hypothesis_engine.run_standalone_precedent_check(
+            project_id,
+            idea_text=idea_text,
+            title=str(req.get("title") or "").strip(),
+            hypothesis_id=str(req.get("hypothesis_id") or "").strip(),
+            sources=sources,
+            limit=int(req.get("limit") or 8),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/projects/{project_id}/library/precedent-checks")
+def api_library_list_precedent_checks(
+    project_id: str,
+    hypothesis_id: str | None = None,
+    limit: int = 50,
+) -> dict[str, Any]:
+    _library_project_or_404(project_id)
+    checks = storage.list_precedent_checks(project_id, hypothesis_id=hypothesis_id, limit=limit)
+    return {"checks": checks, "total": len(checks)}
 
 
 # ---- Conversations & Messages ----

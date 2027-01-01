@@ -600,6 +600,50 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_literature_matrices_project
                 ON literature_matrices(project_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS research_hypotheses (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                gap_summary TEXT DEFAULT '',
+                hypothesis_statement TEXT NOT NULL,
+                mechanism_rationale TEXT DEFAULT '',
+                evidence_anchors_json TEXT DEFAULT '[]',
+                novelty_verdict TEXT DEFAULT 'unchecked',
+                precedent_check_json TEXT DEFAULT 'null',
+                feasibility_json TEXT DEFAULT '{}',
+                falsification_test_json TEXT DEFAULT '{}',
+                review_history_json TEXT DEFAULT '[]',
+                pairwise_wins INTEGER DEFAULT 0,
+                pairwise_losses INTEGER DEFAULT 0,
+                status TEXT DEFAULT 'draft',
+                source_mode TEXT DEFAULT 'llm_library_grounded',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_research_hypotheses_project
+                ON research_hypotheses(project_id, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS precedent_checks (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                hypothesis_id TEXT DEFAULT '',
+                idea_text TEXT NOT NULL,
+                title TEXT DEFAULT '',
+                novelty_verdict TEXT NOT NULL,
+                verdict_label TEXT DEFAULT '',
+                queries_json TEXT DEFAULT '[]',
+                precedents_json TEXT DEFAULT '[]',
+                summary_json TEXT DEFAULT '{}',
+                mode TEXT DEFAULT 'deterministic_retrieval',
+                created_at REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_precedent_checks_project
+                ON precedent_checks(project_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_precedent_checks_hypothesis
+                ON precedent_checks(project_id, hypothesis_id, created_at DESC);
             """
         )
         _ensure_literature_fts(conn)
@@ -4446,3 +4490,336 @@ def list_literature_matrices(project_id: str, limit: int = 50) -> list[dict[str,
             (project_id, max(1, min(200, int(limit)))),
         ).fetchall()
         return [_matrix_dict(row) for row in rows]
+
+
+# ---- Round 3: Falsifiable Hypotheses & Precedent Checks ----
+
+_HYPOTHESIS_STATUSES = {
+    "draft",
+    "shortlisted",
+    "reviewing",
+    "approved",
+    "testing",
+    "promoted",
+    "validated",
+    "rejected",
+    "archived",
+}
+
+
+def _json_nullable_object(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped or stripped.lower() == "null":
+            return "null"
+        try:
+            parsed = json.loads(stripped)
+        except (TypeError, ValueError):
+            return "null"
+        return json.dumps(parsed, ensure_ascii=False) if isinstance(parsed, dict) else "null"
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
+    return "null"
+
+
+def _hypothesis_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if not row:
+        return None
+    item = dict(row)
+    anchors = _decode_json(item.pop("evidence_anchors_json", "[]") or "[]", [])
+    item["evidence_anchors"] = anchors if isinstance(anchors, list) else []
+    precedent_check = _decode_json(item.pop("precedent_check_json", "null") or "null", None)
+    item["precedent_check"] = precedent_check if isinstance(precedent_check, dict) else None
+    feasibility = _decode_json(item.pop("feasibility_json", "{}") or "{}", {})
+    item["feasibility"] = feasibility if isinstance(feasibility, dict) else {}
+    falsification = _decode_json(item.pop("falsification_test_json", "{}") or "{}", {})
+    item["falsification_test"] = falsification if isinstance(falsification, dict) else {}
+    review_history = _decode_json(item.pop("review_history_json", "[]") or "[]", [])
+    item["review_history"] = review_history if isinstance(review_history, list) else []
+    item["pairwise_wins"] = max(0, int(item.get("pairwise_wins") or 0))
+    item["pairwise_losses"] = max(0, int(item.get("pairwise_losses") or 0))
+    return item
+
+
+def _precedent_check_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if not row:
+        return None
+    item = dict(row)
+    queries = _decode_json(item.pop("queries_json", "[]") or "[]", [])
+    item["queries"] = queries if isinstance(queries, list) else []
+    precedents = _decode_json(item.pop("precedents_json", "[]") or "[]", [])
+    item["precedents"] = precedents if isinstance(precedents, list) else []
+    summary = _decode_json(item.pop("summary_json", "{}") or "{}", {})
+    item["summary"] = summary if isinstance(summary, dict) else {}
+    return item
+
+
+def create_research_hypothesis(
+    project_id: str,
+    data: dict[str, Any] | None = None,
+    **fields: Any,
+) -> dict[str, Any]:
+    payload = {**(data or {}), **fields}
+    statement = str(payload.get("hypothesis_statement") or "").strip()[:4000]
+    if not statement:
+        raise ValueError("假说陈述 hypothesis_statement 不能为空。")
+    title = str(payload.get("title") or "").strip()[:300] or statement[:80]
+    status = str(payload.get("status") or "draft").strip() or "draft"
+    if status not in _HYPOTHESIS_STATUSES:
+        raise ValueError(f"不支持的假说状态：{status}")
+    hid = str(payload.get("id") or f"hyp_{uuid.uuid4().hex[:12]}").strip()
+    now = _now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO research_hypotheses
+            (id, project_id, title, gap_summary, hypothesis_statement, mechanism_rationale,
+             evidence_anchors_json, novelty_verdict, precedent_check_json, feasibility_json,
+             falsification_test_json, review_history_json, pairwise_wins, pairwise_losses,
+             status, source_mode, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                hid,
+                project_id,
+                title,
+                str(payload.get("gap_summary") or "").strip()[:3000],
+                statement,
+                str(payload.get("mechanism_rationale") or "").strip()[:4000],
+                _json_list(payload.get("evidence_anchors", payload.get("evidence_anchors_json", []))),
+                str(payload.get("novelty_verdict") or "unchecked").strip()[:64] or "unchecked",
+                _json_nullable_object(payload.get("precedent_check", payload.get("precedent_check_json"))),
+                _json_object(payload.get("feasibility", payload.get("feasibility_json", {}))),
+                _json_object(payload.get("falsification_test", payload.get("falsification_test_json", {}))),
+                _json_list(payload.get("review_history", payload.get("review_history_json", []))),
+                max(0, int(payload.get("pairwise_wins") or 0)),
+                max(0, int(payload.get("pairwise_losses") or 0)),
+                status,
+                str(payload.get("source_mode") or "llm_library_grounded").strip()[:80] or "llm_library_grounded",
+                now,
+                now,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM research_hypotheses WHERE project_id = ? AND id = ?",
+            (project_id, hid),
+        ).fetchone()
+        return _hypothesis_dict(row)  # type: ignore[return-value]
+
+
+def get_research_hypothesis(project_id: str, hypothesis_id: str | None = None) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        if hypothesis_id is None:
+            row = conn.execute(
+                "SELECT * FROM research_hypotheses WHERE id = ?",
+                (project_id,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM research_hypotheses WHERE project_id = ? AND id = ?",
+                (project_id, hypothesis_id),
+            ).fetchone()
+        return _hypothesis_dict(row)
+
+
+def list_research_hypotheses(
+    project_id: str,
+    *,
+    status: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    safe_limit = max(1, min(500, int(limit)))
+    with get_conn() as conn:
+        if status and status != "all":
+            rows = conn.execute(
+                """
+                SELECT * FROM research_hypotheses
+                WHERE project_id = ? AND status = ?
+                ORDER BY updated_at DESC, created_at DESC LIMIT ?
+                """,
+                (project_id, status, safe_limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM research_hypotheses
+                WHERE project_id = ?
+                ORDER BY updated_at DESC, created_at DESC LIMIT ?
+                """,
+                (project_id, safe_limit),
+            ).fetchall()
+        return [_hypothesis_dict(row) for row in rows if row is not None]
+
+
+def update_research_hypothesis(
+    project_id: str,
+    hypothesis_id: str,
+    **fields: Any,
+) -> dict[str, Any] | None:
+    allowed = {
+        "title",
+        "gap_summary",
+        "hypothesis_statement",
+        "mechanism_rationale",
+        "evidence_anchors",
+        "novelty_verdict",
+        "precedent_check",
+        "feasibility",
+        "falsification_test",
+        "review_history",
+        "pairwise_wins",
+        "pairwise_losses",
+        "status",
+        "source_mode",
+    }
+    updates: list[str] = []
+    params: list[Any] = []
+    for key, val in fields.items():
+        if key not in allowed:
+            continue
+        if key == "status":
+            cleaned_status = str(val or "").strip()
+            if cleaned_status not in _HYPOTHESIS_STATUSES:
+                raise ValueError(f"不支持的假说状态：{cleaned_status}")
+            updates.append("status = ?")
+            params.append(cleaned_status)
+        elif key == "title":
+            cleaned_title = str(val or "").strip()[:300]
+            if not cleaned_title:
+                raise ValueError("假说标题不能为空。")
+            updates.append("title = ?")
+            params.append(cleaned_title)
+        elif key == "hypothesis_statement":
+            cleaned_stmt = str(val or "").strip()[:4000]
+            if not cleaned_stmt:
+                raise ValueError("假说陈述不能为空。")
+            updates.append("hypothesis_statement = ?")
+            params.append(cleaned_stmt)
+        elif key == "gap_summary":
+            updates.append("gap_summary = ?")
+            params.append(str(val or "").strip()[:3000])
+        elif key == "mechanism_rationale":
+            updates.append("mechanism_rationale = ?")
+            params.append(str(val or "").strip()[:4000])
+        elif key == "novelty_verdict":
+            updates.append("novelty_verdict = ?")
+            params.append(str(val or "unchecked").strip()[:64] or "unchecked")
+        elif key == "source_mode":
+            updates.append("source_mode = ?")
+            params.append(str(val or "llm_library_grounded").strip()[:80] or "llm_library_grounded")
+        elif key == "evidence_anchors":
+            updates.append("evidence_anchors_json = ?")
+            params.append(_json_list(val))
+        elif key == "precedent_check":
+            updates.append("precedent_check_json = ?")
+            params.append(_json_nullable_object(val))
+        elif key == "feasibility":
+            updates.append("feasibility_json = ?")
+            params.append(_json_object(val))
+        elif key == "falsification_test":
+            updates.append("falsification_test_json = ?")
+            params.append(_json_object(val))
+        elif key == "review_history":
+            updates.append("review_history_json = ?")
+            params.append(_json_list(val))
+        elif key in {"pairwise_wins", "pairwise_losses"}:
+            updates.append(f"{key} = ?")
+            params.append(max(0, int(val or 0)))
+    if not updates:
+        return get_research_hypothesis(project_id, hypothesis_id)
+    updates.append("updated_at = ?")
+    params.append(_now())
+    params.extend([project_id, hypothesis_id])
+    with get_conn() as conn:
+        cur = conn.execute(
+            f"UPDATE research_hypotheses SET {', '.join(updates)} WHERE project_id = ? AND id = ?",
+            params,
+        )
+        if cur.rowcount == 0:
+            return None
+        row = conn.execute(
+            "SELECT * FROM research_hypotheses WHERE project_id = ? AND id = ?",
+            (project_id, hypothesis_id),
+        ).fetchone()
+        return _hypothesis_dict(row)
+
+
+def delete_research_hypothesis(project_id: str, hypothesis_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM research_hypotheses WHERE project_id = ? AND id = ?",
+            (project_id, hypothesis_id),
+        )
+        return cur.rowcount > 0
+
+
+def save_precedent_check(
+    project_id: str,
+    data: dict[str, Any] | None = None,
+    **fields: Any,
+) -> dict[str, Any]:
+    payload = {**(data or {}), **fields}
+    idea_text = str(payload.get("idea_text") or "").strip()[:6000]
+    if not idea_text:
+        raise ValueError("反查新内容 idea_text 不能为空。")
+    cid = str(payload.get("id") or f"pc_{uuid.uuid4().hex[:12]}").strip()
+    now = _now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO precedent_checks
+            (id, project_id, hypothesis_id, idea_text, title, novelty_verdict, verdict_label,
+             queries_json, precedents_json, summary_json, mode, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                cid,
+                project_id,
+                str(payload.get("hypothesis_id") or "").strip()[:80],
+                idea_text,
+                str(payload.get("title") or "").strip()[:300],
+                str(payload.get("novelty_verdict") or "unchecked").strip()[:64] or "unchecked",
+                str(payload.get("verdict_label") or "").strip()[:200],
+                _json_list(payload.get("queries", payload.get("queries_json", []))),
+                _json_list(payload.get("precedents", payload.get("precedents_json", []))),
+                _json_object(payload.get("summary", payload.get("summary_json", {}))),
+                str(payload.get("mode") or "deterministic_retrieval").strip()[:80] or "deterministic_retrieval",
+                now,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM precedent_checks WHERE project_id = ? AND id = ?",
+            (project_id, cid),
+        ).fetchone()
+        return _precedent_check_dict(row)  # type: ignore[return-value]
+
+
+def list_precedent_checks(
+    project_id: str,
+    *,
+    hypothesis_id: str | None = None,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    safe_limit = max(1, min(200, int(limit)))
+    with get_conn() as conn:
+        if hypothesis_id:
+            rows = conn.execute(
+                """
+                SELECT * FROM precedent_checks
+                WHERE project_id = ? AND hypothesis_id = ?
+                ORDER BY created_at DESC LIMIT ?
+                """,
+                (project_id, hypothesis_id, safe_limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM precedent_checks
+                WHERE project_id = ?
+                ORDER BY created_at DESC LIMIT ?
+                """,
+                (project_id, safe_limit),
+            ).fetchall()
+        return [_precedent_check_dict(row) for row in rows if row is not None]
