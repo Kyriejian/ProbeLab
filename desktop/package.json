@@ -47,7 +47,7 @@
   "build": {
     "appId": "io.github.kyriejian.probelab",
     "productName": "ProbeLab",
-    "copyright": "Copyright © 2026 ProbeLab Contributors",
+    "copyright": "Copyright © 2027 ProbeLab Contributors",
     "asar": true,
     "directories": {
       "output": "../dist-electron",
@@ -94,7 +94,7 @@
         }
       ],
       "signtoolOptions": {
-        "rfc3161TimeStampServer": "http://timestamp.digicert.com",
+        "rfc3161TimeStampServer": "https://timestamp.digicert.com",
         "signingHashAlgorithms": [
           "sha256"
         ]
