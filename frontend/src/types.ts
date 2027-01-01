@@ -12,6 +12,10 @@ export type AppView =
   | 'images'
   | 'skills';
 
+export type SidebarTreeMode = 'compact' | 'project' | 'stage' | 'category';
+export type PaperSurfaceKind = 'warm' | 'pure';
+export type PaperThemePresetId = 'warm' | 'pure' | 'obsidian';
+
 export interface WorkflowControl {
   key: string;
   label: string;

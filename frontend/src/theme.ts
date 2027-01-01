@@ -1,4 +1,4 @@
-import type { AppearanceSettings } from './types';
+import type { AppearanceSettings, PaperSurfaceKind, PaperThemePresetId } from './types';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
@@ -13,26 +13,52 @@ export interface ThemePreset {
   swatches: [string, string, string];
 }
 
+export const THREE_THEME_OPTIONS: Array<{
+  id: PaperThemePresetId;
+  label: string;
+  desc: string;
+  swatches: [string, string, string];
+}> = [
+  {
+    id: 'warm',
+    label: '暖纸书房',
+    desc: '低蓝光温润米纸底色',
+    swatches: ['#FAF8F2', '#F4F0E6', '#1F1E1B'],
+  },
+  {
+    id: 'pure',
+    label: '纯白科研',
+    desc: '中性极简纯白画布',
+    swatches: ['#FFFFFF', '#F4F4F6', '#1C1C21'],
+  },
+  {
+    id: 'obsidian',
+    label: '深曜夜间',
+    desc: '低眩光曜黑夜间模式',
+    swatches: ['#1A1A1E', '#16161A', '#EDEDF1'],
+  },
+];
+
 export const THEME_PRESETS: ThemePreset[] = [
   {
+    id: 'warm',
+    name: '暖纸书房',
+    desc: '温润低蓝光米纸画布配曜黑墨色，适合长时间文献精读与推演',
+    recommendedMode: 'light',
+    accent: '#1F1E1B',
+    surfaceTint: 'warm',
+    customBg: '#FAF8F2',
+    swatches: ['#FAF8F2', '#F4F0E6', '#1F1E1B'],
+  },
+  {
     id: 'percho',
-    name: '中性石墨',
+    name: '纯白科研',
     desc: '微灰侧栏配纯白阅读画布，细线分隔低噪音默认风格',
     recommendedMode: 'light',
     accent: '#18181b',
     surfaceTint: 'pure',
     customBg: '#ffffff',
     swatches: ['#ffffff', '#f4f4f6', '#18181b'],
-  },
-  {
-    id: 'warm',
-    name: '柔和暖白',
-    desc: '低蓝光暖灰底色，适合长时间文献精读',
-    recommendedMode: 'light',
-    accent: '#9a3412',
-    surfaceTint: 'warm',
-    customBg: '#fbfaf6',
-    swatches: ['#fbfaf6', '#f2efe7', '#9a3412'],
   },
   {
     id: 'indigo',
@@ -98,10 +124,10 @@ export const ACCENT_SWATCHES = [
 ];
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
-  preset: 'percho',
-  accent_color: '#18181b',
-  surface_tint: 'pure',
-  custom_bg: '#ffffff',
+  preset: 'warm',
+  accent_color: '#1F1E1B',
+  surface_tint: 'warm',
+  custom_bg: '#FAF8F2',
   font_scale: 'normal',
   splash_enabled: false,
   brand_name: 'ProbeLab',
@@ -112,6 +138,76 @@ export const APPEARANCE_STORAGE_KEY = 'probelab-appearance-v2';
 export const LEGACY_APPEARANCE_STORAGE_KEY = 'deeplab-appearance-v2';
 export const THEME_MODE_STORAGE_KEY = 'probelab-theme-mode-v2';
 export const LEGACY_THEME_MODE_STORAGE_KEY = 'deeplab-theme-mode-v2';
+export const PAPER_SURFACE_STORAGE_KEY = 'probelab-paper-surface-v1';
+
+export function loadPreferredPaperSurface(): PaperSurfaceKind {
+  try {
+    const raw = localStorage.getItem(PAPER_SURFACE_STORAGE_KEY);
+    if (raw === 'pure' || raw === 'warm') return raw;
+  } catch {
+    // ignore storage access errors
+  }
+  return 'warm';
+}
+
+export function savePreferredPaperSurface(surface: PaperSurfaceKind): void {
+  try {
+    localStorage.setItem(PAPER_SURFACE_STORAGE_KEY, surface);
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function getActivePaperThemeId(
+  mode: ThemeMode,
+  appearance: AppearanceSettings,
+): PaperThemePresetId {
+  if (resolveIsDark(mode)) return 'obsidian';
+  return appearance.surface_tint === 'warm' ? 'warm' : 'pure';
+}
+
+export function buildThreeThemeChange(
+  preset: PaperThemePresetId,
+  current: AppearanceSettings,
+): { mode: ThemeMode; appearance: AppearanceSettings } {
+  if (preset === 'obsidian') {
+    const rememberedSurface: PaperSurfaceKind =
+      current.surface_tint === 'warm' ? 'warm' : current.surface_tint === 'pure' ? 'pure' : loadPreferredPaperSurface();
+    savePreferredPaperSurface(rememberedSurface);
+    return {
+      mode: 'dark',
+      appearance: {
+        ...current,
+        preset: 'obsidian',
+        surface_tint: rememberedSurface,
+      },
+    };
+  }
+  if (preset === 'warm') {
+    savePreferredPaperSurface('warm');
+    return {
+      mode: 'light',
+      appearance: {
+        ...current,
+        preset: 'warm',
+        surface_tint: 'warm',
+        custom_bg: '#FAF8F2',
+        accent_color: '#1F1E1B',
+      },
+    };
+  }
+  savePreferredPaperSurface('pure');
+  return {
+    mode: 'light',
+    appearance: {
+      ...current,
+      preset: 'percho',
+      surface_tint: 'pure',
+      custom_bg: '#FFFFFF',
+      accent_color: '#18181B',
+    },
+  };
+}
 
 export function hasStoredAppearance(): boolean {
   try {
@@ -153,6 +249,9 @@ export function saveStoredAppearance(mode: ThemeMode, appearance: AppearanceSett
   try {
     localStorage.setItem(THEME_MODE_STORAGE_KEY, mode);
     localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(appearance));
+    if (appearance.surface_tint === 'warm' || appearance.surface_tint === 'pure') {
+      localStorage.setItem(PAPER_SURFACE_STORAGE_KEY, appearance.surface_tint);
+    }
     const isDark = resolveIsDark(mode);
     localStorage.setItem('deeplab-theme', isDark ? 'dark' : 'light');
   } catch {
@@ -214,9 +313,11 @@ function relativeLuminance([r, g, b]: [number, number, number]): number {
 export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSettings): boolean {
   const isDark = resolveIsDark(mode);
   const root = document.documentElement;
+  const paperSurface: PaperSurfaceKind = appearance.surface_tint === 'warm' ? 'warm' : 'pure';
   root.classList.add('dl-switching');
   root.classList.toggle('dark', isDark);
   root.classList.toggle('light', !isDark);
+  root.setAttribute('data-paper-surface', paperSurface);
   root.style.colorScheme = isDark ? 'dark' : 'light';
 
   // Crisp desktop typography scale
@@ -265,20 +366,25 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
 
   if (!isDark) {
     if (appearance.surface_tint === 'warm') {
-      canvas = '#ebe7de';
-      bg = '#fbfaf6';
-      sidebar = '#f2efe7';
-      sidebarCard = '#fffefb';
-      card = '#ffffff';
-      popover = '#ffffff';
-      elevated = '#fffefb';
-      subtle = '#f0ede5';
-      sel = '#e7e3d8';
-      border = '#e2ddd1';
-      borderSoft = '#ebe7dc';
-      borderStrong = '#cfc9ba';
-      switchOff = '#d5cfc0';
-      kbdBg = '#f2efe7';
+      canvas = '#EDE8DB';
+      bg = '#FAF8F2';
+      sidebar = '#F4F0E6';
+      sidebarCard = '#F4F0E6';
+      card = '#FFFFFF';
+      popover = '#FAF8F2';
+      elevated = '#FFFEFA';
+      subtle = '#EFECE2';
+      sel = '#E8E3D6';
+      hover = 'rgba(31, 30, 27, 0.048)';
+      border = '#E7E2D5';
+      borderSoft = '#ECE8DC';
+      borderStrong = '#D6CFC0';
+      switchOff = '#D8D2C5';
+      kbdBg = '#EFECE2';
+      text = '#1F1E1B';
+      textSecondary = '#4A4740';
+      textMuted = '#6C6960';
+      scrollbar = '#C7C0B0';
     } else if (appearance.surface_tint === 'soft') {
       canvas = '#eaedf3';
       bg = '#f8f9fb';
@@ -385,6 +491,7 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
   root.style.setProperty('--dl-popover', popover);
   root.style.setProperty('--dl-elevated', elevated);
   root.style.setProperty('--dl-subtle', subtle);
+  root.style.setProperty('--dl-surface-2', subtle);
   root.style.setProperty('--dl-sel', sel);
   root.style.setProperty('--dl-hover', hover);
   root.style.setProperty('--dl-wash-bg', isDark ? 'rgba(237, 237, 241, 0.04)' : 'rgba(28, 28, 33, 0.03)');
@@ -396,6 +503,7 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
   root.style.setProperty('--dl-text', text);
   root.style.setProperty('--dl-text-secondary', textSecondary);
   root.style.setProperty('--dl-text-muted', textMuted);
+  root.style.setProperty('--dl-muted', textMuted);
   root.style.setProperty('--dl-scrollbar', scrollbar);
   root.style.setProperty('--dl-code-bg', isDark ? 'rgba(237, 237, 241, 0.05)' : 'rgba(28, 28, 33, 0.035)');
   root.style.setProperty('--dl-code-inline-bg', isDark ? 'rgba(237, 237, 241, 0.085)' : 'rgba(28, 28, 33, 0.06)');
