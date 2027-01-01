@@ -593,7 +593,27 @@ export const SelfHealingReproPanel: React.FC<SelfHealingReproPanelProps> = ({
   const execStatusMeta = getExecutionStatusMeta(normalized.status, normalized.repairAttempts);
   const dualMeta = getDualVerifyMeta(normalized.dualVerify?.verdict);
   const qualityWarnings = effectiveProfile?.quality_warnings ?? [];
-  const recommendations = effectiveProfile?.recommended_analyses ?? [];
+  const recommendations = useMemo(() => {
+    const raw = effectiveProfile?.recommended_analyses ?? [];
+    const seen = new Map<string, number>();
+    const out: RecommendedAnalysis[] = [];
+    const rank = (c?: string) => (c === 'high' ? 3 : c === 'medium' ? 2 : 1);
+    for (const rec of raw) {
+      const taskKey = rec.suggested_spec?.task_type || rec.repro_task_type || rec.task_type;
+      const colHint = formatRecommendationColumns(rec);
+      const dedupeKey = `${taskKey}::${colHint}`;
+      const existingIdx = seen.get(dedupeKey);
+      if (existingIdx !== undefined) {
+        if (rank(rec.confidence) > rank(out[existingIdx].confidence)) {
+          out[existingIdx] = rec;
+        }
+        continue;
+      }
+      seen.set(dedupeKey, out.length);
+      out.push(rec);
+    }
+    return out;
+  }, [effectiveProfile?.recommended_analyses]);
   const commentCount = effectiveProfile?.comment_lines?.length ?? 0;
 
   return (
