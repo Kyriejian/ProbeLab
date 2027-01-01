@@ -66,6 +66,7 @@ import type {
   ProjectPipelineState,
   PublicConfig,
   ReferenceItem,
+  ReferenceKind,
   ReplicationCacheStatus,
   ReplicationCompareResponse,
   ReplicationRunItem,
@@ -935,7 +936,7 @@ export const api = {
     projectId?: string;
     conversationId?: string;
     query?: string;
-    kind?: string;
+    kind?: ReferenceKind | 'all';
     limit?: number;
   }) => {
     const qs = new URLSearchParams();

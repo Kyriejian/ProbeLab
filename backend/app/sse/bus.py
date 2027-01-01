@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import json
 import time
 from dataclasses import dataclass, field
@@ -25,6 +26,7 @@ class ActiveRunState:
     model: str = ""
     progress: dict[str, Any] = field(default_factory=dict)
     previous_elapsed: float = 0
+    citations: list[dict[str, Any]] = field(default_factory=list)
 
 
 class EventBus:
@@ -136,7 +138,7 @@ class EventBus:
                 "conversationId": conversation_id,
                 "runId": state.run_id if state else "",
                 "messageId": state.assistant_message_id if state else "",
-                "part": part,
+                "part": deepcopy(part),
                 "ts": time.time(),
             },
         )

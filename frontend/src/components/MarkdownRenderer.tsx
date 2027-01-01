@@ -4,7 +4,10 @@ import 'katex/dist/katex.min.css';
 import katex from 'katex';
 import { marked } from 'marked';
 
+import type { StructuredCitation } from '../types';
+
 export interface CitationLookupItem {
+  source?: StructuredCitation;
   key: string;
   kind: 'paper' | 'evidence' | 'author_year';
   label: string;
@@ -360,7 +363,7 @@ function resolveCitationItem(
   raw: string,
 ): CitationLookupItem | null {
   if (!citations) return null;
-  const direct = citations[key] || citations[key.toUpperCase()] || citations[raw];
+  const direct = citations[raw] || citations[key] || citations[key.toUpperCase()];
   if (direct) return direct;
   // Fuzzy match author-year token against indexed literature records
   const yearMatch = /\b((?:19|20)\d{2})[a-z]?\b/.exec(key);
@@ -382,7 +385,8 @@ const CITATION_TOKEN_RE =
   /\[(?:(E?\d+(?:\s*[,，\-–]\s*E?\d+)*)|([A-Z\u4e00-\u9fa5][A-Za-z\u4e00-\u9fa5\s.&'-]{1,42},\s*(?:19|20)\d{2}[a-z]?(?:,\s*(?:pp?\.?|第)\s*\d+(?:[-–]\d+)?页?)?))\]/g;
 
 // Metadata is resolved by delegated hover/click handlers, so token updates do not invalidate settled blocks.
-function enhanceInlineCitations(root: HTMLElement): void {
+function enhanceInlineCitations(root: HTMLElement, labels: string): void {
+  const tokens = labels ? new RegExp('(' + labels + ')|' + CITATION_TOKEN_RE.source, 'g') : CITATION_TOKEN_RE;
   const skipTags = new Set(['PRE', 'CODE', 'A', 'SCRIPT', 'STYLE', 'BUTTON', 'TEXTAREA', 'SVG']);
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
@@ -413,15 +417,16 @@ function enhanceInlineCitations(root: HTMLElement): void {
 
   for (const textNode of targets) {
     const raw = textNode.nodeValue || '';
-    CITATION_TOKEN_RE.lastIndex = 0;
+    tokens.lastIndex = 0;
     let lastIndex = 0;
     let match: RegExpExecArray | null;
     let frag: DocumentFragment | null = null;
 
-    while ((match = CITATION_TOKEN_RE.exec(raw)) !== null) {
+    while ((match = tokens.exec(raw)) !== null) {
       const fullToken = match[0];
-      const numOrEvGroup = match[1];
-      const authorYearGroup = match[2];
+      const exact = labels && match[1];
+      const numOrEvGroup = match[labels ? 2 : 1];
+      const authorYearGroup = exact ? fullToken.slice(1, -1) : match[labels ? 3 : 2];
 
       if (!frag) frag = document.createDocumentFragment();
       if (match.index > lastIndex) {
@@ -474,13 +479,14 @@ function enhanceInlineCitations(root: HTMLElement): void {
 }
 
 interface BlockProps {
+  labels: string;
   raw: string;
   mermaidTheme: 'default' | 'dark';
   isLastStreaming: boolean;
 }
 
 const MemoMarkdownBlock = React.memo<BlockProps>(
-  ({ raw, mermaidTheme, isLastStreaming }) => {
+  ({ raw, mermaidTheme, isLastStreaming, labels }) => {
     const containerRef = useRef<HTMLDivElement>(null);
 
     const html = useMemo(() => {
@@ -782,14 +788,15 @@ const MemoMarkdownBlock = React.memo<BlockProps>(
         }
       }
 
-      // 3. Inline interactive citation proof badges
-      enhanceInlineCitations(el);
-
       return () => {
         for (const ro of wrapObservers) ro.disconnect();
         for (const fn of scrollCleanups) fn();
       };
     }, [html]);
+
+    useEffect(() => {
+      if (containerRef.current) enhanceInlineCitations(containerRef.current, labels);
+    }, [html, labels]);
 
     useEffect(() => {
       const el = containerRef.current;
@@ -999,6 +1006,12 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     [triggerBadgeClick],
   );
 
+  const labels = useMemo(() => Object.keys(citations || {})
+    .filter((key) => key.startsWith('[') && key.endsWith(']') && citations?.[key].source)
+    .sort((a, b) => b.length - a.length)
+    .map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|'), [citations]);
+
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -1026,6 +1039,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         <MemoMarkdownBlock
           key={idx}
           raw={block}
+          labels={labels}
           mermaidTheme={mermaidTheme}
           isLastStreaming={isStreaming && idx === blocks.length - 1}
         />

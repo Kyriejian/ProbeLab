@@ -417,6 +417,8 @@ export interface AgentPlanTodo {
 }
 
 export interface MessagePart {
+  citations?: StructuredCitation[];
+  summary?: string;
   evidence_id?: string;
   seconds?: number;
   preview?: string;
@@ -1174,6 +1176,8 @@ export interface KnowledgeMetabolizeStats {
 // ---- Round 5A: Scientific Harness Primitives ----
 
 export type ReferenceKind =
+  | 'library_paper'
+  | 'hypothesis'
   | 'knowledge'
   | 'file'
   | 'paper'
@@ -2499,15 +2503,18 @@ export interface LibraryQueryHit {
   source_scope?: string;
 }
 
-export interface LibraryQueryCitation {
+export interface StructuredCitation {
   index: number;
   label: string;
   paper_id: string;
-  title?: string;
-  year?: number | null;
-  page_number?: number | null;
-  exact_quote?: string;
+  title: string;
+  year: number | null;
+  doi?: string;
+  page_number: number | null;
+  exact_quote: string;
 }
+
+export type LibraryQueryCitation = StructuredCitation;
 
 export interface LibraryQueryResponse {
   ok: boolean;
@@ -2516,7 +2523,7 @@ export interface LibraryQueryResponse {
   hits: LibraryQueryHit[];
   synthesis?: string;
   answer?: string;
-  citations?: LibraryQueryCitation[];
+  citations?: StructuredCitation[];
 }
 
 export interface LibraryMatrixCell {
@@ -2643,6 +2650,8 @@ export interface HypothesisFeasibility {
 }
 
 export interface HypothesisFalsificationTest {
+  latest_verdict?: EmpiricalEvidence['verdict'];
+  evidence_records?: EmpiricalEvidence[];
   mvp_experiment?: string;
   control_groups?: string[];
   quantitative_metrics?: string[];
@@ -2658,6 +2667,14 @@ export interface PairwiseDimensionNote {
   hypothesis_a?: string;
   hypothesis_b?: string;
   [key: string]: unknown;
+}
+
+export interface EmpiricalEvidence {
+  kind: 'empirical_evidence';
+  verdict: 'validated' | 'falsified' | 'inconclusive';
+  summary: string;
+  metrics: Record<string, unknown>;
+  recorded_at: number;
 }
 
 export interface PairwiseReviewRecord {
@@ -2756,7 +2773,7 @@ export interface ResearchHypothesis {
   precedent_check?: PrecedentCheckResult | null;
   feasibility: HypothesisFeasibility;
   falsification_test: HypothesisFalsificationTest;
-  review_history?: PairwiseReviewRecord[];
+  review_history?: (PairwiseReviewRecord | EmpiricalEvidence)[];
   pairwise_wins?: number;
   pairwise_losses?: number;
   status: HypothesisStatus;

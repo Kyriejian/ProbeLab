@@ -34,69 +34,6 @@ def _auto_title(text: str) -> str:
     return (cleaned[:48] + "…") if len(cleaned) > 50 else (cleaned or "科研任务")
 
 
-_CITATION_BEARING_TOOLS = {
-    "search_project_library",
-    "get_library_paper_pages",
-    "search_literature",
-    "search_openalex",
-    "search_arxiv",
-    "search_pubmed",
-    "search_europepmc",
-    "search_semantic_scholar",
-    "expand_citations",
-    "import_papers_to_library",
-}
-
-
-def _extract_tool_citations(tool_name: str, output_text: str) -> list[dict[str, Any]]:
-    """Extract structured citation metadata from literature/library tool JSON outputs."""
-    if tool_name not in _CITATION_BEARING_TOOLS or not output_text:
-        return []
-    try:
-        parsed = json.loads(output_text)
-    except Exception:
-        return []
-    if not isinstance(parsed, dict):
-        return []
-    raw_cites = parsed.get("citations")
-    if isinstance(raw_cites, list) and raw_cites:
-        return [c for c in raw_cites if isinstance(c, dict)][:20]
-    candidates = parsed.get("hits") or parsed.get("papers") or parsed.get("items") or []
-    if not isinstance(candidates, list) or not candidates:
-        return []
-    out: list[dict[str, Any]] = []
-    for item in candidates[:12]:
-        if not isinstance(item, dict):
-            continue
-        title = str(item.get("title") or "").strip()
-        if not title:
-            continue
-        authors = item.get("authors") or []
-        first_au = str(authors[0]).strip() if authors else ""
-        yr = item.get("year")
-        page_num = item.get("page_number")
-        label = str(item.get("citation_label") or "").strip()
-        if not label:
-            au_tag = first_au.split()[-1] if first_au else title[:16]
-            if len(authors) > 1:
-                au_tag += "等"
-            pg_tag = f", p.{page_num}" if page_num else ""
-            label = f"[{au_tag}, {yr or 'n.d.'}{pg_tag}]"
-        out.append(
-            {
-                "index": len(out) + 1,
-                "label": label,
-                "paper_id": str(item.get("paper_id") or item.get("id") or ""),
-                "title": title,
-                "year": yr,
-                "doi": str(item.get("doi") or ""),
-                "page_number": page_num if isinstance(page_num, int) and page_num > 0 else None,
-                "exact_quote": str(item.get("quote") or item.get("exact_quote") or item.get("abstract") or "")[:280],
-            }
-        )
-    return out
-
-
 def _build_base_system_prompt(
     conv: dict[str, Any],
     workflow_meta: dict[str, Any],
@@ -209,8 +146,7 @@ async def _run_react_loop(
         permitted = discovery.OBSERVATIONS | discovery.READ_ONLY | {"write_file", "edit_file"}
         tools = [t for t in tools if t["function"]["name"] in permitted]
     final_answer = ""
-    turn_citations: list[dict[str, Any]] = []
-    seen_cite_keys: set[tuple[str, str, int | None]] = set()
+    executor.turn_citations = run_state.citations
     gate = pacing.provider(cfg)
     progress = run_state.progress
     unattended = progress.get("unattended", False)
@@ -327,6 +263,8 @@ async def _run_react_loop(
                 )
                 call_kwargs: dict[str, Any] = {
                     "cfg": cfg,
+                    "usage_conversation_id": conversation_id,
+                    "usage_project_id": getattr(executor, "project_id", "") or "default",
                     "messages": conv_msgs,
                     "tools": tools,
                     "on_text_delta": on_text,
@@ -470,10 +408,11 @@ async def _run_react_loop(
                     )
                 raise
 
-        if resp.reasoning:
+        if resp.reasoning or accumulated_reasoning:
             event_bus.upsert_part(
                 conversation_id,
-                {"id": reason_part_id, "type": "reasoning", "text": resp.reasoning, "stage": stage_prefix or None},
+                {"id": reason_part_id, "type": "reasoning", "text": resp.reasoning or accumulated_reasoning,
+                 "status": "done", "stage": stage_prefix or None},
             )
         if resp.text:
             final_answer = resp.text
@@ -483,8 +422,8 @@ async def _run_react_loop(
                 "text": resp.text,
                 "stage": stage_prefix or None,
             }
-            if turn_citations:
-                text_part_payload["citations"] = list(turn_citations)
+            if executor.turn_citations:
+                text_part_payload["citations"] = list(executor.turn_citations)
             event_bus.upsert_part(conversation_id, text_part_payload)
 
         if not resp.tool_calls:
@@ -565,18 +504,10 @@ async def _run_react_loop(
             if last_diff and tc.name in {"edit_file", "write_file"}:
                 extra_fields["diff"] = last_diff
             if not is_error:
-                tool_citations = _extract_tool_citations(tc.name, output_text)
-                if tool_citations:
-                    extra_fields["citations"] = tool_citations
-                    for item in tool_citations:
-                        ckey = (
-                            str(item.get("paper_id") or ""),
-                            str(item.get("title") or ""),
-                            item.get("page_number") if isinstance(item.get("page_number"), int) else None,
-                        )
-                        if ckey not in seen_cite_keys:
-                            seen_cite_keys.add(ckey)
-                            turn_citations.append({**item, "index": len(turn_citations) + 1})
+                if getattr(executor, "last_citations", None):
+                    extra_fields["citations"] = executor.last_citations
+                if getattr(executor, "last_summary", ""):
+                    extra_fields["summary"] = executor.last_summary
             event_bus.upsert_part(conversation_id, {
                 **tool, "status": "error" if is_error else "done",
                 "output": output_text[:6000], "error": is_error,
@@ -589,7 +520,14 @@ async def _run_react_loop(
                     {"id": f"{stage_prefix}agent_plan", "type": "agent_plan", "todos": list(getattr(executor, "plan_todos", []))},
                 )
             if tc.name == "search_literature" and not is_error:
-                search_event(run_state, executor.searches[-1])
+                result = executor.searches[-1]
+                refs = extra_fields.get("citations", [])
+                if refs and len(refs) == len(result.get("papers", [])):
+                    # Keep repository/export ordering intact. Only the chat view uses turn indices.
+                    result = {**result, "papers": [
+                        {**paper, "number": cite["index"]} for paper, cite in zip(result["papers"], refs)
+                    ]}
+                search_event(run_state, result)
             artifact_events(run_state, new_artifacts)
             checkpoint(run_state)
             citation = f"[{observation['evidence_id']}]\n" if observation else ""

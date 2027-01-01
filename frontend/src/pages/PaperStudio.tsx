@@ -859,14 +859,10 @@ export const PaperStudio: React.FC<Props> = ({
     if (!activePaper || importingLibBib) return;
     setImportingLibBib(true);
     try {
-      await api.updatePaper(activePaper.id, { manuscript_tex: texDraft, references_bib: bibDraft });
+      const saved = await api.updatePaper(activePaper.id, { manuscript_tex: texDraft, references_bib: bibDraft });
       const res = await api.importPaperBibFromLibrary(activePaper.id, {});
-      if (res?.references_bib != null) {
-        setBibDraft(res.references_bib);
-      }
-      if (res?.paper) {
-        setActivePaper(res.paper);
-      }
+      setBibDraft(res.references_bib);
+      setActivePaper(res.paper ?? { ...saved.paper, references_bib: res.references_bib });
       setEditorDoc('bib');
       onShowToast(
         res?.message ||
@@ -887,7 +883,8 @@ export const PaperStudio: React.FC<Props> = ({
     if (!activePaper || exportingDocx) return;
     setExportingDocx(true);
     try {
-      await api.updatePaper(activePaper.id, { manuscript_tex: texDraft, references_bib: bibDraft });
+      const saved = await api.updatePaper(activePaper.id, { manuscript_tex: texDraft, references_bib: bibDraft });
+      setActivePaper(saved.paper);
       const res = await api.exportPaperDocx(activePaper.id, activePaper.title.slice(0, 40) || 'manuscript');
       onShowToast(`已导出 Word 文档：${res.filename}`);
     } catch (err: any) {

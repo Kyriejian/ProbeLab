@@ -26,7 +26,7 @@ from . import cli_agents, project_hub
 from .llm_client import complete_chat
 from .privacy import PrivacyBlockedError, is_local_url
 
-REF_TOKEN_RE = re.compile(r"@\[([^\]]{1,120})\]\(probelab://([a-z_]+)/([^)\r\n]+)\)")
+REF_TOKEN_RE = re.compile(r"@\[((?:(?!@\[)[^\r\n]){1,256}?)\]\(probelab://([a-z_]+)/([^)\r\n]+)\)")
 
 
 def _estimate_tokens(text: str) -> int:
@@ -290,7 +290,16 @@ def search_references(
                     }
                 )
 
-    return results[: max(1, min(60, int(limit)))]
+    cap = max(1, min(60, int(limit)))
+    if want == "all" and len(results) > cap:
+        # Preserve the existing order within each group, reserving a slot for new types.
+        reserved = []
+        for category in ("library_paper", "hypothesis"):
+            first = next((row for row in results if row["kind"] == category), None)
+            if first:
+                reserved.append(first)
+        results = reserved + [row for row in results if row not in reserved]
+    return results[:cap]
 
 
 def resolve_reference(uri: str, *, full: bool = False) -> dict[str, Any] | None:

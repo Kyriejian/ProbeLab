@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkPlus,
@@ -57,6 +58,8 @@ const TOOL_SEMANTIC_LABELS: Record<string, string> = {
   search_literature: '学术文献检索',
   search_openalex: '检索 OpenAlex 文献',
   search_arxiv: '检索 arXiv 预印本',
+  search_europepmc: '检索欧洲生物医学文献库',
+  search_semantic_scholar: '检索语义学术文献库',
   search_pubmed: '检索 PubMed 文献',
   search_project_library: '检索项目文献库',
   get_library_paper_pages: '读取论文原页',
@@ -363,7 +366,7 @@ const ToolPartCard: React.FC<{ part: MessagePart }> = ({ part }) => {
   const [open, setOpen] = useState(false);
   const failed = part.status === 'error' || Boolean(part.error);
   const semanticLabel = getToolSemanticLabel(part.name);
-  const targetHint = getToolTargetHint(part);
+  const targetHint = part.summary || getToolTargetHint(part);
   const diffStats = useMemo(() => countDiffStats(part.diff), [part.diff]);
 
   return (
@@ -439,17 +442,18 @@ const ToolPartCard: React.FC<{ part: MessagePart }> = ({ part }) => {
             </pre>
           )}
           {part.output && (
-            <div
+            <details open={!part.summary}
               className={part.input && !part.diff ? 'border-t pt-2' : ''}
               style={{ borderColor: 'var(--dl-border)' }}
             >
+              <summary className="cursor-pointer text-[12px]">原始输出</summary>
               <pre
                 className="font-mono text-[11.5px] whitespace-pre-wrap break-words max-h-[234px] overflow-auto"
                 style={{ color: 'var(--dl-text-secondary)' }}
               >
                 {part.output}
               </pre>
-            </div>
+            </details>
           )}
         </div>
       )}
@@ -656,7 +660,7 @@ const ActivitySegment: React.FC<{
   const hasLiveItem = isMessageRunning && items.some(({ part }) => part.status === 'running');
   const hasLiveTrailingReasoning =
     isMessageRunning &&
-    items.some(({ part, partIndex }) => part.type === 'reasoning' && partIndex === totalParts - 1);
+    items.some(({ part, partIndex }) => part.type === 'reasoning' && part.status !== 'done' && partIndex === totalParts - 1);
   const live = hasLiveItem || hasLiveTrailingReasoning;
 
   const userToggledRef = useRef(false);
@@ -762,7 +766,7 @@ const ActivitySegment: React.FC<{
                 <ReasoningAccordion
                   key={part.id}
                   text={part.text}
-                  isStreaming={isMessageRunning && (part.status === 'running' || partIndex === totalParts - 1)}
+                  isStreaming={isMessageRunning && part.status !== 'done' && (part.status === 'running' || partIndex === totalParts - 1)}
                 />
               );
             }
@@ -870,7 +874,22 @@ const CitationProofDrawer: React.FC<{
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-3 text-[13px]">
-          {paper ? (
+          {citation?.source ? (
+            <section className="space-y-3 break-words" data-testid="structured-citation">
+              <h4 className="font-semibold text-[14.5px]">{citation.title}</h4>
+              <p style={{ color: 'var(--dl-text-secondary)' }}>{citation.meta}</p>
+              {citation.snippet && (
+                <blockquote className="border-l-2 pl-3 leading-6 whitespace-pre-wrap" style={{ borderColor: 'var(--dl-accent)' }}>
+                  {citation.snippet}
+                </blockquote>
+              )}
+              {citation.doi && (
+                <a href={'https://doi.org/' + encodeURI(citation.doi)} target="_blank" rel="noopener noreferrer" className="dl-btn dl-btn-sm">
+                  打开原文 <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              )}
+            </section>
+          ) : paper ? (
             <>
               <div className="font-semibold text-[14.5px] leading-snug" style={{ color: 'var(--dl-text)' }}>
                 {paper.title}
@@ -1096,7 +1115,7 @@ const AssistantPartsView: React.FC<{
 
   // Index literature papers & tool evidence across current message (and prior sources as fallback) for inline citation proof
   const { citationMap, paperByNumber, toolByEvidenceId } = useMemo(() => {
-    const map: Record<string, CitationLookupItem> = {};
+    const map: Record<string, CitationLookupItem> = Object.create(null);
     const papersMap = new Map<number, LiteraturePaper>();
     const toolsMap = new Map<string, MessagePart>();
 
@@ -1127,9 +1146,25 @@ const AssistantPartsView: React.FC<{
       }
     };
 
+    // The final answer is authoritative, including when older tool frames reused an index.
+    const structured = [...parts].reverse().flatMap((p) => p.type === 'text' ? p.citations || [] : [])
+      .concat(parts.flatMap((p) => p.type === 'tool' ? p.citations || [] : []));
+    for (const source of structured) {
+      const key = String(source.index);
+      const item: CitationLookupItem = {
+        kind: 'paper', key, source, label: source.label, title: source.title,
+        snippet: source.exact_quote, doi: source.doi,
+        meta: [source.year, source.page_number ? '第 ' + source.page_number + ' 页' : '摘要', source.doi].filter(Boolean).join(' · '),
+      };
+      map[key] ??= item;
+      if (source.label) {
+        map[source.label] ??= item;
+        map[source.label.replace(/^\[|\]$/g, '')] ??= item;
+      }
+    }
     indexSourcesFrom(parts);
     // Fallback to earlier sources in conversation if current turn references prior numbered papers
-    if (papersMap.size === 0) {
+    if (!structured.length && papersMap.size === 0) {
       for (let i = messageIndex - 1; i >= 0; i--) {
         const mParts = allMessages[i].parts || [];
         if (mParts.some((p) => p.type === 'sources' && p.result)) {
@@ -1150,7 +1185,7 @@ const AssistantPartsView: React.FC<{
           label: eid,
           title: `${getToolSemanticLabel(p.name)}${hint ? ` · ${hint}` : ''}`,
           meta: p.status === 'error' || p.error ? '执行异常' : '工具证据已记录',
-          snippet: p.output ? p.output.slice(0, 220) : undefined,
+          snippet: p.summary || p.output?.slice(0, 220),
           evidenceId: eid,
         };
       }
@@ -1292,7 +1327,7 @@ const AssistantPartsView: React.FC<{
             <ReasoningAccordion
               key={part.id}
               text={part.text}
-              isStreaming={isMessageRunning && (part.status === 'running' || partIndex === stepParts.length - 1)}
+              isStreaming={isMessageRunning && part.status !== 'done' && (part.status === 'running' || partIndex === stepParts.length - 1)}
             />
           );
         }
@@ -1491,13 +1526,14 @@ const AssistantPartsView: React.FC<{
         />
       )}
 
-      {proofModal && (
+      {proofModal && createPortal(
         <CitationProofDrawer
           state={proofModal}
           onClose={() => setProofModal(null)}
           onUse={onUse}
           onRead={onRead}
-        />
+        />,
+        document.body,
       )}
     </div>
   );

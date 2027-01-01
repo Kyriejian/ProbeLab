@@ -861,7 +861,10 @@ def test_traycer_catalog_and_native_agent_tools(tmp_path: Path, monkeypatch):
     # 4. End-to-end Native ProbeLab Agent autonomous execution in permission_mode='workspace'
     calls = {"n": 0}
 
-    async def fake_complete_chat(*, cfg, messages, tools, on_text_delta=None, on_reasoning_delta=None, stream=True, max_tokens=8192):
+    async def fake_complete_chat(*, cfg, messages, tools, usage_conversation_id, usage_project_id,
+                                 on_text_delta=None, on_reasoning_delta=None, stream=True, max_tokens=8192):
+        assert usage_conversation_id == cid
+        assert usage_project_id == "default"
         calls["n"] += 1
         if calls["n"] == 1:
             return LLMResponse(

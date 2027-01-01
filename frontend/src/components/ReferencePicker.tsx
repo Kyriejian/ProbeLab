@@ -5,6 +5,8 @@ import {
   FileBarChart2,
   FileCheck2,
   FileText,
+  FlaskConical,
+  Library,
   Lightbulb,
   Loader2,
   MessageSquare,
@@ -25,6 +27,8 @@ interface Props {
 }
 
 const KIND_ICON: Record<ReferenceKind, React.ReactNode> = {
+  library_paper: <Library className="h-3.5 w-3.5 shrink-0" />,
+  hypothesis: <FlaskConical className="h-3.5 w-3.5 shrink-0" />,
   knowledge: <BookMarked className="h-3.5 w-3.5 shrink-0" />,
   file: <FileText className="h-3.5 w-3.5 shrink-0" />,
   paper: <BookOpen className="h-3.5 w-3.5 shrink-0" />,
@@ -48,7 +52,7 @@ export const ReferencePicker: React.FC<Props> = ({
   const [items, setItems] = useState<ReferenceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeIdx, setActiveIdx] = useState(0);
-  const [kindFilter, setKindFilter] = useState<string>('all');
+  const [kindFilter, setKindFilter] = useState<ReferenceKind | 'all'>('all');
   const boxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -109,8 +113,10 @@ export const ReferencePicker: React.FC<Props> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [items, activeIdx, onSelect, onClose]);
 
-  const tabs = [
+  const tabs: { id: ReferenceKind | 'all'; label: string }[] = [
     { id: 'all', label: '全部' },
+    { id: 'library_paper', label: '文献库' },
+    { id: 'hypothesis', label: '假说' },
     { id: 'knowledge', label: '知识卡' },
     { id: 'file', label: '文件' },
     { id: 'paper', label: '论文' },

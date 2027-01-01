@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../api';
 import type {
+  EmpiricalEvidence,
   HypothesisEvidenceAnchor,
   HypothesisStatus,
   LibraryPaper,
@@ -76,9 +77,9 @@ const STATUS_META: Record<HypothesisStatus, { label: string; variant: 'neutral' 
   verified: { label: '已核验', variant: 'info' },
   selected: { label: '已锁定主攻', variant: 'ok' },
   rejected: { label: '已淘汰', variant: 'err' },
-  validated: { label: '实验已证实', variant: 'ok' },
-  falsified: { label: '实验已证伪', variant: 'err' },
-  inconclusive: { label: '结果待定', variant: 'warn' },
+  validated: { label: '实验支持', variant: 'ok' },
+  falsified: { label: '已证伪', variant: 'err' },
+  inconclusive: { label: '证据不足', variant: 'warn' },
 };
 
 function isMissingEndpoint(err: unknown): boolean {
@@ -1547,9 +1548,7 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
               {(
                 [
                   { id: 'all', label: '全部' },
-                  { id: 'draft', label: '待核验' },
-                  { id: 'selected', label: '已锁定主攻' },
-                  { id: 'rejected', label: '已淘汰' },
+                  ...(Object.keys(STATUS_META) as HypothesisStatus[]).map((id) => ({ id, label: STATUS_META[id].label })),
                 ] as const
               ).map((tab) => {
                 const active = statusFilter === tab.id;
@@ -1623,7 +1622,9 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
             const anchors = Array.isArray(h.evidence_anchors) ? h.evidence_anchors : [];
             const detailOpen = Boolean(expandedDetailIds[h.id]);
             const precExpanded = Boolean(expandedPrecedentIds[h.id]);
-            const reviews = Array.isArray(h.review_history) ? h.review_history : [];
+            const history = Array.isArray(h.review_history) ? h.review_history : [];
+            const evidence = history.filter((r): r is EmpiricalEvidence => r.kind === 'empirical_evidence');
+            const reviews = history.filter((r): r is PairwiseReviewRecord => r.kind !== 'empirical_evidence');
             const totalPairwise = (h.pairwise_wins || 0) + (h.pairwise_losses || 0);
             const deleting = confirmDeleteId === h.id;
             const requiredData = normalizeStringList(h.feasibility?.required_characterization_or_data);
@@ -1939,6 +1940,26 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
                           )}
                           {precExpanded && renderPrecedentTable(prec.precedents || [], onOpenSource, true)}
                         </div>
+                      )}
+
+                      {evidence.length > 0 && (
+                        <section className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                          <h4 className="font-medium text-[13px]">实验证据回写</h4>
+                          {evidence.map((record, index) => (
+                            <div key={index} className="space-y-1 text-[12.5px] break-words">
+                              <Badge variant={STATUS_META[record.verdict].variant}>{STATUS_META[record.verdict].label}</Badge>
+                              <p>{record.summary}</p>
+                              <dl className="flex flex-wrap gap-x-4 gap-y-1 dl-tabular">
+                                {Object.entries(record.metrics || {}).map(([key, value]) => (
+                                  <div key={key} className="flex gap-2 min-w-0">
+                                    <dt style={{ color: 'var(--dl-text-muted)' }}>{key}</dt>
+                                    <dd className="min-w-0">{typeof value === 'string' ? value : JSON.stringify(value)}</dd>
+                                  </div>
+                                ))}
+                              </dl>
+                            </div>
+                          ))}
+                        </section>
                       )}
 
                       {/* Latest Pairwise Review History */}

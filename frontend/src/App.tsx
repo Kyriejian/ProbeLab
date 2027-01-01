@@ -511,7 +511,7 @@ export default function App() {
   const [supportsReplication, setSupportsReplication] = useState(false);
   const [labSource, setLabSource] = useState<string>();
   const [candidate, setCandidate] = useState<{ id: string; revision: number; project: string; title: string; reference?: string }>();
-  const [pendingLoop, setPendingLoop] = useState<{ task: string; raw: string; mode?: string; session: number }>();
+  const [pendingLoop, setPendingLoop] = useState<{ task: string; mode?: string; session: number }>();
   const [checks, setChecks] = useState<string[]>([]);
   const [loopOptions, setLoopOptions] = useState(initialOptions);
   const [venues, setVenues] = useState<VenueItem[]>([]);
@@ -1073,6 +1073,13 @@ export default function App() {
             });
           }
         } else if (frame.t === 'done') {
+          const final = frame.message;
+          if (final) {
+            setMessages((prev) => prev.some((m) => m.id === final.id)
+              ? prev.map((m) => m.id === final.id ? final : m)
+              : [...prev, final]);
+            setLiveParts([]);
+          }
           setIsRunning(false);
           setSteerLogByConv((prev) => {
             if (!prev[cid]?.length) return prev;
@@ -1469,6 +1476,22 @@ export default function App() {
     }
   }
 
+  const withReferences = (text: string) => {
+    const tokens = selectedRefs.map(({ label, uri }) =>
+      '@[' + label.replace(/[\r\n]/g, ' ').replace(/\]/g, '\\]') + '](' + uri + ')',
+    );
+    return [tokens.join(' '), text.trim()].filter(Boolean).join('\n\n');
+  };
+
+  const queueFollowUp = () => {
+    const text = withReferences(inputText);
+    if (!activeConv || !text) return;
+    setQueuedPrompt({ cid: activeConv.id, text });
+    setInputText('');
+    setSelectedRefs([]);
+    showToast('已加入当前会话下一轮发送队列');
+  };
+
   const handleSend = async (overrideText?: string, overrideMode?: string, checklist?: string[]) => {
     const raw = (overrideText ?? inputText).trim();
     if (/^\/brainstorm(\s|$)/i.test(raw)) {
@@ -1491,14 +1514,10 @@ export default function App() {
       return;
     }
     const baseText =
-      !raw.startsWith('/') && canonicalModeId(overrideMode || workflowMode) === 'verify_manuscript' && paperUrlInput.trim()
+      !checklist && !raw.startsWith('/') && canonicalModeId(overrideMode || workflowMode) === 'verify_manuscript' && paperUrlInput.trim()
         ? `目标论文 URL/DOI：${paperUrlInput.trim()}\n\n${raw || '请解析该论文核心方法并在本地复现关键实验与指标。'}`
         : raw;
-    const refTokens =
-      !overrideText && selectedRefs.length > 0
-        ? selectedRefs.map((r) => `@[${r.label}](${r.uri})`).join(' ')
-        : '';
-    const combined = [refTokens, baseText].filter(Boolean).join('\n\n').trim();
+    const combined = overrideText === undefined ? withReferences(baseText) : baseText;
     if (!combined || isRunning || uploading || busy.current) return;
     const direct = /^\/(search|analyze|compact)(\s|$)/i.test(combined);
     if (researchEnabled && !direct && !config?.chat.has_api_key) {
@@ -1513,7 +1532,7 @@ export default function App() {
       return;
     }
     if (supportsTree && researchEnabled && !isDiscovery && !master && !direct && !checklist) {
-      setPendingLoop({ task: combined, raw, mode: overrideMode, session: session.current });
+      setPendingLoop({ task: combined, mode: overrideMode, session: session.current });
       return;
     }
     const linked = !direct && view === 'auto_discovery' && candidate?.project === treeProject ? candidate : undefined;
@@ -1609,7 +1628,7 @@ export default function App() {
   }, [isRunning, sending, queuedPrompt, activeConv?.id]);
 
   const handleSteerNow = async () => {
-    const txt = inputText.trim();
+    const txt = withReferences(inputText);
     if (!txt || !activeConv || !isRunning || steering) return;
     setSteering(true);
     try {
@@ -1620,6 +1639,7 @@ export default function App() {
         [cid]: [...(prev[cid] || []), { id: `local_steer_${Date.now()}`, text: txt, ts: Date.now() }],
       }));
       setInputText('');
+      setSelectedRefs([]);
       showToast('已将实时纠偏指令注入运行中的研究流程');
     } catch (err: any) {
       showToast(err.message || '纠偏发送失败');
@@ -1945,7 +1965,7 @@ export default function App() {
 
   const canSubmit =
     !disabled &&
-    (Boolean(inputText.trim()) || (workflowMode === 'verify_manuscript' && Boolean(paperUrlInput.trim())));
+    (Boolean(inputText.trim()) || selectedRefs.length > 0 || (workflowMode === 'verify_manuscript' && Boolean(paperUrlInput.trim())));
 
   // Reusable flat hairline composer card (used on Home Hero 660px & Bottom of Active Chat 820px)
   const renderComposerCard = (compact: boolean) => (
@@ -2247,10 +2267,8 @@ export default function App() {
             }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              if (isRunning && inputText.trim() && activeConv) {
-                setQueuedPrompt({ cid: activeConv.id, text: inputText.trim() });
-                setInputText('');
-                showToast('已加入当前会话下一轮发送队列');
+              if (isRunning && (inputText.trim() || selectedRefs.length) && activeConv) {
+                queueFollowUp();
               } else {
                 void handleSend();
               }
@@ -2910,7 +2928,7 @@ export default function App() {
 
             {isRunning ? (
               <div className="flex items-center gap-1.5 shrink-0">
-                {inputText.trim() && (
+                {(inputText.trim() || selectedRefs.length > 0) && (
                   <>
                     <button
                       type="button"
@@ -2924,12 +2942,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (!activeConv) return;
-                        setQueuedPrompt({ cid: activeConv.id, text: inputText.trim() });
-                        setInputText('');
-                        showToast('已加入当前会话下一轮发送队列');
-                      }}
+                      onClick={queueFollowUp}
                       className="h-8 px-2.5 rounded-full border text-[12.5px] inline-flex items-center gap-1 hover:bg-[var(--dl-hover)]"
                       style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                       title="排队：等待当前任务结束后自动发送"
@@ -5194,7 +5207,7 @@ export default function App() {
               setPendingLoop(undefined);
               if (session.current !== pendingLoop.session) return;
               setChecks(items);
-              void handleSend(pendingLoop.raw, pendingLoop.mode, items);
+              void handleSend(pendingLoop.task, pendingLoop.mode, items);
             }}
           />
         </LazyBoundary>

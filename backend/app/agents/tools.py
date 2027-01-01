@@ -529,6 +529,76 @@ def tool_definitions() -> list[dict[str, Any]]:
     ] + mcp_manager.build_agent_mcp_tools()[0]
 
 
+_CITATION_BEARING_TOOLS = {
+    "search_project_library",
+    "get_library_paper_pages",
+    "search_literature",
+    "search_openalex",
+    "search_arxiv",
+    "search_pubmed",
+    "search_europepmc",
+    "search_semantic_scholar",
+    "expand_citations",
+    "import_papers_to_library",
+}
+
+
+def _tool_citations(parsed: dict[str, Any]) -> list[dict[str, Any]]:
+    raw_cites = parsed.get("citations")
+    if isinstance(raw_cites, list) and raw_cites:
+        return [c for c in raw_cites if isinstance(c, dict)]
+    candidates = parsed.get("hits") or parsed.get("papers") or parsed.get("items") or []
+    if not isinstance(candidates, list) or not candidates:
+        return []
+    out: list[dict[str, Any]] = []
+    for item in candidates:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        authors = item.get("authors") or []
+        first_au = str(authors[0]).strip() if authors else ""
+        yr = item.get("year")
+        page_num = item.get("page_number")
+        label = str(item.get("citation_label") or "").strip()
+        if not label:
+            au_tag = first_au.split()[-1] if first_au else title[:16]
+            if len(authors) > 1:
+                au_tag += "等"
+            pg_tag = f", p.{page_num}" if page_num else ""
+            label = f"[{au_tag}, {yr or 'n.d.'}{pg_tag}]"
+        out.append(
+            {
+                "index": len(out) + 1,
+                "label": label,
+                "paper_id": str(item.get("paper_id") or item.get("id") or ""),
+                "title": title,
+                "year": yr,
+                "doi": str(item.get("doi") or ""),
+                "page_number": page_num if isinstance(page_num, int) and page_num > 0 else None,
+                "exact_quote": str(item.get("quote") or item.get("exact_quote") or item.get("abstract") or "")[:280],
+            }
+        )
+    return out
+
+
+def _tool_summary(name: str, data: dict[str, Any], citations: list[dict[str, Any]]) -> str:
+    if isinstance(data.get("summary"), str) and data["summary"].strip():
+        return data["summary"].strip()[:240]
+    if name == "get_library_paper_pages":
+        return f"读取 {len(citations)} 页原文"
+    if name == "import_papers_to_library":
+        return f"已导入 {data.get('imported', 0)} 篇文献"
+    if name == "list_project_hypotheses":
+        return f"找到 {data.get('count', 0)} 条假说"
+    if name == "record_hypothesis_evidence":
+        return str((data.get("recorded_evidence") or {}).get("summary") or "")[:240]
+    if name == "search_project_library":
+        return f"找到 {data.get('count', 0)} 处匹配，{len(citations)} 条引文"
+    return f"找到 {data.get('count', len(citations))} 篇文献"
+
+
 class ToolExecutor:
     def __init__(
         self,
@@ -545,6 +615,9 @@ class ToolExecutor:
         self.document_only = False
         self.plan_todos: list[dict[str, str]] = []
         self.last_diff: str = ""
+        self.last_citations: list[dict[str, Any]] = []
+        self.last_summary = ""
+        self.turn_citations: list[dict[str, Any]] = []
 
     def save_bundle(self, kind: str, files: dict[str, str]) -> str:
         folder = f"{kind}/{uuid.uuid4().hex[:12]}"
@@ -593,6 +666,8 @@ class ToolExecutor:
         """Execute one tool call. Returns (output_text, is_error, newly_created_artifacts)."""
         before = len(self.created_artifacts)
         self.last_diff = ""
+        self.last_citations = []
+        self.last_summary = ""
         try:
             pre_h = await infra.run_lifecycle_hooks(
                 "pre_tool",
@@ -689,9 +764,49 @@ class ToolExecutor:
                 )
             except Exception:
                 pass
+            if not failed and name in _CITATION_BEARING_TOOLS | {"list_project_hypotheses", "record_hypothesis_evidence"}:
+                try:
+                    data = json.loads(out)
+                except ValueError:
+                    data = None
+                if isinstance(data, dict):
+                    if name in _CITATION_BEARING_TOOLS:
+                        self.last_citations = self._number_citations(_tool_citations(data))
+                    self.last_summary = _tool_summary(name, data, self.last_citations)
+                    if self.last_citations:
+                        # Put the shared numbering before long page text in the model's context.
+                        data.pop("citations", None)
+                        if name in {"search_project_library", "get_library_paper_pages"}:
+                            labels = {(c["paper_id"], c["page_number"]): c["label"] for c in self.last_citations}
+                            for row in data.get("hits") or data.get("chunks") or []:
+                                paper_id = row.get("paper_id") or data.get("paper", {}).get("id")
+                                key = (paper_id, row.get("page_number") or None)
+                                if key in labels:
+                                    row["citation_label"] = labels[key]
+                        out = json.dumps({"citations": self.last_citations, **data}, ensure_ascii=False)
             return _truncate(out), failed, self.created_artifacts[before:]
         except Exception as exc:
             return infra.redact_vault_secrets(f"Tool `{name}` failed: {exc}"), True, self.created_artifacts[before:]
+
+    def _number_citations(self, citations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        def key(cite: dict[str, Any]) -> tuple[Any, ...]:
+            return (cite.get("paper_id") or cite.get("doi") or cite.get("title"), cite.get("page_number"))
+
+        known = {key(c): c for c in self.turn_citations}
+        labels = {c["label"] for c in self.turn_citations}
+        numbered = []
+        for cite in citations:
+            identity = key(cite)
+            if identity not in known:
+                index = len(known) + 1
+                label = cite.get("label")
+                if not label or label in labels or re.fullmatch(r"\[\d+\]", label):
+                    label = f"[{index}]"
+                known[identity] = {**cite, "index": index, "label": label}
+                labels.add(label)
+                self.turn_citations.append(known[identity])
+            numbered.append(known[identity])
+        return numbered
 
     def _resolve_readable(self, raw_path: str) -> Path:
         try:
@@ -1327,25 +1442,12 @@ class ToolExecutor:
         seen_pages: set[int | None] = set()
         budget = 14000
         used = 0
-        for chunk in selected[:40]:
+        for chunk in selected:
             text = str(chunk.get("text") or "")
-            if used + len(text) > budget and rendered_chunks:
-                break
             raw_page = int(chunk.get("page_number") or 0)
             scope = str(chunk.get("source_scope") or "fulltext")
             page_num: int | None = raw_page if (raw_page > 0 and scope != "abstract") else None
             label = lit_library.format_human_citation(paper, page_num, scope)
-            rendered_chunks.append(
-                {
-                    "page_number": raw_page,
-                    "chunk_index": int(chunk.get("chunk_index") or 0),
-                    "section": str(chunk.get("section") or ""),
-                    "source_scope": scope,
-                    "citation_label": label,
-                    "text": text,
-                }
-            )
-            used += len(text)
             if page_num not in seen_pages:
                 seen_pages.add(page_num)
                 citations.append(
@@ -1360,6 +1462,19 @@ class ToolExecutor:
                         "exact_quote": " ".join(text.split())[:240],
                     }
                 )
+            if len(rendered_chunks) >= 40 or (used + len(text) > budget and rendered_chunks):
+                continue
+            rendered_chunks.append(
+                {
+                    "page_number": raw_page,
+                    "chunk_index": int(chunk.get("chunk_index") or 0),
+                    "section": str(chunk.get("section") or ""),
+                    "source_scope": scope,
+                    "citation_label": label,
+                    "text": text,
+                }
+            )
+            used += len(text)
         return json.dumps(
             {
                 "ok": True,
