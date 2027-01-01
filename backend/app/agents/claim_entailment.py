@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import difflib
 import json
-import math
 import re
 from typing import Any, Callable
+
+from .. import config
+from .privacy import PrivacySession
 
 _CITE_CMD_RE = re.compile(
     r"\\(?:cite|citep|citet|autocite|textcite|parencite|citealp|citealt|citeauthor|citeyear)\*?(?:\[[^\]]*\])*\{([^}]+)\}"
@@ -522,6 +524,8 @@ def _paper_id(paper: dict[str, Any]) -> str:
 
 
 def _paper_has_fulltext(paper: dict[str, Any]) -> bool:
+    if paper.get("fulltext_status") == "abstract_only":
+        return False
     if paper.get("has_fulltext") is True:
         return True
     status = str(paper.get("fulltext_status") or "").strip().lower()
@@ -869,7 +873,7 @@ def _split_evidence_sentences(text: str) -> list[str]:
     if not flat:
         return []
     spans = _split_block_into_sentence_spans(flat)
-    return [s for _a, _b, s in spans if len(s) >= 8]
+    return [s for _a, _b, s in spans if s.strip()]
 
 
 def _score_candidate(
@@ -881,6 +885,8 @@ def _score_candidate(
     c_lat, c_bg, c_ent = claim_tok
     e_lat, e_bg, e_ent = _tokenize_hybrid(cand_text)
 
+    if c_ent and not c_ent.issubset(e_ent):
+        return 0.0, 0.0, 0
     shared_lat = c_lat & e_lat
     shared_bg = c_bg & e_bg
     shared_ent = c_ent & e_ent
@@ -918,6 +924,12 @@ def _retrieve_top_evidence(
     top_k: int = 5,
 ) -> list[dict[str, Any]]:
     claim_tok = _tokenize_hybrid(claim_text)
+    label_pattern = r"\b(?i:sample|group|catalyst|material|treatment)\s+([A-Z][0-9]*)(?![\w-])"
+    labels = set(re.findall(label_pattern, claim_text))
+    # In “tetracycline removal efficiency”, the analyte qualifies the measurement.
+    analyte_pattern = r"(?<!\S)([a-zA-Z][\w-]*)\s+(?:removal|degradation|adsorption)\b"
+    generic = _STOPWORDS_EN | {"efficient", "effective", "enhanced", "increased", "high", "low"}
+    analytes = set(re.findall(analyte_pattern, claim_text.lower())) - generic
     claim_nums = _extract_claim_numbers(claim_text)
     scored: list[tuple[float, float, int, dict[str, Any]]] = []
 
@@ -926,7 +938,14 @@ def _retrieve_top_evidence(
         if not sents:
             continue
         for sent in sents:
-            score, lex_ov, shared_terms = _score_candidate(claim_tok, claim_nums, sent)
+            # Compare observations within contrastive clauses but display the original sentence.
+            clauses = re.split(r";|，而|(?:,?\s+)(?:whereas|while|but)\s+", sent, flags=re.I)
+            ranked = [(_score_candidate(claim_tok, claim_nums, clause), clause) for clause in clauses
+                      if labels.issubset(re.findall(label_pattern, clause))
+                      and (not analytes or analytes.issubset(_LATIN_WORD_RE.findall(clause.lower())))]
+            if not ranked:
+                continue
+            (score, lex_ov, shared_terms), observation = max(ranked, key=lambda pair: pair[0])
             if score <= 0.0:
                 continue
             scored.append(
@@ -941,6 +960,8 @@ def _retrieve_top_evidence(
                         "year": ch["year"],
                         "page_number": int(ch.get("page_number") or 0),
                         "exact_quote": sent,
+                        "source_scope": ch["source_scope"],
+                        "_observation": observation,
                         "_score": round(score, 4),
                         "_lex_ov": round(lex_ov, 4),
                         "_shared_terms": shared_terms,
@@ -994,15 +1015,14 @@ def _deterministic_entailment(
         for e in evidence
         if float(e.get("_lex_ov") or 0.0) >= 0.14 or int(e.get("_shared_terms") or 0) >= 2
     ]
-    if not overlapping_ev:
-        overlapping_ev = evidence[:1]
+
 
     # 1. Numeric/unit consistency check
     for idx, cn in enumerate(claim_nums):
         found_match = False
         conflict_candidates: list[dict[str, Any]] = []
         for ev in overlapping_ev:
-            ev_nums = _extract_claim_numbers(ev["exact_quote"])
+            ev_nums = _extract_claim_numbers(ev["_observation"])
             if any(_numbers_match(cn, en) for en in ev_nums):
                 found_match = True
                 break
@@ -1031,7 +1051,7 @@ def _deterministic_entailment(
             # Guard: require solid topical overlap before asserting polarity contradiction
             if float(ev.get("_lex_ov") or 0.0) < 0.18 and int(ev.get("_shared_terms") or 0) < 2:
                 continue
-            ev_pol, ev_cue = _detect_polarity(ev["exact_quote"])
+            ev_pol, ev_cue = _detect_polarity(ev["_observation"])
             if (claim_pol == "positive" and ev_pol == "negative") or (
                 claim_pol == "negative" and ev_pol == "positive"
             ):
@@ -1136,6 +1156,7 @@ def _strip_private_keys(ev_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "year": e["year"],
             "page_number": e["page_number"],
             "exact_quote": e["exact_quote"],
+            "source_scope": e["source_scope"],
         }
         for e in ev_list
     ]
@@ -1144,6 +1165,17 @@ def _strip_private_keys(ev_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # 4. Main dual-track citation entailment auditor
 # ---------------------------------------------------------------------------
+
+def _valid_judgment(response: Any, count: int) -> bool:
+    if type(response) is not dict or set(response) != {"verdict", "confidence", "rationale", "quote_index"}:
+        return False
+    return (
+        type(response["verdict"]) is str and response["verdict"] in _VALID_VERDICTS
+        and type(response["confidence"]) in (float, int) and 0 <= response["confidence"] <= 1
+        and type(response["rationale"]) is str and bool(response["rationale"].strip())
+        and type(response["quote_index"]) is int and 0 <= response["quote_index"] < count
+    )
+
 
 def audit_paper_citations(
     tex_source: str,
@@ -1174,6 +1206,14 @@ def audit_paper_citations(
 
     key_resolution = resolve_cite_keys_to_library(all_keys, bib_text, project_papers)
 
+    privacy = None
+    if llm_judge_fn is not None and not local_only:
+        try:
+            # load_config silently substitutes defaults for a corrupt settings file.
+            privacy = config.AppConfig.model_validate_json(config.CONFIG_PATH.read_bytes()).privacy
+            local_only = privacy.mode == "local_only"
+        except Exception:
+            local_only = True
     privacy_blocked_llm = bool(local_only and llm_judge_fn is not None)
     use_llm = bool(llm_judge_fn is not None and not local_only)
     mode = "hybrid_llm" if use_llm else "deterministic_local"
@@ -1195,7 +1235,7 @@ def audit_paper_citations(
         fulltext_candidates: list[dict[str, Any]] = []
         missing_keys: list[str] = []
         no_fulltext_keys: list[str] = []
-        abstract_note_keys: list[str] = []
+        abstract_candidates: list[dict[str, Any]] = []
 
         for k in cite_keys:
             res = key_resolution.get(k)
@@ -1207,28 +1247,29 @@ def audit_paper_citations(
                 no_fulltext_keys.append(k)
                 continue
             raw_chunks = (paper_chunks_by_id or {}).get(pid) or []
-            ft_chunks = [
-                c
-                for c in raw_chunks
-                if str(c.get("text") or "").strip()
-                and str(c.get("source_scope") or "fulltext").strip().lower() != "abstract"
-            ]
-            if not ft_chunks:
+            base = {"bib_key": k, "paper_id": pid, "title": res["title"], "year": res["year"]}
+            has_fulltext = False
+            for chunk in raw_chunks:
+                scope = str(chunk.get("source_scope") or "").strip().lower()
+                text = str(chunk.get("text") or "").strip()
+                if not text or scope not in {"fulltext", "abstract"}:
+                    continue
+                item = {**base, "source_scope": scope, "text": text,
+                        "page_number": int(chunk.get("page_number") or chunk.get("page") or 0)}
+                if scope == "fulltext":
+                    fulltext_candidates.append(item)
+                    has_fulltext = True
+                else:
+                    abstract_candidates.append(item)
+            if not has_fulltext:
                 no_fulltext_keys.append(k)
-                if raw_chunks or (res.get("paper") or {}).get("abstract"):
-                    abstract_note_keys.append(k)
-                continue
-            for c in ft_chunks:
-                fulltext_candidates.append(
-                    {
-                        "bib_key": k,
-                        "paper_id": pid,
-                        "title": res.get("title") or "",
-                        "year": res.get("year"),
-                        "page_number": int(c.get("page_number") or c.get("page") or 0),
-                        "text": str(c.get("text") or ""),
-                    }
-                )
+                abstract = res["paper"].get("abstract")
+                if abstract:
+                    abstract_candidates.append({**base, "source_scope": "abstract", "text": abstract, "page_number": 0})
+
+        abstract_evidence = _strip_private_keys(_retrieve_top_evidence(claim_text, abstract_candidates, top_k))
+        missing_details = ([{"type": "missing_bib_entry", "bib_key": k} for k in missing_keys]
+                           + [{"type": "missing_fulltext", "bib_key": k} for k in no_fulltext_keys])
 
         # Case A: Missing BibTeX entry and no other fulltext evidence
         if not fulltext_candidates and missing_keys and len(missing_keys) == len(cite_keys):
@@ -1257,8 +1298,8 @@ def audit_paper_citations(
             notes: list[str] = []
             if no_fulltext_keys:
                 notes.append(f"项目文献库缺少以下引文的全文分块：{', '.join(no_fulltext_keys)}")
-            if abstract_note_keys:
-                notes.append(f"（其中 {', '.join(abstract_note_keys)} 仅有摘要，不能作为全文核实依据）")
+            if abstract_evidence:
+                notes.append("摘要仅供定位候选证据。")
             if missing_keys:
                 notes.append(f"（且缺少 BibTeX 条目：{', '.join(missing_keys)}）")
             claims_out.append(
@@ -1269,10 +1310,8 @@ def audit_paper_citations(
                     "verdict": verdict,
                     "confidence": 0.0,
                     "rationale": "；".join(notes) or "未找到所引论文全文，无法完成句级事实验证。",
-                    "mismatch_details": [
-                        {"type": "missing_fulltext", "bib_key": nk} for nk in no_fulltext_keys
-                    ],
-                    "evidence": [],
+                    "mismatch_details": missing_details,
+                    "evidence": abstract_evidence,
                 }
             )
             continue
@@ -1280,6 +1319,10 @@ def audit_paper_citations(
         # Retrieve top-K relevant sentences strictly from cited papers
         top_evidence = _retrieve_top_evidence(claim_text, fulltext_candidates, top_k=top_k)
         clean_evidence = _strip_private_keys(top_evidence)
+        represented = {ev["bib_key"] for ev in clean_evidence}
+        for key in cite_keys:
+            if key not in represented and key not in missing_keys and key not in no_fulltext_keys:
+                missing_details.append({"type": "no_matching_evidence", "bib_key": key})
 
         # Track 1: Deterministic fact verifier
         det = _deterministic_entailment(claim_text, top_evidence)
@@ -1291,48 +1334,49 @@ def audit_paper_citations(
         # Track 2: Optional structured LLM NLI judge (strictly skipped when local_only=True)
         if use_llm and llm_judge_fn is not None and clean_evidence:
             try:
-                llm_res = llm_judge_fn(claim_text, clean_evidence)
-            except Exception as exc:
-                llm_res = None
-                rationale = f"{rationale}（LLM 复核调用异常，已回退至确定性本地结果：{exc}）"
+                session = PrivacySession(privacy.mode, "llm_judge", False, privacy.restore_in_response)
 
-            if isinstance(llm_res, dict):
-                llm_verdict = str(llm_res.get("verdict") or "").strip().lower()
-                llm_rationale = str(llm_res.get("rationale") or "").strip()
+                def mask(value: Any) -> Any:
+                    if value is None:
+                        return None
+                    text = str(value)
+                    masked = session.sanitize_text(text, privacy)
+                    return value if type(value) is int and masked == text else masked
+
+                # Mask before LaTeX cleanup, which can otherwise fragment confidential paths.
+                safe_claim = mask(_clean_latex_text(mask(_CITE_CMD_RE.sub("", cl["raw_sentence"]))))
+                safe_evidence = [{key: mask(value) for key, value in ev.items()} for ev in clean_evidence]
+            except Exception:
+                privacy_blocked_llm = True
+                use_llm = False
+                mode = "deterministic_local"
+            else:
                 try:
-                    llm_conf = float(llm_res.get("confidence", confidence))
-                    llm_conf = max(0.0, min(1.0, llm_conf)) if math.isfinite(llm_conf) else confidence
-                except (TypeError, ValueError):
-                    llm_conf = confidence
-                q_idx = llm_res.get("quote_index")
-                if isinstance(q_idx, int) and 0 <= q_idx < len(clean_evidence):
-                    # Move the LLM-selected quote to the front for display clarity
-                    chosen = clean_evidence[q_idx]
-                    clean_evidence = [chosen] + [
-                        e for i, e in enumerate(clean_evidence) if i != q_idx
-                    ]
+                    response = llm_judge_fn(safe_claim, safe_evidence)
+                    if _valid_judgment(response, len(clean_evidence)):
+                        index = response["quote_index"]
+                        chosen = _deterministic_entailment(claim_text, [top_evidence[index]])
+                        if det["verdict"] == "contradicted" and (
+                            response["verdict"] != "contradicted" or chosen["verdict"] != "contradicted"
+                        ):
+                            mismatch_details.append({"type": "guard_override", "llm_verdict": response["verdict"]})
+                        elif response["verdict"] == "supported" and _extract_claim_numbers(claim_text) and chosen["verdict"] != "supported":
+                            mismatch_details.append({"type": "guard_override", "reason": "selected_quote_lacks_numeric_support"})
+                        else:
+                            verdict = response["verdict"]
+                            confidence = round(response["confidence"], 3)
+                            rationale = session.restore_text(response["rationale"].strip())
+                            clean_evidence.insert(0, clean_evidence.pop(index))
+                except Exception:
+                    rationale += "（LLM 复核失败，采用本地结果。）"
 
-                if llm_verdict in _VALID_VERDICTS:
-                    # Deterministic numeric conflict guard: NEVER let LLM downgrade hard numeric conflict!
-                    if det["has_numeric_conflict"] and llm_verdict != "contradicted":
-                        verdict = "contradicted"
-                        confidence = max(det["confidence"], 0.92)
-                        mismatch_details.append(
-                            {
-                                "type": "guard_override",
-                                "llm_verdict": llm_verdict,
-                                "reason": "deterministic_numeric_conflict_guard",
-                            }
-                        )
-                        rationale = (
-                            f"[数值冲突强守卫拦截：LLM 原判 {llm_verdict} 已被确定性数值核查覆写为 contradicted] "
-                            f"{det['rationale']}"
-                        )
-                    else:
-                        verdict = llm_verdict
-                        confidence = round(llm_conf, 3)
-                        rationale = llm_rationale or rationale
-
+        if missing_details:
+            mismatch_details.extend(missing_details)
+            rationale += "；部分引文缺少可核验的全文证据。"
+            if verdict == "supported":
+                verdict = "partial"
+                confidence = min(confidence, 0.62)
+        clean_evidence.extend(abstract_evidence)
         counts[verdict] += 1
         claims_out.append(
             {

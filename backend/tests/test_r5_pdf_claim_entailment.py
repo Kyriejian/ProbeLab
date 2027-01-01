@@ -21,6 +21,8 @@ from pypdf.generic import (
     TextStringObject,
 )
 
+from app import config, storage
+from app.agents import privacy
 from app.agents.claim_entailment import (
     audit_paper_citations,
     extract_cited_claims,
@@ -761,3 +763,136 @@ def test_audit_llm_hybrid_numeric_guard_and_local_only_firewall():
     assert report_local["mode"] == "deterministic_local"
     assert report_local["privacy_blocked_llm"] is True
     assert report_local["claims"][0]["verdict"] == "contradicted"
+
+
+@pytest.fixture
+def citation_inputs():
+    quote = "Quartz removal efficiency reached 96.4%."
+    return (
+        r"Quartz removal efficiency reached 96.4\% \cite{Quartz}.",
+        "@article{Quartz, title={Quartz study}}",
+        [{"id": "Quartz-id", "title": "Quartz study", "year": 2025}],
+        {"Quartz-id": [{"source_scope": "fulltext", "text": quote, "page_number": 8}]},
+    )
+
+
+@pytest.mark.parametrize("failure", ["local_only", "corrupt", "missing", "masking"])
+def test_privacy_failure_closes_callback(citation_inputs, monkeypatch, failure):
+    cfg = config.load_config()
+    if failure == "local_only":
+        cfg.privacy.mode = "local_only"
+        config.save_config(cfg)
+    elif failure == "corrupt":
+        config.CONFIG_PATH.write_text("{", encoding="utf-8")
+    elif failure == "missing":
+        config.CONFIG_PATH.unlink()
+    else:
+        def fail_mask(*args):
+            raise ValueError("private-exception")
+        monkeypatch.setattr(privacy.PrivacySession, "sanitize_text", fail_mask)
+    report = audit_paper_citations(*citation_inputs, llm_judge_fn=lambda *_: pytest.fail("callback ran"))
+    assert report["privacy_blocked_llm"] and report["mode"] == "deterministic_local"
+    assert report["claims"][0]["verdict"] == "supported"
+    assert "private-exception" not in str(report)
+
+
+def test_callback_masks_all_fields_and_contains_errors(citation_inputs):
+    cfg = config.load_config()
+    cfg.privacy.custom_terms = [config.PrivacyTermRule(term=t) for t in ("Quartz", "2025")]
+    config.save_config(cfg)
+    calls = []
+    def judge(claim, evidence):
+        calls.append((claim, evidence))
+        raise RuntimeError("private-exception")
+    tex, bib, papers, chunks = citation_inputs
+    tex = tex.replace("Quartz removal", r"Quartz /data/fixture/results.csv analyst@example.org removal")
+    report = audit_paper_citations(tex, bib, papers, chunks, llm_judge_fn=judge)
+    assert len(calls) == 1
+    assert all(value not in str(calls) for value in ("Quartz", "2025", "analyst@example.org", "/data/fixture"))
+    assert "private-exception" not in str(report)
+    assert report["claims"][0]["evidence"][0]["bib_key"] == "Quartz"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("verdict", []), ("verdict", "invalid"), ("confidence", True), ("confidence", "0.9"),
+    ("confidence", float("nan")), ("confidence", 2), ("rationale", "  "), ("rationale", {}),
+    ("quote_index", -1), ("quote_index", True), ("quote_index", 1), ("quote_index", None),
+])
+def test_invalid_judgment_keeps_local_result(citation_inputs, field, value):
+    result = {"verdict": "contradicted", "confidence": 0.9, "rationale": "Remote", "quote_index": 0}
+    if value is None:
+        del result[field]
+    else:
+        result[field] = value
+    report = audit_paper_citations(*citation_inputs, llm_judge_fn=lambda *_: result)
+    assert report["claims"] == audit_paper_citations(*citation_inputs)["claims"]
+
+
+def test_selected_quote_requires_own_numeric_support(citation_inputs):
+    tex, bib, papers, chunks = citation_inputs
+    chunks["Quartz-id"][0]["text"] = "Quartz removal efficiency was measured."
+    result = {"verdict": "supported", "confidence": 1, "rationale": "Remote", "quote_index": 0}
+    report = audit_paper_citations(tex, bib, papers, chunks, llm_judge_fn=lambda *_: result)
+    assert report["claims"][0]["verdict"] == "partial"
+    assert any(m["type"] == "guard_override" for m in report["claims"][0]["mismatch_details"])
+
+
+def test_storage_fulltext_abstract_and_unknown_scope(citation_inputs):
+    tex, bib, papers, chunks = citation_inputs
+    project = storage.create_project("entailment")["id"]
+    paper = storage.upsert_project_paper(project, papers[0])
+    storage.replace_paper_chunks(project, paper["id"], chunks[paper["id"]])
+    abstract = storage.upsert_project_paper(project, {"title": "Separate paper", "abstract": "Quartz removal efficiency reached 96.4%."})
+    stored = storage.list_project_papers(project)
+    rows = storage.list_paper_chunks(project, paper["id"])
+    bib += "\n@article{abs, title={Separate paper}}"
+    chunks = {paper["id"]: rows, abstract["id"]: [{**rows[0], "source_scope": "summary"}]}
+    mixed = audit_paper_citations(tex.replace("{Quartz}", "{Quartz,abs,absent}"), bib, stored, chunks)["claims"][0]
+    assert mixed["verdict"] == "partial"
+    assert [(e["source_scope"], e["page_number"]) for e in mixed["evidence"]] == [("fulltext", 8), ("abstract", 0)]
+    assert {m["bib_key"] for m in mixed["mismatch_details"]} == {"abs", "absent"}
+    only = audit_paper_citations(tex.replace("{Quartz}", "{abs}"), bib, stored, chunks)["claims"][0]
+    assert only["verdict"] == "unverified_no_fulltext"
+    assert only["evidence"][0]["exact_quote"] == abstract["abstract"]
+
+
+@pytest.mark.parametrize("target,other,verdict", [
+    ("increased to 62%", "increased to 96%", "contradicted"),
+    ("increased to 96%", "decreased to 62%", "supported"),
+])
+def test_directions_and_numbers_stay_with_entity(citation_inputs, target, other, verdict):
+    _, bib, papers, chunks = citation_inputs
+    claim = r"Sample A removal efficiency increased to 96\% \cite{Quartz}."
+    quote = f"Sample B removal efficiency {other}, whereas Sample A removal efficiency {target}."
+    chunks["Quartz-id"] = [
+        {"source_scope": "fulltext", "page": 1, "text": f"Sample B removal efficiency {other}."},
+        {"source_scope": "fulltext", "page": 9, "text": quote},
+    ]
+    result = audit_paper_citations(claim, bib, papers, chunks)["claims"][0]
+    assert result["verdict"] == verdict
+    assert (result["evidence"][0]["exact_quote"], result["evidence"][0]["page_number"]) == (quote, 9)
+
+
+def test_analyte_qualifies_measurement_and_missing_evidence_limits_multi_cite(citation_inputs):
+    _, bib, papers, _ = citation_inputs
+    claim = r"Tetracycline removal efficiency increased to 96\% \cite{Quartz}."
+    bib += "\n@article{other, title={Independent study}}"
+    papers.append({"id": "other", "title": "Independent study"})
+    wrong = "Rhodamine removal efficiency increased to 96%."
+    right = "Tetracycline removal efficiency increased to 62%."
+    chunks = {"Quartz-id": [{"text": right, "page": 4, "source_scope": "fulltext"},
+                             {"text": wrong, "page": 7, "source_scope": "fulltext"}],
+              "other": [{"text": wrong, "source_scope": "fulltext"}]}
+    result = audit_paper_citations(claim, bib, papers, chunks)["claims"][0]
+    assert result["verdict"] == "contradicted"
+    assert (result["mismatch_details"][0]["quote"], result["mismatch_details"][0]["page_number"]) == (right, 4)
+    mixed = claim.replace("96", "62").replace("{Quartz}", "{Quartz,other}")
+    result = audit_paper_citations(mixed, bib, papers, chunks)["claims"][0]
+    assert result["verdict"] == "partial"
+    assert {"type": "no_matching_evidence", "bib_key": "other"} in result["mismatch_details"]
+
+
+def test_valid_structured_judgment_applied(citation_inputs):
+    response = {"verdict": "partial", "confidence": 0.75, "rationale": "Additional controls needed.", "quote_index": 0}
+    result = audit_paper_citations(*citation_inputs, llm_judge_fn=lambda *_: response)["claims"][0]
+    assert (result["verdict"], result["confidence"], result["rationale"]) == ("partial", 0.75, response["rationale"])
