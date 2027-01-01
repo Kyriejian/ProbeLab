@@ -1,0 +1,3471 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import DOMPurify from 'dompurify';
+import {
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  BarChart3,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Copy,
+  Download,
+  FilePlus2,
+  FlaskConical,
+  Image as ImageIcon,
+  Loader2,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
+import { Badge, EmptyState, SegmentedControl, StatusBanner } from './ui';
+
+// ---------------------------------------------------------------------------
+// Public Props & Backend-aligned Contracts (stats_engine.py / pub_figure.py)
+// ---------------------------------------------------------------------------
+
+export interface StatsFigureStudioPanelProps {
+  projectId: string;
+  papers?: Array<{ id: string; title: string }>;
+  onSavedToPaper?: (paperId: string, figureLabel: string) => void;
+  className?: string;
+}
+
+type StudioTab = 'stats' | 'fit' | 'figure';
+
+type StatTestType =
+  | 'ttest_independent'
+  | 'ttest_paired'
+  | 'ttest_one_sample'
+  | 'anova_one_way'
+  | 'mann_whitney_u'
+  | 'wilcoxon_signed_rank'
+  | 'kruskal_wallis'
+  | 'chi2_independence'
+  | 'fisher_exact_2x2'
+  | 'pearson'
+  | 'spearman'
+  | 'ols_regression';
+
+type FitModelType =
+  | 'pseudo_first_order'
+  | 'pseudo_second_order'
+  | 'first_order_decay'
+  | 'langmuir'
+  | 'freundlich'
+  | 'arrhenius'
+  | 'spectrum_deconvolution'
+  | 'eis_nyquist';
+
+type FigureType =
+  | 'group_comparison'
+  | 'scatter_fit'
+  | 'spectrum_deconv'
+  | 'kinetics_isotherm'
+  | 'nyquist_eis'
+  | 'multi_panel';
+
+type JournalPresetId =
+  | 'nature_single'
+  | 'nature_double'
+  | 'acs_single'
+  | 'acs_double'
+  | 'science_single'
+  | 'rsc_single';
+
+type PaletteId = 'okabe_ito' | 'tol_muted' | 'nature_npg' | 'graphite_mono';
+
+type SpectrumKind = 'xps' | 'xrd' | 'ftir' | 'raman';
+type PeakShape = 'gaussian' | 'lorentzian' | 'pseudo_voigt';
+type BaselineMode = 'linear' | 'iterative' | 'none';
+type ErrorBarMode = 'sd' | 'sem' | 'ci95' | 'none';
+
+interface StatTestResult {
+  test?: string;
+  recommended?: 'Welch' | 'Student' | string;
+  student?: { t: number | null; df: number | null; p: number | null; ci95: [number, number] | null };
+  welch?: { t: number | null; df: number | null; p: number | null; ci95: [number, number] | null };
+  levene?: { W: number | null; p: number | null };
+  t?: number | null;
+  df?: number | null;
+  df1?: number | null;
+  df2?: number | null;
+  F?: number | null;
+  H?: number | null;
+  U?: number | null;
+  U1?: number | null;
+  U2?: number | null;
+  W_plus?: number | null;
+  W_minus?: number | null;
+  z?: number | null;
+  chi2?: number | null;
+  p?: number | null;
+  p_value?: number | null;
+  mean?: number | null;
+  mean_diff?: number | null;
+  ci95?: [number, number] | null;
+  ci95_fisherz?: [number, number] | null;
+  cohens_d?: number | null;
+  cohens_dz?: number | null;
+  hedges_g?: number | null;
+  eta2?: number | null;
+  omega2?: number | null;
+  r?: number | null;
+  rho?: number | null;
+  p_method?: string;
+  r_rb?: number | null;
+  rank_biserial_r?: number | null;
+  cramers_v?: number | null;
+  min_expected?: number | null;
+  expected?: number[][];
+  odds_ratio?: number | null;
+  n?: number;
+  groups?: Array<{ n: number; mean: number; sd: number; sem: number }>;
+  posthoc_holm?: Array<{ pair: [number, number]; diff: number; p_raw: number; p_holm: number }>;
+  posthoc_tukey?: Array<{ pair: [number, number]; diff: number; q: number; p: number; hsd: number; significant: boolean }>;
+  posthoc_dunn?: Array<{ pair: [number, number]; z: number; p_raw: number; p_bonf: number }>;
+  coefficients?: Array<{ name: string; coef: number; se: number; t: number | null; p: number | null; ci95: [number, number] | null }>;
+  r2?: number | null;
+  r2_adj?: number | null;
+  rmse?: number | null;
+  mae?: number | null;
+  vif?: Array<number | null>;
+  durbin_watson?: number | null;
+  report_snippet_en?: string;
+  report_snippet_zh?: string;
+  assumptions?: string[];
+  warnings?: string[];
+  reproduce_python?: string;
+}
+
+interface DeconvPeak {
+  center: number;
+  fwhm: number;
+  height: number;
+  area: number;
+  eta?: number;
+  area_pct: number;
+  scherrer_nm?: number;
+}
+
+interface FitModelResult {
+  model?: string;
+  params: Record<string, number>;
+  param_se?: Record<string, number | null>;
+  param_ci95?: Record<string, [number, number] | null>;
+  r2?: number | null;
+  r2_adj?: number | null;
+  rmse?: number | null;
+  chi2_red?: number | null;
+  aic?: number | null;
+  bic?: number | null;
+  residuals?: number[];
+  x_fit?: number[];
+  y_fit?: number[];
+  ci_lo?: number[];
+  ci_hi?: number[];
+  converged?: boolean;
+  R_L?: number | null;
+  C0?: number | null;
+  Rs?: number | null;
+  Rct?: number | null;
+  center_x?: number | null;
+  center_y?: number | null;
+  radius?: number | null;
+  depression_angle_deg?: number | null;
+  peak_shape?: string;
+  n_peaks?: number;
+  baseline?: number[];
+  background_subtracted?: number[];
+  envelope?: number[];
+  components?: number[][];
+  peaks?: DeconvPeak[];
+  scherrer?: number[];
+  report_snippet_en?: string;
+  report_snippet_zh?: string;
+  assumptions?: string[];
+  warnings?: string[];
+  reproduce_python?: string;
+}
+
+interface PubFigureSpec {
+  figure_type: FigureType;
+  preset: JournalPresetId;
+  palette: PaletteId;
+  x_label?: string;
+  y_label?: string;
+  title?: string;
+  data: Record<string, unknown>;
+}
+
+interface PubFigureRenderResult {
+  ok?: boolean;
+  error?: string;
+  preset?: string;
+  palette?: string;
+  width_mm?: number;
+  height_mm?: number;
+  dpi?: number;
+  svg?: string;
+  svg_text?: string;
+  png_base64?: string;
+  caption_suggestion?: string;
+  caption_en?: string;
+  caption_zh?: string;
+  matplotlib_script?: string;
+  data_summary?: Record<string, unknown>;
+  warnings?: string[];
+}
+
+interface SaveToPaperResult {
+  ok?: boolean;
+  error?: string;
+  paper_id?: string;
+  figure_id?: string;
+  label?: string;
+  file_path?: string;
+  latex_snippet?: string;
+  caption_zh?: string;
+  caption_en?: string;
+  warnings?: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Constants aligned verbatim with stats_engine.py & pub_figure.py
+// ---------------------------------------------------------------------------
+
+const STAT_TEST_OPTIONS: Array<{
+  value: StatTestType;
+  label: string;
+  group: string;
+  apiTestType: string;
+  hint: string;
+}> = [
+  {
+    value: 'ttest_independent',
+    label: 'Student / Welch 独立 t 检验',
+    group: '参数检验',
+    apiTestType: 'ttest_independent',
+    hint: '两组独立样本均值差异，自动附 Levene 方差齐性检验与 Hedges\' g',
+  },
+  {
+    value: 'ttest_paired',
+    label: '配对样本 t 检验',
+    group: '参数检验',
+    apiTestType: 'ttest_paired',
+    hint: '同一样本处理前后成对观测，输出 Cohen\'s dz 与差值 95% CI',
+  },
+  {
+    value: 'ttest_one_sample',
+    label: '单样本 t 检验',
+    group: '参数检验',
+    apiTestType: 'ttest_one_sample',
+    hint: '检验样本均值与给定理论基准值 μ₀ 的偏离',
+  },
+  {
+    value: 'anova_one_way',
+    label: '单因素 ANOVA + 事后比较',
+    group: '参数检验',
+    apiTestType: 'anova_one_way',
+    hint: '多组均值比较，含 η²/ω²、Tukey-Kramer HSD 与 Holm 校正',
+  },
+  {
+    value: 'mann_whitney_u',
+    label: 'Mann-Whitney U 检验',
+    group: '非参数检验',
+    apiTestType: 'mann_whitney_u',
+    hint: '两组独立非正态样本秩和比较，带结值校正与秩双列相关 r',
+  },
+  {
+    value: 'wilcoxon_signed_rank',
+    label: 'Wilcoxon 符号秩检验',
+    group: '非参数检验',
+    apiTestType: 'wilcoxon_signed_rank',
+    hint: '配对差值的非参数检验，自动剔除零差并校正结值',
+  },
+  {
+    value: 'kruskal_wallis',
+    label: 'Kruskal-Wallis H 检验',
+    group: '非参数检验',
+    apiTestType: 'kruskal_wallis',
+    hint: '多组独立样本非参数比较，附 Dunn-Bonferroni 事后检验',
+  },
+  {
+    value: 'chi2_independence',
+    label: '卡方独立性检验 (χ²)',
+    group: '列联表',
+    apiTestType: 'chi2_independence',
+    hint: 'R×C 计数列联表独立性检验，输出期望频数与 Cramér\'s V',
+  },
+  {
+    value: 'fisher_exact_2x2',
+    label: 'Fisher 2×2 精确检验',
+    group: '列联表',
+    apiTestType: 'fisher_exact_2x2',
+    hint: '小样本 2×2 四格表双侧精确概率与比值比 OR',
+  },
+  {
+    value: 'pearson',
+    label: 'Pearson 线性相关',
+    group: '相关与回归',
+    apiTestType: 'correlation_analysis',
+    hint: '双变量线性相关 r，含 Fisher-z 变换 95% 置信区间',
+  },
+  {
+    value: 'spearman',
+    label: 'Spearman 秩相关',
+    group: '相关与回归',
+    apiTestType: 'correlation_analysis',
+    hint: '单调关系 ρ，n≤8 时采用精确置换 p 值',
+  },
+  {
+    value: 'ols_regression',
+    label: '多元 OLS 回归 + VIF',
+    group: '相关与回归',
+    apiTestType: 'ols_regression',
+    hint: '多特征最小二乘回归，输出系数 t/p/CI、VIF 共线性与 Durbin-Watson',
+  },
+];
+
+const FIT_MODEL_OPTIONS: Array<{
+  value: FitModelType;
+  label: string;
+  shortLabel: string;
+  xLabel: string;
+  yLabel: string;
+  formula: string;
+}> = [
+  {
+    value: 'pseudo_first_order',
+    label: '拟一级动力学 (PFO)',
+    shortLabel: '拟一级动力学',
+    xLabel: 't (min)',
+    yLabel: 'q_t (mg g⁻¹)',
+    formula: 'q(t) = q_e (1 - exp(-k₁ t))',
+  },
+  {
+    value: 'pseudo_second_order',
+    label: '拟二级动力学 (PSO)',
+    shortLabel: '拟二级动力学',
+    xLabel: 't (min)',
+    yLabel: 'q_t (mg g⁻¹)',
+    formula: 'q(t) = (k₂ q_e² t) / (1 + k₂ q_e t)',
+  },
+  {
+    value: 'first_order_decay',
+    label: '衰减一级动力学',
+    shortLabel: '衰减一级',
+    xLabel: 't (min)',
+    yLabel: 'C / C₀',
+    formula: 'C(t)/C₀ = exp(-k₁ t)',
+  },
+  {
+    value: 'langmuir',
+    label: 'Langmuir 吸附等温线',
+    shortLabel: 'Langmuir',
+    xLabel: 'C_e (mg L⁻¹)',
+    yLabel: 'q_e (mg g⁻¹)',
+    formula: 'q_e = (q_max K_L C_e) / (1 + K_L C_e)',
+  },
+  {
+    value: 'freundlich',
+    label: 'Freundlich 吸附等温线',
+    shortLabel: 'Freundlich',
+    xLabel: 'C_e (mg L⁻¹)',
+    yLabel: 'q_e (mg g⁻¹)',
+    formula: 'q_e = K_F C_e^(1/n)',
+  },
+  {
+    value: 'arrhenius',
+    label: 'Arrhenius 活化能',
+    shortLabel: 'Arrhenius',
+    xLabel: 'T (K)',
+    yLabel: 'k (min⁻¹)',
+    formula: 'ln(k) = ln(A) - E_a / (R T)',
+  },
+  {
+    value: 'spectrum_deconvolution',
+    label: 'XRD / XPS / FTIR / Raman 分峰',
+    shortLabel: '谱图多峰分峰',
+    xLabel: 'Binding Energy (eV)',
+    yLabel: 'Intensity (a.u.)',
+    formula: '基线 + Σ Gaussian / Lorentzian / Pseudo-Voigt',
+  },
+  {
+    value: 'eis_nyquist',
+    label: 'EIS Nyquist 阻抗半圆',
+    shortLabel: 'EIS Nyquist',
+    xLabel: "Z' (Ω)",
+    yLabel: "-Z'' (Ω)",
+    formula: '几何圆弧正交拟合 → R_s 与 R_ct',
+  },
+];
+
+const FIGURE_TYPE_OPTIONS: Array<{ value: FigureType; label: string; desc: string }> = [
+  { value: 'group_comparison', label: '分组柱状散点图', desc: 'group_comparison' },
+  { value: 'scatter_fit', label: '散点拟合与置信带', desc: 'scatter_fit' },
+  { value: 'spectrum_deconv', label: '谱图多峰分峰图', desc: 'spectrum_deconv' },
+  { value: 'kinetics_isotherm', label: '动力学多系列对比', desc: 'kinetics_isotherm' },
+  { value: 'nyquist_eis', label: 'EIS Nyquist 等比例图', desc: 'nyquist_eis' },
+  { value: 'multi_panel', label: '多子图拼板 (a–d)', desc: 'multi_panel' },
+];
+
+const JOURNAL_PRESETS: Array<{ value: JournalPresetId; label: string; mm: string }> = [
+  { value: 'nature_single', label: 'Nature 单栏', mm: '89 × 68 mm' },
+  { value: 'nature_double', label: 'Nature 双栏', mm: '183 × 110 mm' },
+  { value: 'acs_single', label: 'ACS 单栏', mm: '84 × 64 mm' },
+  { value: 'acs_double', label: 'ACS 双栏', mm: '178 × 105 mm' },
+  { value: 'science_single', label: 'Science 单栏', mm: '55 × 50 mm' },
+  { value: 'rsc_single', label: 'RSC 单栏', mm: '83 × 64 mm' },
+];
+
+const PALETTE_OPTIONS: Array<{ value: PaletteId; label: string; swatches: string[] }> = [
+  {
+    value: 'okabe_ito',
+    label: 'Okabe-Ito',
+    swatches: ['#0072B2', '#E69F00', '#009E73', '#D55E00', '#CC79A7'],
+  },
+  {
+    value: 'tol_muted',
+    label: 'Tol Muted',
+    swatches: ['#332288', '#88CCEE', '#44AA99', '#117733', '#CC6677'],
+  },
+  {
+    value: 'nature_npg',
+    label: 'Nature NPG',
+    swatches: ['#E64B35', '#4DBBD5', '#00A087', '#3C5488', '#F39B7F'],
+  },
+  {
+    value: 'graphite_mono',
+    label: '石墨单色',
+    swatches: ['#1a1a1a', '#4d4d4d', '#808080', '#b3b3b3', '#cccccc'],
+  },
+];
+
+// ---------------------------------------------------------------------------
+// Realistic scientific example datasets
+// ---------------------------------------------------------------------------
+
+function buildFitDemoXy(model: FitModelType, spectrumKind: SpectrumKind): { x: number[]; y: number[]; note: string } {
+  if (model === 'pseudo_first_order') {
+    const x = [0, 1, 2, 4, 6, 8, 10, 12, 15, 20];
+    const y = [0, 4.18, 7.05, 10.62, 12.18, 13.05, 13.48, 13.66, 13.84, 13.95];
+    return { x, y, note: 'Fe-SAC/PMS 催化吸附拟一级动力学示例' };
+  }
+  if (model === 'pseudo_second_order') {
+    const x = [0, 1, 2, 4, 6, 8, 10, 15, 20, 30];
+    const y = [0, 3.6, 5.9, 8.8, 10.5, 11.7, 12.5, 13.8, 14.5, 15.3];
+    return { x, y, note: '拟二级动力学示例 (q_t vs t)' };
+  }
+  if (model === 'first_order_decay') {
+    const x = [0, 2, 5, 10, 15, 20, 25, 30];
+    const y = [1.0, 0.81, 0.59, 0.35, 0.21, 0.13, 0.08, 0.05];
+    return { x, y, note: 'Fe-SAC/PMS 污染物降解 C/C₀ 衰减示例' };
+  }
+  if (model === 'langmuir') {
+    const x = [2, 5, 10, 20, 40, 60, 80, 100];
+    const y = [5.1, 10.4, 15.8, 21.5, 26.2, 28.4, 29.6, 30.2];
+    return { x, y, note: 'Langmuir 平衡吸附等温线示例 (q_e vs C_e)' };
+  }
+  if (model === 'freundlich') {
+    const x = [1, 2, 5, 10, 20, 40, 60, 100];
+    const y = [6.9, 9.1, 13.2, 17.6, 23.1, 30.4, 35.8, 43.9];
+    return { x, y, note: 'Freundlich 非均相吸附示例' };
+  }
+  if (model === 'arrhenius') {
+    const x = [293, 303, 313, 323, 333, 343, 353];
+    const y = [0.024, 0.043, 0.075, 0.126, 0.205, 0.326, 0.502];
+    return { x, y, note: 'Arrhenius 温控反应速率示例 (T in K)' };
+  }
+  if (model === 'eis_nyquist') {
+    const rs = 4.2;
+    const rct = 28.0;
+    const depth = 3.5;
+    const cx = rs + rct / 2;
+    const radius = Math.hypot(rct / 2, depth);
+    const x: number[] = [];
+    const y: number[] = [];
+    for (let i = 0; i <= 20; i++) {
+      const zv = rs + (rct * i) / 20;
+      const val = Math.sqrt(Math.max(0, radius * radius - (zv - cx) * (zv - cx))) - depth;
+      const jitter = Math.sin(i * 1.7) * 0.28;
+      x.push(Number(zv.toFixed(3)));
+      y.push(Number(Math.max(0.05, val + jitter).toFixed(3)));
+    }
+    return { x, y, note: 'EIS Nyquist 压扁半圆示例 (Rs≈4.2 Ω, Rct≈28 Ω)' };
+  }
+  // spectrum_deconvolution
+  if (spectrumKind === 'xrd') {
+    const x: number[] = [];
+    const y: number[] = [];
+    for (let i = 0; i <= 120; i++) {
+      const t = 34 + (i * 14) / 120;
+      const p1 = 1800 * Math.exp(-4 * Math.LN2 * Math.pow((t - 38.2) / 0.65, 2));
+      const p2 = 950 * Math.exp(-4 * Math.LN2 * Math.pow((t - 44.4) / 0.72, 2));
+      const bg = 120 - 1.1 * t;
+      x.push(Number(t.toFixed(3)));
+      y.push(Number((bg + p1 + p2 + Math.sin(i * 0.9) * 9).toFixed(2)));
+    }
+    return { x, y, note: 'XRD 双衍射峰示例 (Cu Kα, λ = 0.15406 nm)' };
+  }
+  if (spectrumKind === 'ftir' || spectrumKind === 'raman') {
+    const x: number[] = [];
+    const y: number[] = [];
+    for (let i = 0; i <= 120; i++) {
+      const t = 1000 + (i * 2600) / 120;
+      const p1 = 1.45 * Math.exp(-4 * Math.LN2 * Math.pow((t - 1630) / 130, 2));
+      const p2 = 2.05 * Math.exp(-4 * Math.LN2 * Math.pow((t - 3380) / 240, 2));
+      x.push(Number(t.toFixed(1)));
+      y.push(Number((0.18 + p1 + p2 + Math.cos(i * 1.1) * 0.015).toFixed(4)));
+    }
+    return { x, y, note: `${spectrumKind.toUpperCase()} 双特征峰示例 (cm⁻¹)` };
+  }
+  // XPS doublet (C 1s / N 1s / Fe 2p style)
+  const x: number[] = [];
+  const y: number[] = [];
+  for (let i = 0; i <= 100; i++) {
+    const t = 280 + (i * 14) / 100;
+    const bg = 300 + 8 * (t - 280);
+    const p1 = 4200 * Math.exp(-4 * Math.LN2 * Math.pow((t - 284.8) / 1.15, 2));
+    const p2 = 1650 * Math.exp(-4 * Math.LN2 * Math.pow((t - 286.4) / 1.25, 2));
+    const p3 = 1100 * Math.exp(-4 * Math.LN2 * Math.pow((t - 288.6) / 1.35, 2));
+    x.push(Number(t.toFixed(3)));
+    y.push(Number((bg + p1 + p2 + p3 + Math.sin(i * 1.3) * 28).toFixed(1)));
+  }
+  return { x, y, note: 'XPS C 1s 三组分分峰示例 (eV)' };
+}
+
+function buildDemoFigureSpec(figureType: FigureType, preset: JournalPresetId, palette: PaletteId): PubFigureSpec {
+  if (figureType === 'group_comparison') {
+    return {
+      figure_type: 'group_comparison',
+      preset,
+      palette,
+      x_label: 'Catalyst System',
+      y_label: 'k_obs (min⁻¹)',
+      data: {
+        groups: [
+          { label: 'Control', values: [0.042, 0.049, 0.045, 0.051] },
+          { label: 'Fe3O4/PMS', values: [0.118, 0.125, 0.112, 0.129] },
+          { label: 'Fe-SAC/PMS', values: [0.241, 0.258, 0.236, 0.252] },
+        ],
+        error: 'ci95',
+        stat_annotations: [{ pair: [0, 2], p: 0.0004 }],
+      },
+    };
+  }
+  if (figureType === 'scatter_fit') {
+    const demo = buildFitDemoXy('pseudo_first_order', 'xps');
+    const fitX = Array.from({ length: 41 }, (_, i) => i * 0.5);
+    const fitY = fitX.map((t) => 14.02 * (1 - Math.exp(-0.34 * t)));
+    return {
+      figure_type: 'scatter_fit',
+      preset,
+      palette,
+      x_label: 't (min)',
+      y_label: 'q_t (mg g⁻¹)',
+      data: {
+        x: demo.x,
+        y: demo.y,
+        fit_x: fitX,
+        fit_y: fitY,
+        ci_lo: fitY.map((v) => Math.max(0, v - 0.35)),
+        ci_hi: fitY.map((v) => v + 0.35),
+        r2: 0.9992,
+        rmse: 0.118,
+        params: { q_e: 14.02, k1: 0.34 },
+      },
+    };
+  }
+  if (figureType === 'spectrum_deconv') {
+    const demo = buildFitDemoXy('spectrum_deconvolution', 'xps');
+    const bl = demo.x.map((t) => 300 + 8 * (t - 280));
+    const c1 = demo.x.map((t, i) => bl[i] + 4200 * Math.exp(-4 * Math.LN2 * Math.pow((t - 284.8) / 1.15, 2)));
+    const c2 = demo.x.map((t, i) => bl[i] + 1650 * Math.exp(-4 * Math.LN2 * Math.pow((t - 286.4) / 1.25, 2)));
+    const c3 = demo.x.map((t, i) => bl[i] + 1100 * Math.exp(-4 * Math.LN2 * Math.pow((t - 288.6) / 1.35, 2)));
+    const env = demo.x.map((_, i) => bl[i] + (c1[i] - bl[i]) + (c2[i] - bl[i]) + (c3[i] - bl[i]));
+    return {
+      figure_type: 'spectrum_deconv',
+      preset,
+      palette,
+      x_label: 'Binding Energy (eV)',
+      y_label: 'Intensity (a.u.)',
+      data: {
+        x: demo.x,
+        y: demo.y,
+        baseline: bl,
+        envelope: env,
+        components: [c1, c2, c3],
+        peaks: [{ center: 284.8 }, { center: 286.4 }, { center: 288.6 }],
+      },
+    };
+  }
+  if (figureType === 'kinetics_isotherm') {
+    const t = [0, 2, 5, 10, 15, 20, 30];
+    const fitX = Array.from({ length: 31 }, (_, i) => i);
+    return {
+      figure_type: 'kinetics_isotherm',
+      preset,
+      palette,
+      x_label: 'Reaction time (min)',
+      y_label: 'C / C₀',
+      data: {
+        series: [
+          {
+            label: 'PMS alone',
+            x: t,
+            y: [1.0, 0.96, 0.92, 0.86, 0.81, 0.77, 0.71],
+            fit_x: fitX,
+            fit_y: fitX.map((v) => Math.exp(-0.012 * v)),
+            params: { k1: 0.012 },
+          },
+          {
+            label: 'Fe-SAC/PMS',
+            x: t,
+            y: [1.0, 0.62, 0.31, 0.11, 0.04, 0.018, 0.008],
+            fit_x: fitX,
+            fit_y: fitX.map((v) => Math.exp(-0.22 * v)),
+            params: { k1: 0.22 },
+          },
+        ],
+      },
+    };
+  }
+  if (figureType === 'nyquist_eis') {
+    const demo = buildFitDemoXy('eis_nyquist', 'xps');
+    const rs = 4.2;
+    const rct = 28.0;
+    const depth = 3.5;
+    const cx = rs + rct / 2;
+    const radius = Math.hypot(rct / 2, depth);
+    const angle = Math.asin(depth / radius);
+    const fitX: number[] = [];
+    const fitY: number[] = [];
+    for (let i = 0; i <= 60; i++) {
+      const th = Math.PI - angle - ((Math.PI - 2 * angle) * i) / 60;
+      fitX.push(Number((cx + radius * Math.cos(th)).toFixed(3)));
+      fitY.push(Number((-depth + radius * Math.sin(th)).toFixed(3)));
+    }
+    return {
+      figure_type: 'nyquist_eis',
+      preset,
+      palette,
+      x_label: "Z' (Ω)",
+      y_label: "-Z'' (Ω)",
+      data: {
+        "Z'": demo.x,
+        "-Z''": demo.y,
+        fit_x: fitX,
+        fit_y: fitY,
+        Rs: rs,
+        Rct: rct,
+      },
+    };
+  }
+  // multi_panel
+  const g = buildDemoFigureSpec('group_comparison', preset, palette);
+  const k = buildDemoFigureSpec('kinetics_isotherm', preset, palette);
+  const s = buildDemoFigureSpec('spectrum_deconv', preset, palette);
+  const e = buildDemoFigureSpec('nyquist_eis', preset, palette);
+  return {
+    figure_type: 'multi_panel',
+    preset: preset === 'science_single' ? 'nature_double' : preset,
+    palette,
+    data: {
+      panels: [
+        { label: '(a)', figure_type: g.figure_type, x_label: g.x_label, y_label: g.y_label, data: g.data },
+        { label: '(b)', figure_type: k.figure_type, x_label: k.x_label, y_label: k.y_label, data: k.data },
+        { label: '(c)', figure_type: s.figure_type, x_label: s.x_label, y_label: s.y_label, data: s.data },
+        { label: '(d)', figure_type: e.figure_type, x_label: e.x_label, y_label: e.y_label, data: e.data },
+      ],
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Parsing, formatting & safe SVG sanitization helpers
+// ---------------------------------------------------------------------------
+
+function parseNumberList(raw: string): number[] {
+  const tokens = raw
+    .trim()
+    .split(/[\s,;\t\n\r]+/)
+    .filter(Boolean);
+  const nums: number[] = [];
+  for (const tok of tokens) {
+    const n = Number(tok);
+    if (!Number.isFinite(n)) {
+      throw new Error(`无法解析数值："${tok}"`);
+    }
+    nums.push(n);
+  }
+  return nums;
+}
+
+function parseMatrixRows(raw: string): number[][] {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!lines.length) return [];
+  const rows = lines.map((line) => parseNumberList(line));
+  const width = rows[0].length;
+  if (width === 0 || rows.some((r) => r.length !== width)) {
+    throw new Error('每行数值列数必须一致（支持逗号、制表符或空格分隔）');
+  }
+  return rows;
+}
+
+function parseXyPairs(raw: string): { x: number[]; y: number[] } {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'));
+  const x: number[] = [];
+  const y: number[] = [];
+  for (const line of lines) {
+    const parts = line.split(/[\s,;\t]+/).filter(Boolean);
+    if (parts.length < 2) continue;
+    const vx = Number(parts[0]);
+    const vy = Number(parts[1]);
+    if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+      // Allow a single header row at the top
+      if (x.length === 0) continue;
+      throw new Error(`无法解析 X/Y 行："${line}"`);
+    }
+    x.push(vx);
+    y.push(vy);
+  }
+  if (x.length < 3) {
+    throw new Error('至少需要 3 对有效的 (X, Y) 数值');
+  }
+  return { x, y };
+}
+
+function formatNum(v: number | null | undefined, digits = 4): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+  const av = Math.abs(v);
+  if (av === 0) return '0';
+  if (av >= 1e5 || av < 1e-3) return v.toExponential(Math.max(1, digits - 1));
+  return Number(v.toPrecision(digits)).toString();
+}
+
+function formatP(p: number | null | undefined): string {
+  if (p === null || p === undefined || !Number.isFinite(p)) return '—';
+  if (p < 1e-4) return p.toExponential(2);
+  return p.toFixed(4);
+}
+
+function sigStars(p: number | null | undefined): { label: string; variant: 'ok' | 'warn' | 'neutral' } {
+  if (p === null || p === undefined || !Number.isFinite(p)) return { label: '—', variant: 'neutral' };
+  if (p < 0.001) return { label: '***', variant: 'ok' };
+  if (p < 0.01) return { label: '**', variant: 'ok' };
+  if (p < 0.05) return { label: '*', variant: 'warn' };
+  return { label: 'ns', variant: 'neutral' };
+}
+
+function formatCi(ci: [number, number] | null | undefined): string {
+  if (!ci || ci.length !== 2) return '—';
+  return `[${formatNum(ci[0], 4)}, ${formatNum(ci[1], 4)}]`;
+}
+
+function sanitizeSvgMarkup(rawSvg: string): string {
+  return DOMPurify.sanitize(rawSvg, {
+    USE_PROFILES: { svg: true, svgFilters: false },
+    FORBID_TAGS: ['script', 'foreignObject', 'iframe', 'object', 'embed', 'image', 'style', 'a'],
+    FORBID_ATTR: [
+      'onload',
+      'onerror',
+      'onclick',
+      'onmouseover',
+      'onmouseenter',
+      'onmouseleave',
+      'onfocus',
+      'onblur',
+      'href',
+      'xlink:href',
+    ],
+  });
+}
+
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function base64ToBlob(b64: string, mime: string): Blob {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+async function postJson<T>(url: string, body: Record<string, unknown>): Promise<T> {
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const text = await resp.text();
+  if (!resp.ok) {
+    let detail = `HTTP ${resp.status}`;
+    try {
+      const parsed = JSON.parse(text) as { detail?: string; error?: string; message?: string };
+      detail = parsed.detail || parsed.error || parsed.message || detail;
+    } catch {
+      if (text) detail = text.slice(0, 260);
+    }
+    throw new Error(detail);
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error('接口返回了非 JSON 响应');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Small internal reusable UI helpers
+// ---------------------------------------------------------------------------
+
+const KpiCard: React.FC<{
+  label: string;
+  value: string;
+  sub?: string;
+  badge?: React.ReactNode;
+}> = ({ label, value, sub, badge }) => (
+  <div
+    className="rounded-lg border px-3 py-2.5 min-w-0"
+    style={{
+      backgroundColor: 'var(--dl-card)',
+      borderColor: 'var(--dl-border)',
+    }}
+  >
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+        {label}
+      </span>
+      {badge}
+    </div>
+    <div
+      className="mt-1 text-[16px] font-semibold leading-tight tabular-nums truncate"
+      style={{ color: 'var(--dl-text)' }}
+      title={value}
+    >
+      {value}
+    </div>
+    {sub && (
+      <div className="mt-0.5 text-[11.5px] tabular-nums truncate" style={{ color: 'var(--dl-text-secondary)' }}>
+        {sub}
+      </div>
+    )}
+  </div>
+);
+
+const CollapsibleCode: React.FC<{
+  title: string;
+  code: string;
+  copyKey: string;
+  copiedKey: string | null;
+  onCopy: (key: string, value: string) => void;
+  defaultOpen?: boolean;
+}> = ({ title, code, copyKey, copiedKey, onCopy, defaultOpen = false }) => {
+  const [open, setOpen] = useState(defaultOpen);
+  if (!code) return null;
+  return (
+    <div
+      className="rounded-lg border overflow-hidden"
+      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+    >
+      <div
+        className="flex items-center justify-between gap-2 px-3 py-2"
+        style={{ backgroundColor: 'var(--dl-subtle)' }}
+      >
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="inline-flex items-center gap-1.5 text-[12.5px] font-medium min-w-0"
+          style={{ color: 'var(--dl-text-secondary)' }}
+        >
+          {open ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
+          <Code2 className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{title}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onCopy(copyKey, code)}
+          className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] font-medium shrink-0 transition-colors"
+          style={{
+            borderColor: 'var(--dl-border)',
+            backgroundColor: 'var(--dl-card)',
+            color: 'var(--dl-text-secondary)',
+          }}
+        >
+          {copiedKey === copyKey ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+          {copiedKey === copyKey ? '已复制' : '复制脚本'}
+        </button>
+      </div>
+      {open && (
+        <pre
+          className="m-0 max-h-64 overflow-auto px-3.5 py-2.5 text-[12px] leading-relaxed font-mono whitespace-pre"
+          style={{ backgroundColor: 'var(--dl-code-surface)', color: 'var(--dl-text)' }}
+        >
+          {code}
+        </pre>
+      )}
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Main Component
+// ---------------------------------------------------------------------------
+
+export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
+  projectId,
+  papers = [],
+  onSavedToPaper,
+  className = '',
+}) => {
+  const [activeTab, setActiveTab] = useState<StudioTab>('stats');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const handleCopy = useCallback(async (key: string, value: string) => {
+    const ok = await copyText(value);
+    if (ok) {
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
+    }
+  }, []);
+
+  // -------------------------------------------------------------------------
+  // Tab 1: Hypothesis Testing & Regression State
+  // -------------------------------------------------------------------------
+  const [testType, setTestType] = useState<StatTestType>('ttest_independent');
+  const [groupALabel, setGroupALabel] = useState('Control');
+  const [groupAInput, setGroupAInput] = useState('0.042, 0.049, 0.045, 0.051, 0.047');
+  const [groupBLabel, setGroupBLabel] = useState('Fe-SAC/PMS');
+  const [groupBInput, setGroupBInput] = useState('0.241, 0.258, 0.236, 0.252, 0.249');
+  const [oneSampleMu, setOneSampleMu] = useState('0.05');
+  const [multiGroups, setMultiGroups] = useState<Array<{ label: string; values: string }>>([
+    { label: 'Control', values: '0.042, 0.049, 0.045, 0.051' },
+    { label: 'Fe3O4/PMS', values: '0.118, 0.125, 0.112, 0.129' },
+    { label: 'Fe-SAC/PMS', values: '0.241, 0.258, 0.236, 0.252' },
+  ]);
+  const [contingencyInput, setContingencyInput] = useState('18, 6\n5, 19');
+  const [olsXInput, setOlsXInput] = useState('1.0, 2.0\n2.0, 1.5\n3.0, 3.8\n4.0, 3.2\n5.0, 5.5\n6.0, 5.1\n7.0, 7.2');
+  const [olsYInput, setOlsYInput] = useState('2.9, 3.4, 7.1, 6.8, 10.6, 10.4, 13.7');
+  const [olsFeaturesInput, setOlsFeaturesInput] = useState('loading_wt%, pH_offset');
+  const [snippetLang, setSnippetLang] = useState<'zh' | 'en'>('zh');
+  const [statLoading, setStatLoading] = useState(false);
+  const [statError, setStatError] = useState<string | null>(null);
+  const [statResult, setStatResult] = useState<StatTestResult | null>(null);
+  const [lastStatParsed, setLastStatParsed] = useState<{
+    testType: StatTestType;
+    groups?: Array<{ label: string; values: number[] }>;
+    x?: number[];
+    y?: number[];
+  } | null>(null);
+
+  const loadStatDemo = useCallback((target: StatTestType) => {
+    setStatError(null);
+    if (target === 'ttest_independent' || target === 'mann_whitney_u') {
+      setGroupALabel('Control');
+      setGroupAInput('0.042, 0.049, 0.045, 0.051, 0.047');
+      setGroupBLabel('Fe-SAC/PMS');
+      setGroupBInput('0.241, 0.258, 0.236, 0.252, 0.249');
+    } else if (target === 'ttest_paired' || target === 'wilcoxon_signed_rank') {
+      setGroupALabel('Before');
+      setGroupAInput('12.4, 15.1, 13.8, 16.2, 14.5');
+      setGroupBLabel('After');
+      setGroupBInput('18.9, 21.3, 19.6, 22.8, 20.4');
+    } else if (target === 'ttest_one_sample') {
+      setGroupALabel('Fe-SAC Batch');
+      setGroupAInput('0.241, 0.258, 0.236, 0.252, 0.249, 0.244');
+      setOneSampleMu('0.20');
+    } else if (target === 'anova_one_way' || target === 'kruskal_wallis') {
+      setMultiGroups([
+        { label: 'Control', values: '0.042, 0.049, 0.045, 0.051' },
+        { label: 'Fe3O4/PMS', values: '0.118, 0.125, 0.112, 0.129' },
+        { label: 'Fe-SAC/PMS', values: '0.241, 0.258, 0.236, 0.252' },
+      ]);
+    } else if (target === 'chi2_independence') {
+      setContingencyInput('18, 6, 4\n5, 14, 9');
+    } else if (target === 'fisher_exact_2x2') {
+      setContingencyInput('11, 2\n3, 10');
+    } else if (target === 'pearson' || target === 'spearman') {
+      setGroupALabel('X (BET m²/g)');
+      setGroupAInput('120, 210, 340, 480, 620, 790');
+      setGroupBLabel('Y (k_obs min⁻¹)');
+      setGroupBInput('0.05, 0.09, 0.14, 0.21, 0.26, 0.34');
+    } else if (target === 'ols_regression') {
+      setOlsXInput('1.0, 2.0\n2.0, 1.5\n3.0, 3.8\n4.0, 3.2\n5.0, 5.5\n6.0, 5.1\n7.0, 7.2');
+      setOlsYInput('2.9, 3.4, 7.1, 6.8, 10.6, 10.4, 13.7');
+      setOlsFeaturesInput('loading_wt%, pH_offset');
+    }
+  }, []);
+
+  const runStatisticalTest = useCallback(async () => {
+    setStatError(null);
+    const meta = STAT_TEST_OPTIONS.find((o) => o.value === testType)!;
+    let data: Record<string, unknown> = {};
+    const options: Record<string, unknown> = {};
+    let parsedSnap: typeof lastStatParsed = null;
+
+    try {
+      if (testType === 'ttest_independent' || testType === 'mann_whitney_u' || testType === 'ttest_paired' || testType === 'wilcoxon_signed_rank') {
+        const a = parseNumberList(groupAInput);
+        const b = parseNumberList(groupBInput);
+        data = { a, b };
+        parsedSnap = {
+          testType,
+          groups: [
+            { label: groupALabel.trim() || 'Group A', values: a },
+            { label: groupBLabel.trim() || 'Group B', values: b },
+          ],
+        };
+      } else if (testType === 'ttest_one_sample') {
+        const a = parseNumberList(groupAInput);
+        const mu = Number(oneSampleMu);
+        if (!Number.isFinite(mu)) throw new Error('理论均值 μ₀ 必须为有限数值');
+        data = { a, mu };
+        options.mu = mu;
+        parsedSnap = { testType, groups: [{ label: groupALabel.trim() || 'Sample', values: a }] };
+      } else if (testType === 'anova_one_way' || testType === 'kruskal_wallis') {
+        const parsedGroups = multiGroups.map((g, idx) => ({
+          label: g.label.trim() || `G${idx + 1}`,
+          values: parseNumberList(g.values),
+        }));
+        if (parsedGroups.length < 2) throw new Error('至少需要 2 组数据');
+        data = { groups: parsedGroups.map((g) => g.values) };
+        parsedSnap = { testType, groups: parsedGroups };
+      } else if (testType === 'chi2_independence') {
+        const observed = parseMatrixRows(contingencyInput);
+        data = { observed };
+        parsedSnap = { testType };
+      } else if (testType === 'fisher_exact_2x2') {
+        const table = parseMatrixRows(contingencyInput);
+        if (table.length !== 2 || table[0].length !== 2) throw new Error('Fisher 精确检验要求严格 2×2 整数矩阵');
+        data = { table };
+        parsedSnap = { testType };
+      } else if (testType === 'pearson' || testType === 'spearman') {
+        const x = parseNumberList(groupAInput);
+        const y = parseNumberList(groupBInput);
+        if (x.length !== y.length) throw new Error('X 与 Y 样本长度必须一致');
+        data = { x, y };
+        options.method = testType;
+        parsedSnap = { testType, x, y };
+      } else if (testType === 'ols_regression') {
+        const X = parseMatrixRows(olsXInput);
+        const y = parseNumberList(olsYInput);
+        if (X.length !== y.length) throw new Error(`自变量行数 (${X.length}) 与因变量长度 (${y.length}) 不一致`);
+        const names = olsFeaturesInput
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        data = { X, y };
+        if (names.length === X[0].length) options.feature_names = names;
+        parsedSnap = { testType, x: X.map((row) => row[0]), y };
+      }
+    } catch (err) {
+      setStatError(err instanceof Error ? err.message : String(err));
+      return;
+    }
+
+    setStatLoading(true);
+    try {
+      const resp = await postJson<StatTestResult & { result?: StatTestResult }>('/api/stats/run', {
+        project_id: projectId,
+        test_type: meta.apiTestType,
+        data,
+        options,
+      });
+      const unwrapped = (resp && typeof resp === 'object' && resp.result ? resp.result : resp) as StatTestResult;
+      setStatResult(unwrapped);
+      setLastStatParsed(parsedSnap);
+    } catch (err) {
+      setStatError(`统计计算失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setStatLoading(false);
+    }
+  }, [
+    testType,
+    groupAInput,
+    groupBInput,
+    groupALabel,
+    groupBLabel,
+    oneSampleMu,
+    multiGroups,
+    contingencyInput,
+    olsXInput,
+    olsYInput,
+    olsFeaturesInput,
+    projectId,
+  ]);
+
+  const statSummaryCards = useMemo(() => {
+    if (!statResult) return null;
+    const r = statResult;
+    const recIsStudent = String(r.recommended || '').toLowerCase() === 'student';
+    const picked = r.test === 'independent_samples' ? (recIsStudent ? r.student : r.welch) : null;
+    const pVal = picked?.p ?? r.p ?? r.p_value ?? null;
+    const star = sigStars(pVal);
+
+    let statLabel = '检验统计量';
+    let statVal = '—';
+    let statSub = '';
+    let effectLabel = '效应量';
+    let effectVal = '—';
+    let effectSub = '';
+    let fourthLabel = '95% 置信区间';
+    let fourthVal = formatCi(picked?.ci95 ?? r.ci95 ?? r.ci95_fisherz);
+    let fourthSub = '';
+
+    if (r.test === 'independent_samples' && picked) {
+      statLabel = `${r.recommended || 'Welch'} t 统计量`;
+      statVal = `t = ${formatNum(picked.t, 4)}`;
+      statSub = `df = ${formatNum(picked.df, 3)}`;
+      effectLabel = "Hedges' g / Cohen's d";
+      effectVal = formatNum(r.hedges_g ?? r.cohens_d, 4);
+      effectSub = `d = ${formatNum(r.cohens_d, 4)}`;
+      fourthLabel = '均值差 95% CI';
+      fourthVal = formatCi(picked.ci95 ?? r.ci95);
+      fourthSub = `Δ = ${formatNum(r.mean_diff, 4)}`;
+    } else if (r.test === 'paired' || r.test === 'one_sample') {
+      statLabel = r.test === 'paired' ? '配对 t 统计量' : '单样本 t 统计量';
+      statVal = `t = ${formatNum(r.t, 4)}`;
+      statSub = `df = ${formatNum(r.df, 3)}`;
+      effectLabel = "Cohen's dz";
+      effectVal = formatNum(r.cohens_dz ?? r.cohens_d, 4);
+      fourthVal = formatCi(r.ci95);
+      fourthSub = r.mean_diff !== undefined ? `Δ = ${formatNum(r.mean_diff, 4)}` : r.mean !== undefined ? `mean = ${formatNum(r.mean, 4)}` : '';
+    } else if (r.test === 'anova_one_way') {
+      statLabel = 'F 统计量';
+      statVal = `F = ${formatNum(r.F, 4)}`;
+      statSub = `df = (${r.df1 ?? '—'}, ${r.df2 ?? '—'})`;
+      effectLabel = 'η² / ω²';
+      effectVal = `η² = ${formatNum(r.eta2, 4)}`;
+      effectSub = `ω² = ${formatNum(r.omega2, 4)}`;
+      fourthLabel = 'Levene 方差齐性';
+      fourthVal = r.levene?.W != null ? `W = ${formatNum(r.levene.W, 4)}` : '—';
+      fourthSub = r.levene?.p != null ? `p = ${formatP(r.levene.p)}` : '无法估计';
+    } else if (r.test === 'mann_whitney_u') {
+      statLabel = 'Mann-Whitney U';
+      statVal = `U = ${formatNum(r.U ?? r.U1, 4)}`;
+      statSub = `z = ${formatNum(r.z, 4)}`;
+      effectLabel = '秩双列相关 r';
+      effectVal = formatNum(r.r_rb ?? r.rank_biserial_r, 4);
+      fourthLabel = 'U₁ / U₂';
+      fourthVal = `${formatNum(r.U1, 4)} / ${formatNum(r.U2, 4)}`;
+    } else if (r.test === 'wilcoxon_signed_rank') {
+      statLabel = 'Wilcoxon W+';
+      statVal = `W+ = ${formatNum(r.W_plus, 4)}`;
+      statSub = `W- = ${formatNum(r.W_minus, 4)}`;
+      effectLabel = '正态近似 z';
+      effectVal = formatNum(r.z, 4);
+      fourthLabel = '检验模式';
+      fourthVal = '结值校正';
+    } else if (r.test === 'kruskal_wallis') {
+      statLabel = 'Kruskal-Wallis H';
+      statVal = `H = ${formatNum(r.H, 4)}`;
+      statSub = `df = ${r.df ?? '—'}`;
+      effectLabel = '事后比较组数';
+      effectVal = `${r.posthoc_dunn?.length ?? 0}`;
+      fourthLabel = '检验方法';
+      fourthVal = 'Dunn-Bonferroni';
+    } else if (r.test === 'chi2_independence') {
+      statLabel = '卡方 χ²';
+      statVal = `χ² = ${formatNum(r.chi2, 4)}`;
+      statSub = `df = ${r.df ?? '—'}`;
+      effectLabel = "Cramér's V";
+      effectVal = formatNum(r.cramers_v, 4);
+      fourthLabel = '最小期望频数';
+      fourthVal = formatNum(r.min_expected, 3);
+    } else if (r.test === 'fisher_exact_2x2') {
+      statLabel = '比值比 OR';
+      statVal = formatNum(r.odds_ratio, 4);
+      statSub = '双侧精确检验';
+      effectLabel = '检验类型';
+      effectVal = 'Fisher 2×2';
+      fourthLabel = '精确概率';
+      fourthVal = formatP(pVal);
+    } else if (r.test === 'pearson') {
+      statLabel = 'Pearson r';
+      statVal = `r = ${formatNum(r.r, 4)}`;
+      statSub = `n = ${r.n ?? '—'}`;
+      effectLabel = '决定系数 R²';
+      effectVal = r.r != null ? formatNum(r.r * r.r, 4) : '—';
+      fourthLabel = 'Fisher-z 95% CI';
+      fourthVal = formatCi(r.ci95_fisherz);
+    } else if (r.test === 'spearman') {
+      statLabel = 'Spearman ρ';
+      statVal = `ρ = ${formatNum(r.rho, 4)}`;
+      statSub = `n = ${r.n ?? '—'}`;
+      effectLabel = 'p 值计算';
+      effectVal = r.p_method === 'exact permutation' ? '精确置换' : 't 近似';
+      fourthLabel = '单调相关性';
+      fourthVal = r.rho != null ? (Math.abs(r.rho) >= 0.7 ? '强相关' : Math.abs(r.rho) >= 0.4 ? '中等相关' : '弱相关') : '—';
+    } else if (r.test === 'ols') {
+      const maxVif = (r.vif || []).filter((v): v is number => v !== null && Number.isFinite(v));
+      statLabel = '决定系数 R²';
+      statVal = formatNum(r.r2, 4);
+      statSub = `adj R² = ${formatNum(r.r2_adj, 4)}`;
+      effectLabel = 'RMSE / MAE';
+      effectVal = formatNum(r.rmse, 4);
+      effectSub = `MAE = ${formatNum(r.mae, 4)}`;
+      fourthLabel = '最大 VIF / DW';
+      fourthVal = maxVif.length ? formatNum(Math.max(...maxVif), 3) : '—';
+      fourthSub = r.durbin_watson != null ? `DW = ${formatNum(r.durbin_watson, 3)}` : '';
+    }
+
+    return { statLabel, statVal, statSub, pVal, star, effectLabel, effectVal, effectSub, fourthLabel, fourthVal, fourthSub };
+  }, [statResult]);
+
+  // -------------------------------------------------------------------------
+  // Tab 2: Materials / Chemical Kinetics & Spectroscopy Fitting State
+  // -------------------------------------------------------------------------
+  const [fitModel, setFitModel] = useState<FitModelType>('pseudo_first_order');
+  const [spectrumKind, setSpectrumKind] = useState<SpectrumKind>('xps');
+  const [peakShape, setPeakShape] = useState<PeakShape>('pseudo_voigt');
+  const [baselineMode, setBaselineMode] = useState<BaselineMode>('linear');
+  const [nPeaksInput, setNPeaksInput] = useState('');
+  const [prominenceInput, setProminenceInput] = useState('0.05');
+  const [wavelengthNm, setWavelengthNm] = useState('0.15406');
+  const [scherrerK, setScherrerK] = useState('0.9');
+  const [langmuirC0, setLangmuirC0] = useState('100');
+  const [tempUnit, setTempUnit] = useState<'K' | 'C'>('K');
+  const [fitXyInput, setFitXyInput] = useState(() => {
+    const d = buildFitDemoXy('pseudo_first_order', 'xps');
+    return d.x.map((xv, i) => `${xv}\t${d.y[i]}`).join('\n');
+  });
+  const [fitDemoNote, setFitDemoNote] = useState<string>('Fe-SAC/PMS 催化吸附拟一级动力学示例');
+  const [fitLoading, setFitLoading] = useState(false);
+  const [fitError, setFitError] = useState<string | null>(null);
+  const [fitResult, setFitResult] = useState<FitModelResult | null>(null);
+  const [lastFitInput, setLastFitInput] = useState<{ model: FitModelType; x: number[]; y: number[]; spectrumKind: SpectrumKind } | null>(null);
+
+  const loadFitDemo = useCallback(
+    (model: FitModelType, spKind?: SpectrumKind) => {
+      const k = spKind ?? spectrumKind;
+      const d = buildFitDemoXy(model, k);
+      setFitXyInput(d.x.map((xv, i) => `${xv}\t${d.y[i]}`).join('\n'));
+      setFitDemoNote(d.note);
+      setFitError(null);
+    },
+    [spectrumKind],
+  );
+
+  const parsedFitCount = useMemo(() => {
+    try {
+      return parseXyPairs(fitXyInput).x.length;
+    } catch {
+      return 0;
+    }
+  }, [fitXyInput]);
+
+  const runCurveFit = useCallback(async () => {
+    setFitError(null);
+    let x: number[] = [];
+    let y: number[] = [];
+    try {
+      const parsed = parseXyPairs(fitXyInput);
+      x = parsed.x;
+      y = parsed.y;
+    } catch (err) {
+      setFitError(err instanceof Error ? err.message : String(err));
+      return;
+    }
+
+    const options: Record<string, unknown> = {};
+    if (fitModel === 'langmuir' && langmuirC0.trim()) {
+      const c0 = Number(langmuirC0);
+      if (!Number.isFinite(c0) || c0 < 0) {
+        setFitError('Langmuir 初始浓度 C₀ 必须为非负有限数值');
+        return;
+      }
+      options.C0 = c0;
+    }
+    if (fitModel === 'arrhenius') {
+      options.temperature_unit = tempUnit;
+    }
+    if (fitModel === 'spectrum_deconvolution') {
+      options.spectrum_kind = spectrumKind;
+      options.peak_shape = peakShape;
+      options.baseline = baselineMode;
+      const prom = Number(prominenceInput);
+      if (Number.isFinite(prom) && prom > 0) options.prominence = prom;
+      if (nPeaksInput.trim()) {
+        const npVal = Number(nPeaksInput);
+        if (!Number.isInteger(npVal) || npVal < 1) {
+          setFitError('指定峰数必须为正整数，或留空自动寻峰');
+          return;
+        }
+        options.n_peaks = npVal;
+      }
+      if (spectrumKind === 'xrd') {
+        const wl = Number(wavelengthNm);
+        const sk = Number(scherrerK);
+        if (Number.isFinite(wl) && wl > 0) options.wavelength_nm = wl;
+        if (Number.isFinite(sk) && sk > 0) options.scherrer_K = sk;
+      }
+    }
+
+    setFitLoading(true);
+    try {
+      const resp = await postJson<FitModelResult & { result?: FitModelResult }>('/api/stats/fit', {
+        project_id: projectId,
+        model_type: fitModel,
+        x,
+        y,
+        options,
+      });
+      const unwrapped = (resp && typeof resp === 'object' && resp.result ? resp.result : resp) as FitModelResult;
+      setFitResult(unwrapped);
+      setLastFitInput({ model: fitModel, x, y, spectrumKind });
+    } catch (err) {
+      setFitError(`模型拟合失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setFitLoading(false);
+    }
+  }, [fitXyInput, fitModel, langmuirC0, tempUnit, spectrumKind, peakShape, baselineMode, prominenceInput, nPeaksInput, wavelengthNm, scherrerK, projectId]);
+
+  // -------------------------------------------------------------------------
+  // Tab 3: 300 DPI Publication Figure Studio State
+  // -------------------------------------------------------------------------
+  const [figType, setFigType] = useState<FigureType>('group_comparison');
+  const [figPreset, setFigPreset] = useState<JournalPresetId>('nature_single');
+  const [figPalette, setFigPalette] = useState<PaletteId>('okabe_ito');
+  const [figTitle, setFigTitle] = useState('');
+  const [figXLabel, setFigXLabel] = useState('Catalyst System');
+  const [figYLabel, setFigYLabel] = useState('k_obs (min⁻¹)');
+  const [figErrorBar, setFigErrorBar] = useState<ErrorBarMode>('ci95');
+  const [figDataJson, setFigDataJson] = useState(() =>
+    JSON.stringify(buildDemoFigureSpec('group_comparison', 'nature_single', 'okabe_ito').data, null, 2),
+  );
+  const [figSourceLabel, setFigSourceLabel] = useState<string>('催化对照示例规格');
+  const [figJsonOpen, setFigJsonOpen] = useState(false);
+  const [figLoading, setFigLoading] = useState(false);
+  const [figExportingPng, setFigExportingPng] = useState(false);
+  const [figError, setFigError] = useState<string | null>(null);
+  const [figResult, setFigResult] = useState<PubFigureRenderResult | null>(null);
+  const [targetPaperId, setTargetPaperId] = useState<string>(papers[0]?.id ?? '');
+  const [paperFigureLabel, setPaperFigureLabel] = useState('fig:analysis');
+  const [savingToPaper, setSavingToPaper] = useState(false);
+  const [saveSuccess, setSaveSuccess] = useState<{ paperId: string; label: string; latex?: string; path?: string } | null>(null);
+
+  useEffect(() => {
+    if (!targetPaperId && papers.length > 0) {
+      setTargetPaperId(papers[0].id);
+    }
+  }, [papers, targetPaperId]);
+
+  const assembleFigureSpec = useCallback(
+    (override?: Partial<PubFigureSpec>): PubFigureSpec => {
+      const parsedData = JSON.parse(figDataJson) as Record<string, unknown>;
+      const dataCopy = { ...parsedData };
+      if ((override?.figure_type ?? figType) === 'group_comparison' && !override?.data) {
+        dataCopy.error = figErrorBar;
+      }
+      return {
+        figure_type: override?.figure_type ?? figType,
+        preset: override?.preset ?? figPreset,
+        palette: override?.palette ?? figPalette,
+        x_label: (override?.x_label ?? figXLabel).trim() || undefined,
+        y_label: (override?.y_label ?? figYLabel).trim() || undefined,
+        title: (override?.title ?? figTitle).trim() || undefined,
+        data: override?.data ?? dataCopy,
+      };
+    },
+    [figDataJson, figType, figPreset, figPalette, figXLabel, figYLabel, figTitle, figErrorBar],
+  );
+
+  const renderFigureSpec = useCallback(
+    async (specOverride?: PubFigureSpec) => {
+      setFigError(null);
+      setSaveSuccess(null);
+      let spec: PubFigureSpec;
+      try {
+        spec = specOverride ?? assembleFigureSpec();
+      } catch (err) {
+        setFigError(`规格 JSON 解析失败：${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+
+      setFigLoading(true);
+      try {
+        const resp = await postJson<PubFigureRenderResult & { result?: PubFigureRenderResult }>('/api/figures/render', {
+          project_id: projectId,
+          spec,
+        });
+        const unwrapped = (resp && typeof resp === 'object' && resp.result ? resp.result : resp) as PubFigureRenderResult;
+        if (unwrapped.ok === false) {
+          throw new Error(unwrapped.error || '图表渲染失败');
+        }
+        setFigResult(unwrapped);
+      } catch (err) {
+        setFigError(`渲染失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setFigLoading(false);
+      }
+    },
+    [assembleFigureSpec, projectId],
+  );
+
+  const loadDemoSpec = useCallback(
+    (type: FigureType, autoRender = false) => {
+      const nextPreset: JournalPresetId =
+        type === 'multi_panel' && figPreset === 'science_single' ? 'nature_double' : figPreset;
+      const spec = buildDemoFigureSpec(type, nextPreset, figPalette);
+      setFigType(type);
+      setFigPreset(nextPreset);
+      setFigXLabel(spec.x_label ?? '');
+      setFigYLabel(spec.y_label ?? '');
+      setFigDataJson(JSON.stringify(spec.data, null, 2));
+      setFigSourceLabel('内置示例规格');
+      setFigError(null);
+      setSaveSuccess(null);
+      if (autoRender) {
+        void renderFigureSpec(spec);
+      }
+    },
+    [figPreset, figPalette, renderFigureSpec],
+  );
+
+  // Seamless cross-tab handoff: Statistics -> Figure Studio
+  const sendStatToFigure = useCallback(() => {
+    if (!statResult || !lastStatParsed) return;
+    let spec: PubFigureSpec;
+
+    if (lastStatParsed.groups && lastStatParsed.groups.length >= 2) {
+      const pVal =
+        statResult.test === 'independent_samples'
+          ? (String(statResult.recommended).toLowerCase() === 'student' ? statResult.student?.p : statResult.welch?.p)
+          : statResult.p;
+      const annotations: Array<{ pair: [number, number]; p: number }> = [];
+      if (lastStatParsed.groups.length === 2 && typeof pVal === 'number' && Number.isFinite(pVal)) {
+        annotations.push({ pair: [0, 1], p: pVal });
+      } else if (Array.isArray(statResult.posthoc_tukey) && statResult.posthoc_tukey.length > 0) {
+        const sigs = statResult.posthoc_tukey
+          .filter((row) => Number.isFinite(row.p))
+          .slice(0, 3)
+          .map((row) => ({ pair: row.pair, p: row.p }));
+        annotations.push(...sigs);
+      }
+      spec = {
+        figure_type: 'group_comparison',
+        preset: figPreset,
+        palette: figPalette,
+        x_label: 'Group',
+        y_label: 'Measured value',
+        data: {
+          groups: lastStatParsed.groups,
+          error: figErrorBar,
+          stat_annotations: annotations,
+        },
+      };
+    } else if (lastStatParsed.x && lastStatParsed.y && lastStatParsed.x.length >= 3) {
+      const xs = lastStatParsed.x;
+      const ys = lastStatParsed.y;
+      const xMean = xs.reduce((a, b) => a + b, 0) / xs.length;
+      const yMean = ys.reduce((a, b) => a + b, 0) / ys.length;
+      let num = 0;
+      let den = 0;
+      for (let i = 0; i < xs.length; i++) {
+        num += (xs[i] - xMean) * (ys[i] - yMean);
+        den += (xs[i] - xMean) * (xs[i] - xMean);
+      }
+      const slope = den > 0 ? num / den : 0;
+      const intercept = yMean - slope * xMean;
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      const fitX = Array.from({ length: 41 }, (_, i) => minX + ((maxX - minX) * i) / 40);
+      const fitY = fitX.map((v) => intercept + slope * v);
+      const r2Val =
+        statResult.r2 ?? (typeof statResult.r === 'number' ? statResult.r * statResult.r : undefined);
+      spec = {
+        figure_type: 'scatter_fit',
+        preset: figPreset,
+        palette: figPalette,
+        x_label: groupALabel || 'X',
+        y_label: groupBLabel || 'Y',
+        data: {
+          x: xs,
+          y: ys,
+          fit_x: fitX,
+          fit_y: fitY,
+          r2: r2Val,
+          params: typeof statResult.r === 'number' ? { r: statResult.r } : typeof statResult.rho === 'number' ? { rho: statResult.rho } : { slope },
+        },
+      };
+    } else {
+      spec = buildDemoFigureSpec('group_comparison', figPreset, figPalette);
+    }
+
+    setFigType(spec.figure_type);
+    setFigXLabel(spec.x_label ?? '');
+    setFigYLabel(spec.y_label ?? '');
+    setFigDataJson(JSON.stringify(spec.data, null, 2));
+    setFigSourceLabel(`来自假设检验（${statResult.test || testType}）`);
+    setActiveTab('figure');
+    void renderFigureSpec(spec);
+  }, [statResult, lastStatParsed, figPreset, figPalette, figErrorBar, groupALabel, groupBLabel, testType, renderFigureSpec]);
+
+  // Seamless cross-tab handoff: Fitting -> Figure Studio
+  const sendFitToFigure = useCallback(() => {
+    if (!fitResult || !lastFitInput) return;
+    const modelMeta = FIT_MODEL_OPTIONS.find((m) => m.value === lastFitInput.model);
+    let spec: PubFigureSpec;
+
+    if (lastFitInput.model === 'spectrum_deconvolution') {
+      const nextPreset: JournalPresetId = figPreset === 'science_single' ? 'nature_double' : figPreset;
+      spec = {
+        figure_type: 'spectrum_deconv',
+        preset: nextPreset,
+        palette: figPalette,
+        x_label:
+          lastFitInput.spectrumKind === 'xrd'
+            ? '2θ (°)'
+            : lastFitInput.spectrumKind === 'ftir' || lastFitInput.spectrumKind === 'raman'
+              ? 'Wavenumber (cm⁻¹)'
+              : 'Binding Energy (eV)',
+        y_label: 'Intensity (a.u.)',
+        data: {
+          x: lastFitInput.x,
+          y: lastFitInput.y,
+          baseline: fitResult.baseline,
+          envelope: fitResult.envelope,
+          components: fitResult.components,
+          peaks: (fitResult.peaks || []).map((pk) => ({ center: pk.center })),
+        },
+      };
+      setFigPreset(nextPreset);
+    } else if (lastFitInput.model === 'eis_nyquist') {
+      spec = {
+        figure_type: 'nyquist_eis',
+        preset: figPreset,
+        palette: figPalette,
+        x_label: "Z' (Ω)",
+        y_label: "-Z'' (Ω)",
+        data: {
+          "Z'": lastFitInput.x,
+          "-Z''": lastFitInput.y,
+          fit_x: fitResult.x_fit,
+          fit_y: fitResult.y_fit,
+          Rs: fitResult.Rs,
+          Rct: fitResult.Rct,
+          r2: fitResult.r2,
+          rmse: fitResult.rmse,
+        },
+      };
+    } else {
+      spec = {
+        figure_type: 'scatter_fit',
+        preset: figPreset,
+        palette: figPalette,
+        x_label: modelMeta?.xLabel ?? 'X',
+        y_label: modelMeta?.yLabel ?? 'Y',
+        data: {
+          x: lastFitInput.x,
+          y: lastFitInput.y,
+          fit_x: fitResult.x_fit,
+          fit_y: fitResult.y_fit,
+          ci_lo: fitResult.ci_lo,
+          ci_hi: fitResult.ci_hi,
+          params: fitResult.params,
+          r2: fitResult.r2,
+          rmse: fitResult.rmse,
+        },
+      };
+    }
+
+    setFigType(spec.figure_type);
+    setFigXLabel(spec.x_label ?? '');
+    setFigYLabel(spec.y_label ?? '');
+    setFigDataJson(JSON.stringify(spec.data, null, 2));
+    setFigSourceLabel(`来自模型拟合（${modelMeta?.shortLabel ?? lastFitInput.model}）`);
+    setActiveTab('figure');
+    void renderFigureSpec(spec);
+  }, [fitResult, lastFitInput, figPreset, figPalette, renderFigureSpec]);
+
+  const sanitizedSvg = useMemo(() => {
+    const raw = figResult?.svg || figResult?.svg_text || '';
+    if (!raw) return '';
+    return sanitizeSvgMarkup(raw);
+  }, [figResult]);
+
+  const handleDownloadSvg = useCallback(() => {
+    if (!sanitizedSvg) return;
+    downloadBlob(new Blob([sanitizedSvg], { type: 'image/svg+xml;charset=utf-8' }), `probelab-${figType}-${figPreset}.svg`);
+  }, [sanitizedSvg, figType, figPreset]);
+
+  const handleExportPng = useCallback(async () => {
+    setFigError(null);
+    let spec: PubFigureSpec;
+    try {
+      spec = assembleFigureSpec();
+    } catch (err) {
+      setFigError(`规格 JSON 解析失败：${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+
+    setFigExportingPng(true);
+    try {
+      const resp = await fetch('/api/figures/export-png', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: projectId, spec, dpi: 300 }),
+      });
+      if (!resp.ok) {
+        const errText = await resp.text();
+        let detail = `HTTP ${resp.status}`;
+        try {
+          const parsed = JSON.parse(errText) as { detail?: string; error?: string };
+          detail = parsed.detail || parsed.error || detail;
+        } catch {
+          if (errText) detail = errText.slice(0, 220);
+        }
+        throw new Error(detail);
+      }
+      const contentType = resp.headers.get('content-type') || '';
+      if (contentType.includes('image/png') || contentType.includes('octet-stream')) {
+        const blob = await resp.blob();
+        downloadBlob(blob, `probelab-${figType}-${figPreset}-300dpi.png`);
+      } else {
+        const json = (await resp.json()) as { png_base64?: string; data_url?: string };
+        const b64 = json.png_base64 || (json.data_url ? json.data_url.split(',')[1] : '');
+        if (!b64) throw new Error('未返回 PNG 图像数据');
+        downloadBlob(base64ToBlob(b64, 'image/png'), `probelab-${figType}-${figPreset}-300dpi.png`);
+      }
+    } catch (err) {
+      if (figResult?.png_base64) {
+        setFigError(`300 DPI 导出接口异常（${err instanceof Error ? err.message : String(err)}），可点击右侧按钮保存当前预览 PNG。`);
+      } else {
+        setFigError(`导出 300 DPI PNG 失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    } finally {
+      setFigExportingPng(false);
+    }
+  }, [assembleFigureSpec, projectId, figType, figPreset, figResult]);
+
+  const handleSaveToPaper = useCallback(async () => {
+    if (!targetPaperId) {
+      setFigError('请先选择目标论文草稿');
+      return;
+    }
+    setFigError(null);
+    setSaveSuccess(null);
+    let spec: PubFigureSpec;
+    try {
+      spec = assembleFigureSpec();
+    } catch (err) {
+      setFigError(`规格 JSON 解析失败：${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+
+    const label = paperFigureLabel.trim() || `fig:${figType}`;
+    setSavingToPaper(true);
+    try {
+      const resp = await postJson<SaveToPaperResult>('/api/figures/save-to-paper', {
+        project_id: projectId,
+        paper_id: targetPaperId,
+        spec,
+        label,
+      });
+      if (resp.ok === false) {
+        throw new Error(resp.error || '写入论文工坊失败');
+      }
+      const savedLabel = resp.label || label;
+      setSaveSuccess({
+        paperId: resp.paper_id || targetPaperId,
+        label: savedLabel,
+        latex: resp.latex_snippet,
+        path: resp.file_path,
+      });
+      onSavedToPaper?.(resp.paper_id || targetPaperId, savedLabel);
+    } catch (err) {
+      setFigError(`插入论文工坊失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSavingToPaper(false);
+    }
+  }, [targetPaperId, assembleFigureSpec, paperFigureLabel, figType, projectId, onSavedToPaper]);
+
+  const activeStatMeta = STAT_TEST_OPTIONS.find((o) => o.value === testType)!;
+  const activeFitMeta = FIT_MODEL_OPTIONS.find((m) => m.value === fitModel)!;
+  const activePresetMeta = JOURNAL_PRESETS.find((p) => p.value === figPreset)!;
+
+  return (
+    <section
+      className={`flex flex-col rounded-xl border overflow-hidden ${className}`}
+      style={{
+        backgroundColor: 'var(--dl-bg)',
+        borderColor: 'var(--dl-border)',
+        color: 'var(--dl-text)',
+      }}
+      aria-label="统计检验、表征拟合与期刊出图工作台"
+    >
+      {/* Top Instrument Bar */}
+      <header
+        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b"
+        style={{
+          backgroundColor: 'var(--dl-sidebar-card)',
+          borderColor: 'var(--dl-border)',
+        }}
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div
+            className="flex h-7 w-7 items-center justify-center rounded-lg border shrink-0"
+            style={{
+              backgroundColor: 'var(--dl-subtle)',
+              borderColor: 'var(--dl-border)',
+              color: 'var(--dl-text)',
+            }}
+          >
+            <FlaskConical className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-[14px] font-semibold leading-tight truncate">
+              统计分析与期刊矢量出图工作台
+            </h2>
+            <p className="text-[12px] leading-tight mt-0.5 truncate" style={{ color: 'var(--dl-text-muted)' }}>
+              纯数值精确检验 · 动力学/谱图拟合 · 300 DPI Nature/ACS 矢量出图
+            </p>
+          </div>
+        </div>
+
+        <SegmentedControl<StudioTab>
+          value={activeTab}
+          onChange={setActiveTab}
+          size="sm"
+          ariaLabel="选择分析子工作区"
+          options={[
+            { value: 'stats', label: '假设检验与回归', icon: <BarChart3 className="h-3.5 w-3.5" /> },
+            { value: 'fit', label: '动力学与谱图拟合', icon: <Activity className="h-3.5 w-3.5" /> },
+            { value: 'figure', label: '期刊矢量出图', icon: <ImageIcon className="h-3.5 w-3.5" /> },
+          ]}
+        />
+      </header>
+
+      {/* Body Content */}
+      <div className="p-4">
+        {/* ================================================================= */}
+        {/* SUB-WORKSPACE 1: Hypothesis Testing & Regression                  */}
+        {/* ================================================================= */}
+        {activeTab === 'stats' && (
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+            {/* Input Column */}
+            <div
+              className="xl:col-span-5 rounded-xl border p-3.5 space-y-3"
+              style={{
+                backgroundColor: 'var(--dl-card)',
+                borderColor: 'var(--dl-border)',
+              }}
+            >
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="sf-test-type"
+                  className="block text-[12px] font-medium"
+                  style={{ color: 'var(--dl-text-secondary)' }}
+                >
+                  统计检验方法
+                </label>
+                <select
+                  id="sf-test-type"
+                  value={testType}
+                  onChange={(e) => {
+                    const next = e.target.value as StatTestType;
+                    setTestType(next);
+                    setStatError(null);
+                    setStatResult(null);
+                  }}
+                  className="w-full rounded-lg border px-3 py-2 text-[13px] outline-none"
+                  style={{
+                    backgroundColor: 'var(--dl-bg)',
+                    borderColor: 'var(--dl-border)',
+                    color: 'var(--dl-text)',
+                  }}
+                >
+                  {['参数检验', '非参数检验', '列联表', '相关与回归'].map((grp) => (
+                    <optgroup key={grp} label={grp}>
+                      {STAT_TEST_OPTIONS.filter((o) => o.group === grp).map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+                <p className="text-[12px] leading-snug" style={{ color: 'var(--dl-text-muted)' }}>
+                  {activeStatMeta.hint}
+                </p>
+              </div>
+
+              {/* Dynamic Data Inputs */}
+              {(testType === 'ttest_independent' ||
+                testType === 'ttest_paired' ||
+                testType === 'mann_whitney_u' ||
+                testType === 'wilcoxon_signed_rank' ||
+                testType === 'pearson' ||
+                testType === 'spearman') && (
+                <div className="space-y-2.5">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={groupALabel}
+                        onChange={(e) => setGroupALabel(e.target.value)}
+                        aria-label="组 A 名称"
+                        className="w-36 rounded-md border px-2 py-1 text-[12px] font-medium outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      />
+                      <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                        支持逗号 / 制表符 / 换行分隔
+                      </span>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={groupAInput}
+                      onChange={(e) => setGroupAInput(e.target.value)}
+                      className="w-full rounded-lg border px-3 py-2 text-[12.5px] font-mono tabular-nums outline-none resize-y"
+                      style={{
+                        backgroundColor: 'var(--dl-code-surface)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                      placeholder="例如: 0.042, 0.049, 0.045, 0.051"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <input
+                      type="text"
+                      value={groupBLabel}
+                      onChange={(e) => setGroupBLabel(e.target.value)}
+                      aria-label="组 B 名称"
+                      className="w-36 rounded-md border px-2 py-1 text-[12px] font-medium outline-none"
+                      style={{
+                        backgroundColor: 'var(--dl-bg)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                    <textarea
+                      rows={2}
+                      value={groupBInput}
+                      onChange={(e) => setGroupBInput(e.target.value)}
+                      className="w-full rounded-lg border px-3 py-2 text-[12.5px] font-mono tabular-nums outline-none resize-y"
+                      style={{
+                        backgroundColor: 'var(--dl-code-surface)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                      placeholder="例如: 0.241, 0.258, 0.236, 0.252"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {testType === 'ttest_one_sample' && (
+                <div className="space-y-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                      样本观测值
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={groupAInput}
+                      onChange={(e) => setGroupAInput(e.target.value)}
+                      className="w-full rounded-lg border px-3 py-2 text-[12.5px] font-mono tabular-nums outline-none"
+                      style={{
+                        backgroundColor: 'var(--dl-code-surface)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="sf-mu0" className="text-[12px] font-medium shrink-0" style={{ color: 'var(--dl-text-secondary)' }}>
+                      理论基准值 μ₀
+                    </label>
+                    <input
+                      id="sf-mu0"
+                      type="text"
+                      value={oneSampleMu}
+                      onChange={(e) => setOneSampleMu(e.target.value)}
+                      className="w-32 rounded-md border px-2.5 py-1.5 text-[12.5px] font-mono tabular-nums outline-none"
+                      style={{
+                        backgroundColor: 'var(--dl-bg)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {(testType === 'anova_one_way' || testType === 'kruskal_wallis') && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                      分组观测值（{multiGroups.length} 组）
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMultiGroups((prev) => [
+                          ...prev,
+                          { label: `Group ${prev.length + 1}`, values: '' },
+                        ])
+                      }
+                      className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[12px] font-medium"
+                      style={{
+                        borderColor: 'var(--dl-border)',
+                        backgroundColor: 'var(--dl-bg)',
+                        color: 'var(--dl-text-secondary)',
+                      }}
+                    >
+                      <Plus className="h-3 w-3" /> 添加分组
+                    </button>
+                  </div>
+                  {multiGroups.map((g, idx) => (
+                    <div key={idx} className="space-y-1">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={g.label}
+                          onChange={(e) =>
+                            setMultiGroups((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, label: e.target.value } : row)),
+                            )
+                          }
+                          aria-label={`分组 ${idx + 1} 名称`}
+                          className="w-36 rounded-md border px-2 py-1 text-[12px] font-medium outline-none"
+                          style={{
+                            backgroundColor: 'var(--dl-bg)',
+                            borderColor: 'var(--dl-border)',
+                            color: 'var(--dl-text)',
+                          }}
+                        />
+                        {multiGroups.length > 2 && (
+                          <button
+                            type="button"
+                            aria-label={`删除分组 ${idx + 1}`}
+                            onClick={() => setMultiGroups((prev) => prev.filter((_, i) => i !== idx))}
+                            className="rounded-md p-1 transition-colors"
+                            style={{ color: 'var(--dl-text-muted)' }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="text"
+                        value={g.values}
+                        onChange={(e) =>
+                          setMultiGroups((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, values: e.target.value } : row)),
+                          )
+                        }
+                        placeholder="逗号或空格分隔数值"
+                        className="w-full rounded-lg border px-3 py-1.5 text-[12.5px] font-mono tabular-nums outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-code-surface)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {(testType === 'chi2_independence' || testType === 'fisher_exact_2x2') && (
+                <div className="space-y-1.5">
+                  <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                    {testType === 'fisher_exact_2x2' ? '2×2 计数列联表（非负整数）' : 'R×C 计数列联表（每行一组）'}
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={contingencyInput}
+                    onChange={(e) => setContingencyInput(e.target.value)}
+                    className="w-full rounded-lg border px-3 py-2 text-[12.5px] font-mono tabular-nums outline-none"
+                    style={{
+                      backgroundColor: 'var(--dl-code-surface)',
+                      borderColor: 'var(--dl-border)',
+                      color: 'var(--dl-text)',
+                    }}
+                  />
+                </div>
+              )}
+
+              {testType === 'ols_regression' && (
+                <div className="space-y-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                      特征名称（逗号分隔，可选）
+                    </label>
+                    <input
+                      type="text"
+                      value={olsFeaturesInput}
+                      onChange={(e) => setOlsFeaturesInput(e.target.value)}
+                      className="w-full rounded-md border px-2.5 py-1.5 text-[12.5px] outline-none"
+                      style={{
+                        backgroundColor: 'var(--dl-bg)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                      设计矩阵 X（每行一个样本，列用逗号或制表符分隔）
+                    </label>
+                    <textarea
+                      rows={5}
+                      value={olsXInput}
+                      onChange={(e) => setOlsXInput(e.target.value)}
+                      className="w-full rounded-lg border px-3 py-2 text-[12.5px] font-mono tabular-nums outline-none"
+                      style={{
+                        backgroundColor: 'var(--dl-code-surface)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                      因变量 y
+                    </label>
+                    <input
+                      type="text"
+                      value={olsYInput}
+                      onChange={(e) => setOlsYInput(e.target.value)}
+                      className="w-full rounded-lg border px-3 py-1.5 text-[12.5px] font-mono tabular-nums outline-none"
+                      style={{
+                        backgroundColor: 'var(--dl-code-surface)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Actions */}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void runStatisticalTest()}
+                  disabled={statLoading}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-[13px] font-medium disabled:opacity-60"
+                  style={{
+                    backgroundColor: 'var(--dl-accent)',
+                    color: 'var(--dl-accent-fg)',
+                  }}
+                >
+                  {statLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                  {statLoading ? '计算中…' : '运行统计检验'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => loadStatDemo(testType)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[12.5px] font-medium"
+                  style={{
+                    backgroundColor: 'var(--dl-bg)',
+                    borderColor: 'var(--dl-border)',
+                    color: 'var(--dl-text-secondary)',
+                  }}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  载入催化对照示例数据
+                </button>
+              </div>
+            </div>
+
+            {/* Results Column */}
+            <div className="xl:col-span-7 space-y-3 min-w-0">
+              {statError && (
+                <StatusBanner variant="error" title="统计计算异常" onDismiss={() => setStatError(null)}>
+                  {statError}
+                </StatusBanner>
+              )}
+
+              {!statResult && !statLoading && (
+                <div
+                  className="rounded-xl border p-8"
+                  style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
+                >
+                  <EmptyState
+                    icon={<BarChart3 className="h-6 w-6" />}
+                    title="等待运行统计检验"
+                    description="粘贴实验观测值或点击「载入催化对照示例数据」，运行后将输出精确 p 值、效应量、前置假设诊断及可直接引用的 Nature/ACS 中英统计表述。"
+                  />
+                </div>
+              )}
+
+              {statResult && statSummaryCards && (
+                <>
+                  {/* 4 Metric KPI Cards */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    <KpiCard
+                      label={statSummaryCards.statLabel}
+                      value={statSummaryCards.statVal}
+                      sub={statSummaryCards.statSub || undefined}
+                    />
+                    <KpiCard
+                      label="精确 p 值（双侧）"
+                      value={`p = ${formatP(statSummaryCards.pVal)}`}
+                      badge={
+                        <Badge variant={statSummaryCards.star.variant} size="sm">
+                          {statSummaryCards.star.label}
+                        </Badge>
+                      }
+                    />
+                    <KpiCard
+                      label={statSummaryCards.effectLabel}
+                      value={statSummaryCards.effectVal}
+                      sub={statSummaryCards.effectSub || undefined}
+                    />
+                    <KpiCard
+                      label={statSummaryCards.fourthLabel}
+                      value={statSummaryCards.fourthVal}
+                      sub={statSummaryCards.fourthSub || undefined}
+                    />
+                  </div>
+
+                  {/* Report Snippet Card */}
+                  {(statResult.report_snippet_zh || statResult.report_snippet_en) && (
+                    <div
+                      className="rounded-xl border p-3.5 space-y-2"
+                      style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[12.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                            Nature / ACS 可直接引用表述
+                          </span>
+                          <div
+                            className="inline-flex rounded-md border p-0.5 text-[11.5px]"
+                            style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setSnippetLang('zh')}
+                              className="rounded px-2 py-0.5 font-medium"
+                              style={{
+                                backgroundColor: snippetLang === 'zh' ? 'var(--dl-card)' : 'transparent',
+                                color: snippetLang === 'zh' ? 'var(--dl-text)' : 'var(--dl-text-muted)',
+                              }}
+                            >
+                              中文
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSnippetLang('en')}
+                              className="rounded px-2 py-0.5 font-medium"
+                              style={{
+                                backgroundColor: snippetLang === 'en' ? 'var(--dl-card)' : 'transparent',
+                                color: snippetLang === 'en' ? 'var(--dl-text)' : 'var(--dl-text-muted)',
+                              }}
+                            >
+                              EN
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopy(
+                                'stat-snippet',
+                                (snippetLang === 'zh' ? statResult.report_snippet_zh : statResult.report_snippet_en) || '',
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[12px] font-medium"
+                            style={{
+                              borderColor: 'var(--dl-border)',
+                              backgroundColor: 'var(--dl-bg)',
+                              color: 'var(--dl-text-secondary)',
+                            }}
+                          >
+                            {copiedKey === 'stat-snippet' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                            {copiedKey === 'stat-snippet' ? '已复制' : '复制表述'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={sendStatToFigure}
+                            className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium"
+                            style={{
+                              backgroundColor: 'var(--dl-accent)',
+                              color: 'var(--dl-accent-fg)',
+                            }}
+                          >
+                            转入期刊出图 <ArrowRight className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-[13px] leading-relaxed select-text tabular-nums" style={{ color: 'var(--dl-text-secondary)' }}>
+                        {snippetLang === 'zh' ? statResult.report_snippet_zh : statResult.report_snippet_en}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Assumptions & Warnings */}
+                  {((statResult.assumptions && statResult.assumptions.length > 0) ||
+                    (statResult.warnings && statResult.warnings.length > 0)) && (
+                    <div
+                      className="rounded-lg border px-3 py-2.5 space-y-1 text-[12px]"
+                      style={{
+                        backgroundColor: 'var(--dl-status-warn-bg)',
+                        borderColor: 'var(--dl-status-warn-border)',
+                        color: 'var(--dl-status-warn)',
+                      }}
+                    >
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        前置假设与样本诊断
+                      </div>
+                      <ul className="list-disc pl-5 space-y-0.5 leading-snug">
+                        {[...(statResult.assumptions || []), ...(statResult.warnings || [])].map((msg, i) => (
+                          <li key={i}>{msg}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Detail Table: Independent t-test Student vs Welch */}
+                  {statResult.test === 'independent_samples' && statResult.student && statResult.welch && (
+                    <div
+                      className="rounded-xl border overflow-x-auto"
+                      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                    >
+                      <table className="w-full text-[12.5px] tabular-nums">
+                        <thead>
+                          <tr style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}>
+                            <th className="text-left px-3 py-2 font-medium">检验变体</th>
+                            <th className="text-right px-3 py-2 font-medium">t</th>
+                            <th className="text-right px-3 py-2 font-medium">df</th>
+                            <th className="text-right px-3 py-2 font-medium">p 值</th>
+                            <th className="text-right px-3 py-2 font-medium">95% CI</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {[
+                            { name: 'Student (等方差)', row: statResult.student, rec: statResult.recommended === 'Student' },
+                            { name: 'Welch (异方差)', row: statResult.welch, rec: statResult.recommended === 'Welch' },
+                          ].map((item) => (
+                            <tr key={item.name} className="border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                              <td className="px-3 py-2 font-medium">
+                                {item.name}{' '}
+                                {item.rec && (
+                                  <Badge variant="info" size="sm">
+                                    推荐
+                                  </Badge>
+                                )}
+                              </td>
+                              <td className="text-right px-3 py-2">{formatNum(item.row.t, 4)}</td>
+                              <td className="text-right px-3 py-2">{formatNum(item.row.df, 3)}</td>
+                              <td className="text-right px-3 py-2">{formatP(item.row.p)}</td>
+                              <td className="text-right px-3 py-2">{formatCi(item.row.ci95)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      {statResult.levene && (
+                        <div
+                          className="border-t px-3 py-1.5 text-[12px] tabular-nums"
+                          style={{ borderColor: 'var(--dl-border-soft)', color: 'var(--dl-text-muted)' }}
+                        >
+                          Levene 方差齐性检验：W = {formatNum(statResult.levene.W, 4)}，p = {formatP(statResult.levene.p)}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Detail Table: ANOVA Group Summary + Holm */}
+                  {statResult.test === 'anova_one_way' && Array.isArray(statResult.groups) && statResult.groups.length > 0 && (
+                    <div
+                      className="rounded-xl border overflow-x-auto"
+                      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                    >
+                      <div className="px-3 py-2 text-[12px] font-semibold border-b" style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}>
+                        各组描述统计
+                      </div>
+                      <table className="w-full text-[12.5px] tabular-nums">
+                        <thead>
+                          <tr style={{ color: 'var(--dl-text-muted)' }}>
+                            <th className="text-left px-3 py-1.5 font-medium">分组</th>
+                            <th className="text-right px-3 py-1.5 font-medium">n</th>
+                            <th className="text-right px-3 py-1.5 font-medium">均值</th>
+                            <th className="text-right px-3 py-1.5 font-medium">SD</th>
+                            <th className="text-right px-3 py-1.5 font-medium">SEM</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {statResult.groups.map((g, idx) => (
+                            <tr key={idx} className="border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                              <td className="px-3 py-1.5 font-medium">{lastStatParsed?.groups?.[idx]?.label ?? `G${idx + 1}`}</td>
+                              <td className="text-right px-3 py-1.5">{g.n}</td>
+                              <td className="text-right px-3 py-1.5">{formatNum(g.mean, 4)}</td>
+                              <td className="text-right px-3 py-1.5">{formatNum(g.sd, 4)}</td>
+                              <td className="text-right px-3 py-1.5">{formatNum(g.sem, 4)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Detail Table: ANOVA / Kruskal-Wallis post-hoc */}
+                  {Array.isArray(statResult.posthoc_tukey) && statResult.posthoc_tukey.length > 0 && (
+                    <div
+                      className="rounded-xl border overflow-x-auto"
+                      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                    >
+                      <div className="px-3 py-2 text-[12px] font-semibold border-b" style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}>
+                        Tukey-Kramer 事后两两比较
+                      </div>
+                      <table className="w-full text-[12.5px] tabular-nums">
+                        <thead>
+                          <tr style={{ color: 'var(--dl-text-muted)' }}>
+                            <th className="text-left px-3 py-1.5 font-medium">对比组</th>
+                            <th className="text-right px-3 py-1.5 font-medium">均值差</th>
+                            <th className="text-right px-3 py-1.5 font-medium">q</th>
+                            <th className="text-right px-3 py-1.5 font-medium">p (Tukey)</th>
+                            <th className="text-right px-3 py-1.5 font-medium">显著性</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {statResult.posthoc_tukey.map((row, idx) => {
+                            const nameA = lastStatParsed?.groups?.[row.pair[0]]?.label ?? `G${row.pair[0] + 1}`;
+                            const nameB = lastStatParsed?.groups?.[row.pair[1]]?.label ?? `G${row.pair[1] + 1}`;
+                            return (
+                              <tr key={idx} className="border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                                <td className="px-3 py-1.5 font-medium">
+                                  {nameA} vs {nameB}
+                                </td>
+                                <td className="text-right px-3 py-1.5">{formatNum(row.diff, 4)}</td>
+                                <td className="text-right px-3 py-1.5">{formatNum(row.q, 4)}</td>
+                                <td className="text-right px-3 py-1.5">{formatP(row.p)}</td>
+                                <td className="text-right px-3 py-1.5">
+                                  <Badge variant={row.significant ? 'ok' : 'neutral'} size="sm">
+                                    {sigStars(row.p).label}
+                                  </Badge>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {Array.isArray(statResult.posthoc_dunn) && statResult.posthoc_dunn.length > 0 && (
+                    <div
+                      className="rounded-xl border overflow-x-auto"
+                      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                    >
+                      <div className="px-3 py-2 text-[12px] font-semibold border-b" style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}>
+                        Dunn-Bonferroni 事后比较
+                      </div>
+                      <table className="w-full text-[12.5px] tabular-nums">
+                        <thead>
+                          <tr style={{ color: 'var(--dl-text-muted)' }}>
+                            <th className="text-left px-3 py-1.5 font-medium">对比组</th>
+                            <th className="text-right px-3 py-1.5 font-medium">z</th>
+                            <th className="text-right px-3 py-1.5 font-medium">p (原始)</th>
+                            <th className="text-right px-3 py-1.5 font-medium">p (Bonferroni)</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {statResult.posthoc_dunn.map((row, idx) => {
+                            const nameA = lastStatParsed?.groups?.[row.pair[0]]?.label ?? `G${row.pair[0] + 1}`;
+                            const nameB = lastStatParsed?.groups?.[row.pair[1]]?.label ?? `G${row.pair[1] + 1}`;
+                            return (
+                              <tr key={idx} className="border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                                <td className="px-3 py-1.5 font-medium">
+                                  {nameA} vs {nameB}
+                                </td>
+                                <td className="text-right px-3 py-1.5">{formatNum(row.z, 4)}</td>
+                                <td className="text-right px-3 py-1.5">{formatP(row.p_raw)}</td>
+                                <td className="text-right px-3 py-1.5">{formatP(row.p_bonf)}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Detail Table: Chi-square Expected Frequencies */}
+                  {statResult.test === 'chi2_independence' && Array.isArray(statResult.expected) && statResult.expected.length > 0 && (
+                    <div
+                      className="rounded-xl border overflow-x-auto"
+                      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                    >
+                      <div className="px-3 py-2 text-[12px] font-semibold border-b" style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}>
+                        理论期望频数矩阵
+                      </div>
+                      <table className="w-full text-[12.5px] tabular-nums">
+                        <tbody>
+                          {statResult.expected.map((row, ri) => (
+                            <tr key={ri} className={ri > 0 ? 'border-t' : ''} style={{ borderColor: 'var(--dl-border-soft)' }}>
+                              <td className="px-3 py-1.5 font-medium" style={{ color: 'var(--dl-text-muted)' }}>Row {ri + 1}</td>
+                              {row.map((cell, ci) => (
+                                <td key={ci} className="text-right px-3 py-1.5">
+                                  {formatNum(cell, 4)}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Detail Table: OLS Coefficients + VIF */}
+                  {statResult.test === 'ols' && Array.isArray(statResult.coefficients) && (
+                    <div
+                      className="rounded-xl border overflow-x-auto"
+                      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                    >
+                      <table className="w-full text-[12.5px] tabular-nums">
+                        <thead>
+                          <tr style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}>
+                            <th className="text-left px-3 py-2 font-medium">变量</th>
+                            <th className="text-right px-3 py-2 font-medium">系数 β</th>
+                            <th className="text-right px-3 py-2 font-medium">SE</th>
+                            <th className="text-right px-3 py-2 font-medium">t</th>
+                            <th className="text-right px-3 py-2 font-medium">p 值</th>
+                            <th className="text-right px-3 py-2 font-medium">VIF</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {statResult.coefficients.map((c, idx) => {
+                            const vifVal = statResult.vif?.[idx] ?? null;
+                            const highVif = vifVal !== null && vifVal >= 5;
+                            return (
+                              <tr key={c.name} className="border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                                <td className="px-3 py-2 font-mono font-medium">{c.name}</td>
+                                <td className="text-right px-3 py-2">{formatNum(c.coef, 4)}</td>
+                                <td className="text-right px-3 py-2">{formatNum(c.se, 4)}</td>
+                                <td className="text-right px-3 py-2">{formatNum(c.t, 4)}</td>
+                                <td className="text-right px-3 py-2">{formatP(c.p)}</td>
+                                <td className="text-right px-3 py-2">
+                                  {vifVal === null ? (
+                                    '—'
+                                  ) : highVif ? (
+                                    <Badge variant="warn" size="sm">
+                                      {formatNum(vifVal, 3)}
+                                    </Badge>
+                                  ) : (
+                                    formatNum(vifVal, 3)
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Reproducible Python Script */}
+                  <CollapsibleCode
+                    title="reproduce.py — 独立纯 NumPy 复现脚本"
+                    code={statResult.reproduce_python || ''}
+                    copyKey="stat-repro"
+                    copiedKey={copiedKey}
+                    onCopy={handleCopy}
+                  />
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ================================================================= */}
+        {/* SUB-WORKSPACE 2: Kinetics / Isotherm / Spectroscopy / EIS Fitting */}
+        {/* ================================================================= */}
+        {activeTab === 'fit' && (
+          <div className="space-y-3.5">
+            {/* Model Chips */}
+            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="拟合模型选择">
+              {FIT_MODEL_OPTIONS.map((m) => {
+                const active = fitModel === m.value;
+                return (
+                  <button
+                    key={m.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setFitModel(m.value);
+                      setFitResult(null);
+                      setFitError(null);
+                      loadFitDemo(m.value);
+                    }}
+                    className="rounded-lg border px-2.5 py-1.5 text-[12.5px] font-medium transition-colors"
+                    style={{
+                      backgroundColor: active ? 'var(--dl-accent)' : 'var(--dl-card)',
+                      borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
+                      color: active ? 'var(--dl-accent-fg)' : 'var(--dl-text-secondary)',
+                    }}
+                  >
+                    {m.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+              {/* Left Input Rail */}
+              <div
+                className="xl:col-span-5 rounded-xl border p-3.5 space-y-3"
+                style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
+              >
+                <div className="space-y-0.5">
+                  <div className="text-[13px] font-semibold">{activeFitMeta.label}</div>
+                  <div className="text-[12px] font-mono" style={{ color: 'var(--dl-text-muted)' }}>
+                    {activeFitMeta.formula}
+                  </div>
+                </div>
+
+                {/* Model-specific parameters */}
+                {fitModel === 'langmuir' && (
+                  <div className="flex items-center gap-2 text-[12px]">
+                    <label htmlFor="sf-c0" className="shrink-0" style={{ color: 'var(--dl-text-secondary)' }}>
+                      初始浓度 C₀ (mg/L)
+                    </label>
+                    <input
+                      id="sf-c0"
+                      type="text"
+                      value={langmuirC0}
+                      onChange={(e) => setLangmuirC0(e.target.value)}
+                      className="w-28 rounded-md border px-2 py-1 font-mono tabular-nums outline-none"
+                      style={{
+                        backgroundColor: 'var(--dl-bg)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </div>
+                )}
+
+                {fitModel === 'arrhenius' && (
+                  <div className="flex items-center gap-2 text-[12px]">
+                    <span style={{ color: 'var(--dl-text-secondary)' }}>温度单位</span>
+                    <SegmentedControl<'K' | 'C'>
+                      value={tempUnit}
+                      onChange={setTempUnit}
+                      size="sm"
+                      mode="radiogroup"
+                      options={[
+                        { value: 'K', label: 'Kelvin (K)' },
+                        { value: 'C', label: 'Celsius (°C)' },
+                      ]}
+                    />
+                  </div>
+                )}
+
+                {fitModel === 'spectrum_deconvolution' && (
+                  <div className="grid grid-cols-2 gap-2.5 text-[12px]">
+                    <div className="space-y-1">
+                      <label className="block" style={{ color: 'var(--dl-text-secondary)' }}>
+                        谱图类型
+                      </label>
+                      <select
+                        value={spectrumKind}
+                        onChange={(e) => {
+                          const next = e.target.value as SpectrumKind;
+                          setSpectrumKind(next);
+                          loadFitDemo('spectrum_deconvolution', next);
+                        }}
+                        className="w-full rounded-md border px-2 py-1.5 outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      >
+                        <option value="xps">XPS</option>
+                        <option value="xrd">XRD（含 Scherrer）</option>
+                        <option value="ftir">FTIR</option>
+                        <option value="raman">Raman</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block" style={{ color: 'var(--dl-text-secondary)' }}>
+                        峰形函数
+                      </label>
+                      <select
+                        value={peakShape}
+                        onChange={(e) => setPeakShape(e.target.value as PeakShape)}
+                        className="w-full rounded-md border px-2 py-1.5 outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      >
+                        <option value="gaussian">Gaussian</option>
+                        <option value="lorentzian">Lorentzian</option>
+                        <option value="pseudo_voigt">Pseudo-Voigt</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block" style={{ color: 'var(--dl-text-secondary)' }}>
+                        基线扣除
+                      </label>
+                      <select
+                        value={baselineMode}
+                        onChange={(e) => setBaselineMode(e.target.value as BaselineMode)}
+                        className="w-full rounded-md border px-2 py-1.5 outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      >
+                        <option value="linear">线性 (linear)</option>
+                        <option value="iterative">迭代二次 (iterative)</option>
+                        <option value="none">无基线 (none)</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block" style={{ color: 'var(--dl-text-secondary)' }}>
+                        峰数 / 显著度
+                      </label>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={nPeaksInput}
+                          onChange={(e) => setNPeaksInput(e.target.value)}
+                          placeholder="自动"
+                          aria-label="指定峰数"
+                          className="w-1/2 rounded-md border px-2 py-1 font-mono tabular-nums outline-none"
+                          style={{
+                            backgroundColor: 'var(--dl-bg)',
+                            borderColor: 'var(--dl-border)',
+                            color: 'var(--dl-text)',
+                          }}
+                        />
+                        <input
+                          type="text"
+                          value={prominenceInput}
+                          onChange={(e) => setProminenceInput(e.target.value)}
+                          placeholder="0.05"
+                          aria-label="峰显著度阈值"
+                          className="w-1/2 rounded-md border px-2 py-1 font-mono tabular-nums outline-none"
+                          style={{
+                            backgroundColor: 'var(--dl-bg)',
+                            borderColor: 'var(--dl-border)',
+                            color: 'var(--dl-text)',
+                          }}
+                        />
+                      </div>
+                    </div>
+                    {spectrumKind === 'xrd' && (
+                      <>
+                        <div className="space-y-1">
+                          <label className="block" style={{ color: 'var(--dl-text-secondary)' }}>
+                            X 射线波长 λ (nm)
+                          </label>
+                          <input
+                            type="text"
+                            value={wavelengthNm}
+                            onChange={(e) => setWavelengthNm(e.target.value)}
+                            className="w-full rounded-md border px-2 py-1 font-mono tabular-nums outline-none"
+                            style={{
+                              backgroundColor: 'var(--dl-bg)',
+                              borderColor: 'var(--dl-border)',
+                              color: 'var(--dl-text)',
+                            }}
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="block" style={{ color: 'var(--dl-text-secondary)' }}>
+                            Scherrer 常数 K
+                          </label>
+                          <input
+                            type="text"
+                            value={scherrerK}
+                            onChange={(e) => setScherrerK(e.target.value)}
+                            className="w-full rounded-md border px-2 py-1 font-mono tabular-nums outline-none"
+                            style={{
+                              backgroundColor: 'var(--dl-bg)',
+                              borderColor: 'var(--dl-border)',
+                              color: 'var(--dl-text)',
+                            }}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[12px]">
+                    <span className="font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                      X / Y 数据（每行两列，制表符/逗号/空格）
+                    </span>
+                    <span className="tabular-nums" style={{ color: 'var(--dl-text-muted)' }}>
+                      {parsedFitCount} 点
+                    </span>
+                  </div>
+                  <textarea
+                    rows={8}
+                    value={fitXyInput}
+                    onChange={(e) => setFitXyInput(e.target.value)}
+                    className="w-full rounded-lg border px-3 py-2 text-[12px] font-mono tabular-nums outline-none resize-y leading-relaxed"
+                    style={{
+                      backgroundColor: 'var(--dl-code-surface)',
+                      borderColor: 'var(--dl-border)',
+                      color: 'var(--dl-text)',
+                    }}
+                  />
+                  <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                    当前示例：{fitDemoNote}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void runCurveFit()}
+                    disabled={fitLoading}
+                    className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-[13px] font-medium disabled:opacity-60"
+                    style={{
+                      backgroundColor: 'var(--dl-accent)',
+                      color: 'var(--dl-accent-fg)',
+                    }}
+                  >
+                    {fitLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                    {fitLoading ? '拟合中…' : '执行非线性拟合'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => loadFitDemo(fitModel)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[12.5px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--dl-bg)',
+                      borderColor: 'var(--dl-border)',
+                      color: 'var(--dl-text-secondary)',
+                    }}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    载入物理示例
+                  </button>
+                </div>
+              </div>
+
+              {/* Right Results Column */}
+              <div className="xl:col-span-7 space-y-3 min-w-0">
+                {fitError && (
+                  <StatusBanner variant="error" title="模型拟合异常" onDismiss={() => setFitError(null)}>
+                    {fitError}
+                  </StatusBanner>
+                )}
+
+                {!fitResult && !fitLoading && (
+                  <div
+                    className="rounded-xl border p-8"
+                    style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
+                  >
+                    <EmptyState
+                      icon={<Activity className="h-6 w-6" />}
+                      title="等待执行曲线或谱图拟合"
+                      description="选择左侧物理模型并载入示例或粘贴实验数据，拟合完成后可一键将曲线、95% 置信带与分峰包络线推送到期刊矢量出图工作台。"
+                    />
+                  </div>
+                )}
+
+                {fitResult && (
+                  <>
+                    {/* Goodness-of-fit strip */}
+                    <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+                      <KpiCard
+                        label="决定系数 R²"
+                        value={formatNum(fitResult.r2, 5)}
+                        badge={
+                          <Badge variant={fitResult.converged === false ? 'err' : 'ok'} size="sm">
+                            {fitResult.converged === false ? '未收敛' : '已收敛'}
+                          </Badge>
+                        }
+                      />
+                      <KpiCard label="调整 R²" value={formatNum(fitResult.r2_adj, 5)} />
+                      <KpiCard label="RMSE" value={formatNum(fitResult.rmse, 4)} />
+                      <KpiCard label="AIC" value={formatNum(fitResult.aic, 4)} />
+                      <KpiCard label="BIC" value={formatNum(fitResult.bic, 4)} />
+                    </div>
+
+                    {/* Action strip */}
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5"
+                      style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
+                    >
+                      <div className="text-[12.5px] leading-snug min-w-0 flex-1" style={{ color: 'var(--dl-text-secondary)' }}>
+                        {fitResult.report_snippet_zh || fitResult.report_snippet_en || `${fitResult.model} 拟合已完成。`}
+                        {fitResult.R_L != null && (
+                          <span className="ml-2 font-mono tabular-nums" style={{ color: 'var(--dl-text)' }}>
+                            · R_L = {formatNum(fitResult.R_L, 4)}
+                          </span>
+                        )}
+                        {fitResult.depression_angle_deg != null && (
+                          <span className="ml-2 font-mono tabular-nums" style={{ color: 'var(--dl-text)' }}>
+                            · 压扁角 = {formatNum(fitResult.depression_angle_deg, 3)}°
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={sendFitToFigure}
+                        disabled={fitResult.converged === false}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium shrink-0 disabled:opacity-50"
+                        style={{
+                          backgroundColor: 'var(--dl-accent)',
+                          color: 'var(--dl-accent-fg)',
+                        }}
+                      >
+                        生成期刊级拟合图 <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Parameter Table */}
+                    <div
+                      className="rounded-xl border overflow-x-auto"
+                      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                    >
+                      <div
+                        className="px-3 py-2 text-[12px] font-semibold border-b"
+                        style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}
+                      >
+                        拟合参数与局部线性不确定度
+                      </div>
+                      <table className="w-full text-[12.5px] tabular-nums">
+                        <thead>
+                          <tr style={{ color: 'var(--dl-text-muted)' }}>
+                            <th className="text-left px-3 py-1.5 font-medium">参数</th>
+                            <th className="text-right px-3 py-1.5 font-medium">估值</th>
+                            <th className="text-right px-3 py-1.5 font-medium">SE</th>
+                            <th className="text-right px-3 py-1.5 font-medium">95% CI</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {Object.entries(fitResult.params || {}).map(([name, val]) => (
+                            <tr key={name} className="border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                              <td className="px-3 py-1.5 font-mono font-medium">{name}</td>
+                              <td className="text-right px-3 py-1.5">{formatNum(val, 5)}</td>
+                              <td className="text-right px-3 py-1.5">{formatNum(fitResult.param_se?.[name], 4)}</td>
+                              <td className="text-right px-3 py-1.5">{formatCi(fitResult.param_ci95?.[name])}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Deconvolution Sub-Peak Table */}
+                    {Array.isArray(fitResult.peaks) && fitResult.peaks.length > 0 && (
+                      <div
+                        className="rounded-xl border overflow-x-auto"
+                        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                      >
+                        <div
+                          className="px-3 py-2 text-[12px] font-semibold border-b flex items-center justify-between"
+                          style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}
+                        >
+                          <span>分峰子峰参数表（{fitResult.peak_shape || peakShape}，{fitResult.peaks.length} 峰）</span>
+                        </div>
+                        <table className="w-full text-[12.5px] tabular-nums">
+                          <thead>
+                            <tr style={{ color: 'var(--dl-text-muted)' }}>
+                              <th className="text-left px-3 py-1.5 font-medium">子峰</th>
+                              <th className="text-right px-3 py-1.5 font-medium">中心位置</th>
+                              <th className="text-right px-3 py-1.5 font-medium">FWHM</th>
+                              <th className="text-right px-3 py-1.5 font-medium">峰高</th>
+                              <th className="text-right px-3 py-1.5 font-medium">面积占比 %</th>
+                              {fitResult.peaks.some((p) => p.scherrer_nm !== undefined) && (
+                                <th className="text-right px-3 py-1.5 font-medium">晶粒尺寸 (nm)</th>
+                              )}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {fitResult.peaks.map((pk, idx) => (
+                              <tr key={idx} className="border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                                <td className="px-3 py-1.5 font-medium">Peak {idx + 1}</td>
+                                <td className="text-right px-3 py-1.5">{formatNum(pk.center, 5)}</td>
+                                <td className="text-right px-3 py-1.5">{formatNum(pk.fwhm, 4)}</td>
+                                <td className="text-right px-3 py-1.5">{formatNum(pk.height, 4)}</td>
+                                <td className="text-right px-3 py-1.5">{formatNum(pk.area_pct, 4)}%</td>
+                                {fitResult.peaks!.some((p) => p.scherrer_nm !== undefined) && (
+                                  <td className="text-right px-3 py-1.5">{formatNum(pk.scherrer_nm, 4)}</td>
+                                )}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    {/* Assumptions / Warnings */}
+                    {fitResult.assumptions && fitResult.assumptions.length > 0 && (
+                      <div
+                        className="rounded-lg border px-3 py-2 text-[12px]"
+                        style={{
+                          backgroundColor: 'var(--dl-status-info-bg)',
+                          borderColor: 'var(--dl-status-info-border)',
+                          color: 'var(--dl-status-info)',
+                        }}
+                      >
+                        <ul className="list-disc pl-5 space-y-0.5">
+                          {fitResult.assumptions.map((a, i) => (
+                            <li key={i}>{a}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    <CollapsibleCode
+                      title="reproduce.py — 独立纯 NumPy 拟合复现脚本"
+                      code={fitResult.reproduce_python || ''}
+                      copyKey="fit-repro"
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                    />
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================================================================= */}
+        {/* SUB-WORKSPACE 3: 300 DPI Publication Figure Studio                */}
+        {/* ================================================================= */}
+        {activeTab === 'figure' && (
+          <div className="space-y-3.5">
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+              {/* Left Control Rail */}
+              <div
+                className="xl:col-span-4 rounded-xl border p-3.5 space-y-3"
+                style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12.5px] font-semibold">出图规格参数</span>
+                  <Badge variant="neutral" size="sm">
+                    {figSourceLabel}
+                  </Badge>
+                </div>
+
+                {/* Figure Type */}
+                <div className="space-y-1">
+                  <label htmlFor="sf-fig-type" className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                    图型（figure_type）
+                  </label>
+                  <select
+                    id="sf-fig-type"
+                    value={figType}
+                    onChange={(e) => loadDemoSpec(e.target.value as FigureType, false)}
+                    className="w-full rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none"
+                    style={{
+                      backgroundColor: 'var(--dl-bg)',
+                      borderColor: 'var(--dl-border)',
+                      color: 'var(--dl-text)',
+                    }}
+                  >
+                    {FIGURE_TYPE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label} ({opt.desc})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Journal Preset */}
+                <div className="space-y-1">
+                  <label htmlFor="sf-preset" className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                    期刊版心预设
+                  </label>
+                  <select
+                    id="sf-preset"
+                    value={figPreset}
+                    onChange={(e) => setFigPreset(e.target.value as JournalPresetId)}
+                    className="w-full rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none"
+                    style={{
+                      backgroundColor: 'var(--dl-bg)',
+                      borderColor: 'var(--dl-border)',
+                      color: 'var(--dl-text)',
+                    }}
+                  >
+                    {JOURNAL_PRESETS.map((p) => (
+                      <option key={p.value} value={p.value}>
+                        {p.label}（{p.mm}）
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Colorblind-safe Palette */}
+                <div className="space-y-1.5">
+                  <span className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                    色盲安全色板
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {PALETTE_OPTIONS.map((pal) => {
+                      const active = figPalette === pal.value;
+                      return (
+                        <button
+                          key={pal.value}
+                          type="button"
+                          onClick={() => setFigPalette(pal.value)}
+                          className="rounded-lg border px-2.5 py-1.5 text-left transition-colors"
+                          style={{
+                            borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
+                            backgroundColor: active ? 'var(--dl-accent-soft)' : 'var(--dl-bg)',
+                          }}
+                        >
+                          <div className="text-[12px] font-medium" style={{ color: 'var(--dl-text)' }}>
+                            {pal.label}
+                          </div>
+                          <div className="mt-1 flex items-center gap-1">
+                            {pal.swatches.map((hex) => (
+                              <span
+                                key={hex}
+                                className="h-2.5 w-2.5 rounded-full border border-black/15"
+                                style={{ backgroundColor: hex }}
+                              />
+                            ))}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Error bar mode for group_comparison */}
+                {figType === 'group_comparison' && (
+                  <div className="space-y-1">
+                    <span className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                      误差棒定义
+                    </span>
+                    <SegmentedControl<ErrorBarMode>
+                      value={figErrorBar}
+                      onChange={setFigErrorBar}
+                      size="sm"
+                      mode="radiogroup"
+                      options={[
+                        { value: 'sd', label: 'SD' },
+                        { value: 'sem', label: 'SEM' },
+                        { value: 'ci95', label: '95% CI' },
+                        { value: 'none', label: '无' },
+                      ]}
+                    />
+                  </div>
+                )}
+
+                {/* Title & Axis Labels */}
+                <div className="space-y-2">
+                  <div className="space-y-1">
+                    <label htmlFor="sf-title" className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                      图标题（可选）
+                    </label>
+                    <input
+                      id="sf-title"
+                      type="text"
+                      value={figTitle}
+                      onChange={(e) => setFigTitle(e.target.value)}
+                      placeholder="投稿版通常留空写入 Caption"
+                      className="w-full rounded-md border px-2.5 py-1.5 text-[12.5px] outline-none"
+                      style={{
+                        backgroundColor: 'var(--dl-bg)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label htmlFor="sf-xlabel" className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        X 轴标签
+                      </label>
+                      <input
+                        id="sf-xlabel"
+                        type="text"
+                        value={figXLabel}
+                        onChange={(e) => setFigXLabel(e.target.value)}
+                        className="w-full rounded-md border px-2 py-1 text-[12px] outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="sf-ylabel" className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        Y 轴标签
+                      </label>
+                      <input
+                        id="sf-ylabel"
+                        type="text"
+                        value={figYLabel}
+                        onChange={(e) => setFigYLabel(e.target.value)}
+                        className="w-full rounded-md border px-2 py-1 text-[12px] outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Collapsible raw spec JSON */}
+                <div className="border-t pt-2.5" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                  <button
+                    type="button"
+                    onClick={() => setFigJsonOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[12px] font-medium"
+                    style={{ color: 'var(--dl-text-secondary)' }}
+                  >
+                    {figJsonOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                    高级数据 JSON 规格
+                  </button>
+                  {figJsonOpen && (
+                    <textarea
+                      rows={6}
+                      value={figDataJson}
+                      onChange={(e) => {
+                        setFigDataJson(e.target.value);
+                        setFigSourceLabel('手动编辑 JSON');
+                      }}
+                      className="mt-1.5 w-full rounded-lg border px-2.5 py-2 text-[11.5px] font-mono outline-none resize-y"
+                      style={{
+                        backgroundColor: 'var(--dl-code-surface)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  )}
+                </div>
+
+                {/* Render Actions */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void renderFigureSpec()}
+                    disabled={figLoading}
+                    className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-[13px] font-medium flex-1 justify-center disabled:opacity-60"
+                    style={{
+                      backgroundColor: 'var(--dl-accent)',
+                      color: 'var(--dl-accent-fg)',
+                    }}
+                  >
+                    {figLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                    {figLoading ? '渲染中…' : '渲染矢量预览'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => loadDemoSpec(figType, false)}
+                    className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-2 text-[12px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--dl-bg)',
+                      borderColor: 'var(--dl-border)',
+                      color: 'var(--dl-text-secondary)',
+                    }}
+                  >
+                    载入示例
+                  </button>
+                </div>
+              </div>
+
+              {/* Right Live Vector Canvas */}
+              <div className="xl:col-span-8 space-y-3 min-w-0">
+                {figError && (
+                  <StatusBanner
+                    variant="error"
+                    title="出图操作提示"
+                    onDismiss={() => setFigError(null)}
+                    action={
+                      figResult?.png_base64 ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadBlob(
+                              base64ToBlob(figResult.png_base64!, 'image/png'),
+                              `probelab-${figType}-${figPreset}-preview.png`,
+                            )
+                          }
+                          className="rounded-md border border-current/25 px-2 py-0.5 text-[12px] font-medium"
+                        >
+                          保存预览 PNG
+                        </button>
+                      ) : undefined
+                    }
+                  >
+                    {figError}
+                  </StatusBanner>
+                )}
+
+                {saveSuccess && (
+                  <StatusBanner variant="success" title="已写入论文工坊（绑定 CSV 真相源）" onDismiss={() => setSaveSuccess(null)}>
+                    <span>
+                      标签 <code className="font-mono">{saveSuccess.label}</code>
+                      {saveSuccess.path ? ` · 文件：${saveSuccess.path}` : ''}
+                    </span>
+                    {saveSuccess.latex && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy('latex-snippet', saveSuccess.latex!)}
+                        className="ml-2 inline-flex items-center gap-1 rounded border border-current/25 px-1.5 py-0.5 text-[11.5px] font-medium"
+                      >
+                        {copiedKey === 'latex-snippet' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                        复制 LaTeX
+                      </button>
+                    )}
+                  </StatusBanner>
+                )}
+
+                <div
+                  className="rounded-xl border overflow-hidden"
+                  style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
+                >
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b text-[12px]"
+                    style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border-soft)', color: 'var(--dl-text-secondary)' }}
+                  >
+                    <span className="font-medium tabular-nums">
+                      {activePresetMeta.label} · {figResult?.width_mm && figResult?.height_mm ? `${figResult.width_mm} × ${figResult.height_mm} mm` : activePresetMeta.mm} · {figResult?.dpi ?? 300} DPI
+                    </span>
+                    <span className="font-mono">{figPalette}</span>
+                  </div>
+
+                  {/* Crisp white paper container for accurate ink/tick inspection in both light & dark themes */}
+                  <div
+                    className="p-5 flex items-center justify-center min-h-[300px]"
+                    style={{ backgroundColor: 'var(--dl-subtle)' }}
+                  >
+                    {sanitizedSvg ? (
+                      <div
+                        className="bg-white rounded-lg border p-3 w-full max-w-[680px] flex items-center justify-center [&>svg]:w-full [&>svg]:h-auto"
+                        style={{ borderColor: 'var(--dl-border)' }}
+                        dangerouslySetInnerHTML={{ __html: sanitizedSvg }}
+                      />
+                    ) : figResult?.png_base64 ? (
+                      <img
+                        src={`data:image/png;base64,${figResult.png_base64}`}
+                        alt="出版级图表预览"
+                        className="bg-white rounded-lg border max-w-full h-auto"
+                        style={{ borderColor: 'var(--dl-border)' }}
+                      />
+                    ) : (
+                      <div className="bg-white rounded-lg border p-8 w-full max-w-[620px]" style={{ borderColor: 'var(--dl-border)', color: '#1c1c21' }}>
+                        <EmptyState
+                          icon={<ImageIcon className="h-6 w-6" />}
+                          title="白底科研画纸就绪"
+                          description="点击左侧「渲染矢量预览」，或从「假设检验」/「动力学与谱图拟合」一键传入数据生成 SVG 与 300 DPI 图像。"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Caption & Warnings */}
+                {(figResult?.caption_suggestion || figResult?.caption_en) && (
+                  <div
+                    className="rounded-lg border px-3.5 py-2.5 flex items-start justify-between gap-3 text-[12.5px]"
+                    style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-[11.5px] font-semibold" style={{ color: 'var(--dl-text-muted)' }}>
+                        建议图注（Caption）
+                      </div>
+                      <p className="leading-relaxed" style={{ color: 'var(--dl-text-secondary)' }}>
+                        {figResult.caption_zh || figResult.caption_suggestion || figResult.caption_en}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopy('fig-caption', figResult.caption_suggestion || figResult.caption_en || '')
+                      }
+                      className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[12px] font-medium shrink-0"
+                      style={{
+                        borderColor: 'var(--dl-border)',
+                        backgroundColor: 'var(--dl-bg)',
+                        color: 'var(--dl-text-secondary)',
+                      }}
+                    >
+                      {copiedKey === 'fig-caption' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                      {copiedKey === 'fig-caption' ? '已复制' : '复制 EN'}
+                    </button>
+                  </div>
+                )}
+
+                {figResult?.warnings && figResult.warnings.length > 0 && (
+                  <StatusBanner variant="warning" title="排版与数据提醒">
+                    {figResult.warnings.join('；')}
+                  </StatusBanner>
+                )}
+
+                {/* Collapsible Matplotlib Script */}
+                <CollapsibleCode
+                  title="figure.py — 可编辑 Matplotlib 矢量复现脚本"
+                  code={figResult?.matplotlib_script || ''}
+                  copyKey="fig-mpl"
+                  copiedKey={copiedKey}
+                  onCopy={handleCopy}
+                />
+              </div>
+            </div>
+
+            {/* Bottom Export & Paper Studio Persistence Bar */}
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5"
+              style={{ backgroundColor: 'var(--dl-sidebar-card)', borderColor: 'var(--dl-border)' }}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadSvg}
+                  disabled={!sanitizedSvg}
+                  className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+                  style={{
+                    backgroundColor: 'var(--dl-bg)',
+                    borderColor: 'var(--dl-border)',
+                    color: 'var(--dl-text)',
+                  }}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  下载矢量 SVG
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExportPng()}
+                  disabled={figExportingPng}
+                  className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+                  style={{
+                    backgroundColor: 'var(--dl-bg)',
+                    borderColor: 'var(--dl-border)',
+                    color: 'var(--dl-text)',
+                  }}
+                >
+                  {figExportingPng ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                  下载 300 DPI PNG
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopy('mpl-bar', figResult?.matplotlib_script || '')}
+                  disabled={!figResult?.matplotlib_script}
+                  className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+                  style={{
+                    backgroundColor: 'var(--dl-bg)',
+                    borderColor: 'var(--dl-border)',
+                    color: 'var(--dl-text-secondary)',
+                  }}
+                >
+                  {copiedKey === 'mpl-bar' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedKey === 'mpl-bar' ? '已复制脚本' : '复制可编辑 Matplotlib 脚本'}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {papers.length > 0 ? (
+                  <>
+                    <select
+                      aria-label="选择目标论文草稿"
+                      value={targetPaperId}
+                      onChange={(e) => setTargetPaperId(e.target.value)}
+                      className="rounded-lg border px-2.5 py-1.5 text-[12.5px] max-w-[200px] outline-none"
+                      style={{
+                        backgroundColor: 'var(--dl-bg)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    >
+                      {papers.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.title}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={paperFigureLabel}
+                      onChange={(e) => setPaperFigureLabel(e.target.value)}
+                      aria-label="图表 LaTeX 标签"
+                      placeholder="fig:result"
+                      className="w-28 rounded-lg border px-2 py-1.5 text-[12px] font-mono outline-none"
+                      style={{
+                        backgroundColor: 'var(--dl-bg)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </>
+                ) : (
+                  <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                    当前项目暂无论文草稿
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleSaveToPaper()}
+                  disabled={savingToPaper || papers.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+                  style={{
+                    backgroundColor: 'var(--dl-accent)',
+                    color: 'var(--dl-accent-fg)',
+                  }}
+                >
+                  {savingToPaper ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FilePlus2 className="h-3.5 w-3.5" />}
+                  插入论文工坊（绑定 CSV 真相）
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+};
+
+export default StatsFigureStudioPanel;
