@@ -15,6 +15,7 @@
   --dl-popover: #ffffff;
   --dl-elevated: #ffffff;
   --dl-subtle: #f1f1f4;
+  --dl-surface-2: #f1f1f4;
   --dl-sel: #ececef;
   --dl-hover: rgba(28, 28, 33, 0.045);
   --dl-wash-bg: rgba(28, 28, 33, 0.03);
@@ -26,6 +27,7 @@
   --dl-text: #1c1c21;
   --dl-text-secondary: #4b4b53;
   --dl-text-muted: #767680;
+  --dl-muted: #767680;
   --dl-accent: #18181b;
   --dl-accent-fg: #ffffff;
   --dl-accent-soft: rgba(24, 24, 27, 0.065);
@@ -33,7 +35,7 @@
   --dl-focus-ring: rgba(24, 24, 27, 0.2);
 
   /* Layout rhythm constants (aligned with native desktop grid) */
-  --dl-header-h: 44px;
+  --dl-header-h: 42px;
   --dl-row-min-h: 48px;
   --dl-hairline-inset: 14px;
   --dl-settings-max-w: 880px;
@@ -80,15 +82,41 @@
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
 }
 
+html[data-paper-surface="warm"]:not(.dark) {
+  --dl-canvas: #ede8db;
+  --dl-bg: #faf8f2;
+  --dl-sidebar: #f4f0e6;
+  --dl-sidebar-card: #f4f0e6;
+  --dl-card: #ffffff;
+  --dl-popover: #faf8f2;
+  --dl-elevated: #fffefa;
+  --dl-subtle: #efece2;
+  --dl-surface-2: #efece2;
+  --dl-sel: #e8e3d6;
+  --dl-hover: rgba(31, 30, 27, 0.048);
+  --dl-border: #e7e2d5;
+  --dl-border-soft: #ece8dc;
+  --dl-border-strong: #d6cfc0;
+  --dl-switch-off: #d8d2c5;
+  --dl-kbd-bg: #efece2;
+  --dl-text: #1f1e1b;
+  --dl-text-secondary: #4a4740;
+  --dl-text-muted: #6c6960;
+  --dl-muted: #6c6960;
+  --dl-scrollbar: #c7c0b0;
+  --dl-code-surface: #f4f0e6;
+}
+
 .dark {
   --dl-canvas: #111114;
   --dl-bg: #1a1a1e;
   --dl-sidebar: #16161a;
-  --dl-sidebar-card: #1d1d22;
+  --dl-sidebar-card: #16161a;
   --dl-card: #232327;
-  --dl-popover: #26262b;
+  --dl-popover: #242429;
   --dl-elevated: #28282e;
   --dl-subtle: #2d2d33;
+  --dl-surface-2: #2d2d33;
   --dl-sel: #2f3035;
   --dl-hover: rgba(237, 237, 241, 0.06);
   --dl-wash-bg: rgba(237, 237, 241, 0.04);
@@ -100,6 +128,7 @@
   --dl-text: #ededf1;
   --dl-text-secondary: #b9b9c1;
   --dl-text-muted: #8b8b94;
+  --dl-muted: #8b8b94;
   --dl-focus-ring: rgba(237, 237, 241, 0.28);
 
   --dl-code-bg: rgba(237, 237, 241, 0.05);
@@ -170,6 +199,88 @@ body {
   .dl-pill-quiet {
     background-color: var(--dl-hover);
     color: var(--dl-text-secondary);
+  }
+
+  /* Monochrome desktop switch primitive (obsidian track + crisp white thumb) */
+  .dl-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: 34px;
+    height: 20px;
+    padding: 2px;
+    border-radius: 9999px;
+    background-color: var(--dl-switch-off);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 0.14s ease;
+  }
+  .dl-switch[aria-checked="true"],
+  .dl-switch[data-checked="true"] {
+    background-color: var(--dl-text);
+  }
+  .dl-switch > .dl-switch-thumb {
+    width: 16px;
+    height: 16px;
+    border-radius: 9999px;
+    background-color: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+    transform: translateX(0);
+    transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .dl-switch[aria-checked="true"] > .dl-switch-thumb,
+  .dl-switch[data-checked="true"] > .dl-switch-thumb {
+    transform: translateX(14px);
+  }
+  .dark .dl-switch[aria-checked="true"] > .dl-switch-thumb,
+  .dark .dl-switch[data-checked="true"] > .dl-switch-thumb {
+    background-color: #1a1a1e;
+  }
+
+  /* Calm grouped settings card */
+  .dl-settings-card {
+    background-color: var(--dl-card);
+    border: 1px solid var(--dl-border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .dl-settings-card > * + * {
+    border-top: 1px solid var(--dl-border-soft);
+  }
+
+  /* Serene project tree vertical guide line */
+  .dl-tree-guide {
+    margin-left: 11px;
+    padding-left: 7px;
+    border-left: 1px solid var(--dl-border);
+  }
+
+  /* Warm-paper floating tooltip bubble for bottom dock icon triggers */
+  .dl-dock-bubble {
+    background-color: var(--dl-elevated);
+    color: var(--dl-text);
+    border: 1px solid var(--dl-border);
+    border-radius: 10px;
+    box-shadow: var(--dl-popover-shadow);
+    white-space: nowrap;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.25;
+    padding: 5px 10px;
+    pointer-events: none;
+  }
+
+  /* Subtle downward caret pointer on bottom-anchored popovers */
+  .dl-menu-caret {
+    position: absolute;
+    bottom: -5px;
+    width: 9px;
+    height: 9px;
+    background-color: var(--dl-elevated);
+    border-right: 1px solid var(--dl-border);
+    border-bottom: 1px solid var(--dl-border);
+    transform: rotate(45deg);
+    pointer-events: none;
   }
 
   /* Native floating multi-pane window shell (desktop md+: 6px canvas margin + 12px rounded cards) */
