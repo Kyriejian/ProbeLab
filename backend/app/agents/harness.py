@@ -252,6 +252,44 @@ def search_references(
                     }
                 )
 
+    # 10. Project Literature Library Papers (Round 4)
+    if want in {"all", "library_paper"}:
+        for lp in storage.list_project_papers(pid, limit=30):
+            lbl = str(lp.get("title") or "未命名文献")[:64]
+            authors = lp.get("authors") or []
+            au_short = f"{authors[0]} 等" if len(authors) > 1 else (str(authors[0]) if authors else "")
+            meta_bits = [bit for bit in (au_short, str(lp.get("year") or ""), str(lp.get("doi") or lp.get("journal") or "")) if bit]
+            pages = int(lp.get("fulltext_pages") or 0)
+            if pages > 0:
+                meta_bits.append(f"{pages} 页全文")
+            sub = " · ".join(meta_bits)[:96]
+            if _match(lbl, f"{sub} {' '.join(str(a) for a in authors[:3])}"):
+                results.append(
+                    {
+                        "uri": f"probelab://library_paper/{lp['id']}",
+                        "kind": "library_paper",
+                        "label": lbl,
+                        "subtitle": sub or str(lp.get("fulltext_status") or "题录"),
+                        "badge": "文献库",
+                    }
+                )
+
+    # 11. Project Research Hypotheses (Round 4)
+    if want in {"all", "hypothesis"}:
+        for hyp in storage.list_research_hypotheses(pid, limit=25):
+            lbl = str(hyp.get("title") or "未命名假说")[:64]
+            sub = f"状态:{hyp.get('status', 'draft')} · 反查新:{hyp.get('novelty_verdict', 'unchecked')} · {str(hyp.get('hypothesis_statement') or '')[:60]}"
+            if _match(lbl, sub):
+                results.append(
+                    {
+                        "uri": f"probelab://hypothesis/{hyp['id']}",
+                        "kind": "hypothesis",
+                        "label": lbl,
+                        "subtitle": sub,
+                        "badge": "假说",
+                    }
+                )
+
     return results[: max(1, min(60, int(limit)))]
 
 
@@ -417,6 +455,75 @@ def resolve_reference(uri: str, *, full: bool = False) -> dict[str, Any] | None:
             "label": f"{pl['title']} (v{pl['version']})",
             "summary": f"实验方案 v{pl['version']} · {pl['status']}",
             "content": (pl.get("plan_md") or "")[: (3600 if full else 1400)],
+        }
+
+    if kind == "library_paper":
+        if "/" in ident:
+            proj_part, lp_id = ident.split("/", 1)
+            lp = storage.get_project_paper(proj_part, lp_id)
+        else:
+            lp = storage.get_project_paper_by_id(ident)
+        if not lp:
+            return None
+        authors_str = ", ".join(str(a) for a in (lp.get("authors") or [])[:6]) or "Unknown"
+        year_str = str(lp.get("year") or "n.d.")
+        pages_n = int(lp.get("fulltext_pages") or 0)
+        summary = f"{authors_str} ({year_str}) · {lp.get('journal') or '未注明期刊'} · DOI: {lp.get('doi') or '无'} · 全文 {pages_n} 页"
+        lines = [
+            f"标题：{lp['title']}",
+            f"作者：{authors_str} | 年份：{year_str} | 期刊：{lp.get('journal') or '—'} | DOI：{lp.get('doi') or '—'}",
+            f"全文状态：{lp.get('fulltext_status') or 'none'}（已索引 {pages_n} 页）",
+        ]
+        if lp.get("abstract"):
+            lines.append(f"摘要：{str(lp['abstract'])[: (1600 if full else 600)]}")
+        chunks = storage.list_paper_chunks(lp["project_id"], lp["id"], source_scope="fulltext")
+        if chunks:
+            excerpt_cap = 5 if full else 2
+            lines.append("原文摘录：")
+            for ch in chunks[:excerpt_cap]:
+                lines.append(f"- [p.{ch['page_number']}] {str(ch.get('text') or '')[:320]}")
+        return {
+            "uri": uri,
+            "kind": kind,
+            "label": lp["title"],
+            "summary": summary[:240],
+            "content": "\n".join(lines)[: (4000 if full else 1600)],
+            "paper_id": lp["id"],
+        }
+
+    if kind == "hypothesis":
+        if "/" in ident:
+            proj_part, hyp_id = ident.split("/", 1)
+            hyp = storage.get_research_hypothesis(proj_part, hyp_id)
+        else:
+            hyp = storage.get_research_hypothesis(ident)
+        if not hyp:
+            return None
+        pc = hyp.get("precedent_check") if isinstance(hyp.get("precedent_check"), dict) else None
+        ft = hyp.get("falsification_test") if isinstance(hyp.get("falsification_test"), dict) else {}
+        summary = f"状态：{hyp['status']} | 反查新：{hyp.get('novelty_verdict', 'unchecked')} | {str(hyp.get('hypothesis_statement') or '')[:140]}"
+        lines = [
+            f"假说标题：{hyp['title']}",
+            f"状态：{hyp['status']} | 反查新结论：{hyp.get('novelty_verdict', 'unchecked')}",
+            f"假说陈述：{hyp.get('hypothesis_statement') or ''}",
+        ]
+        if hyp.get("gap_summary"):
+            lines.append(f"研究空白：{hyp['gap_summary']}")
+        if hyp.get("mechanism_rationale"):
+            lines.append(f"机理解释：{hyp['mechanism_rationale']}")
+        if ft.get("mvp_experiment") or ft.get("falsification_threshold"):
+            lines.append(
+                f"证伪实验：{ft.get('mvp_experiment') or '—'} | 证伪阈值：{ft.get('falsification_threshold') or '—'}"
+            )
+        if pc and pc.get("summary"):
+            lines.append(f"反查新摘要：{pc['summary']}")
+        return {
+            "uri": uri,
+            "kind": kind,
+            "label": hyp["title"],
+            "summary": summary[:240],
+            "content": "\n".join(lines)[: (3600 if full else 1600)],
+            "hypothesis_id": hyp["id"],
         }
 
     return None

@@ -1092,8 +1092,104 @@ def build_submission_zip(paper: dict[str, Any]) -> bytes:
     return buf.getvalue()
 
 
+def import_library_bibtex(paper: dict[str, Any], paper_ids: list[str] | None = None) -> dict[str, Any]:
+    """Import deduplicated BibTeX entries from the paper's project literature library into references.bib."""
+    from . import paper_audit
+
+    project_id = str(paper.get("project_id") or "default")
+    all_lib_papers = storage.list_project_papers(project_id, limit=500)
+    if paper_ids:
+        by_id = {p["id"]: p for p in all_lib_papers}
+        selected = [by_id[pid] for pid in paper_ids if pid in by_id]
+    else:
+        selected = all_lib_papers
+
+    existing_bib = str(paper.get("references_bib") or "").strip()
+    existing_entries = paper_audit.parse_bibtex_entries(existing_bib)
+    existing_keys = {str(e.get("key") or "").strip() for e in existing_entries if e.get("key")}
+    existing_dois = {
+        re.sub(r"^https?://(?:dx\.)?doi\.org/", "", str(e.get("doi") or "").strip(), flags=re.I).lower()
+        for e in existing_entries
+        if str(e.get("doi") or "").strip()
+    }
+    existing_titles = {
+        re.sub(r"[^\w\u4e00-\u9fff]+", "", str(e.get("title") or "").casefold())
+        for e in existing_entries
+        if str(e.get("title") or "").strip()
+    }
+
+    new_blocks: list[str] = []
+    imported = 0
+    for lp in selected:
+        lp_title = str(lp.get("title") or "").strip()
+        if not lp_title:
+            continue
+        lp_doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", str(lp.get("doi") or "").strip(), flags=re.I).lower()
+        lp_title_key = re.sub(r"[^\w\u4e00-\u9fff]+", "", lp_title.casefold())
+        if (lp_doi and lp_doi in existing_dois) or (lp_title_key and lp_title_key in existing_titles):
+            continue
+
+        raw_key = re.sub(r"[^A-Za-z0-9_:-]+", "", str(lp.get("bibtex_key") or "").strip())
+        if raw_key:
+            base_key = raw_key
+        else:
+            authors = lp.get("authors") or []
+            first_au = str(authors[0]).strip() if authors else "Paper"
+            surname_tokens = re.findall(r"[A-Za-z0-9]+", first_au.split(",")[0] if "," in first_au else first_au)
+            surname = surname_tokens[-1] if surname_tokens else "Paper"
+            if len(surname_tokens) >= 2 and len(surname_tokens[-1]) <= 2:
+                surname = surname_tokens[0]
+            yr = str(lp.get("year") or "nd")
+            title_words = re.findall(r"[A-Za-z0-9]{2,}", lp_title)
+            word = title_words[0] if title_words else str(lp.get("id") or "ref")[:6]
+            base_key = f"{surname}{yr}{word}"
+
+        key = base_key
+        suffix = 2
+        while key in existing_keys:
+            key = f"{base_key}_{suffix}"
+            suffix += 1
+
+        entry_block = paper_audit._format_fixed_bibtex(
+            key,
+            "article",
+            {
+                "title": lp_title,
+                "authors": lp.get("authors") or [],
+                "year": lp.get("year") or "",
+                "venue": lp.get("journal") or "",
+                "doi": lp_doi,
+            },
+        )
+        new_blocks.append(entry_block)
+        existing_keys.add(key)
+        if lp_doi:
+            existing_dois.add(lp_doi)
+        if lp_title_key:
+            existing_titles.add(lp_title_key)
+        imported += 1
+
+    parts = [p for p in (existing_bib, "\n\n".join(new_blocks)) if p.strip()]
+    merged_bib = ("\n\n".join(parts) + "\n") if parts else ""
+
+    updated = storage.update_paper_project(paper["id"], references_bib=merged_bib) or {
+        **paper,
+        "references_bib": merged_bib,
+    }
+    sync_paper_workspace_files(updated)
+    final_entries = paper_audit.parse_bibtex_entries(merged_bib)
+    bib_keys = [e["key"] for e in final_entries if e.get("key")]
+    return {
+        "ok": True,
+        "imported": imported,
+        "total_entries": len(bib_keys),
+        "references_bib": merged_bib,
+        "bib_keys": bib_keys,
+    }
+
+
 def compile_paper_latex(paper: dict[str, Any]) -> dict[str, Any]:
-    """Run local pdflatex/xelatex check if available on host, returning diagnostics."""
+    """Run full local LaTeX compilation chain (pdflatex -> bibtex -> pdflatex -> pdflatex, or 2x pdflatex)."""
     sync_paper_workspace_files(paper)
     cwd = Path(paper["cwd"])
     compiler = shutil.which("pdflatex") or shutil.which("xelatex")
@@ -1101,40 +1197,617 @@ def compile_paper_latex(paper: dict[str, Any]) -> dict[str, Any]:
         return {
             "compiled": False,
             "compiler": "",
+            "passes": [],
+            "commands_run": [],
             "message": "本机未检测到 pdflatex 或 xelatex。你可以直接点击「下载投稿包 (ZIP)」一键上传至 Overleaf 编译，或安装 TeX Live / MiKTeX 后本机编译。",
             "errors": [],
             "warnings": [],
             "pdf_available": False,
         }
+
+    tex_content = str(paper.get("manuscript_tex") or "")
+    bib_content = str(paper.get("references_bib") or "").strip()
+    has_bib_file = bool(bib_content) and (cwd / "references.bib").is_file()
+    has_bib_refs = bool(re.search(r"\\(?:cite[a-z]*|nocite|bibliography|addbibresource)\b", tex_content))
+    bibtex_bin = shutil.which("bibtex")
+    latex_cmd = [compiler, "-interaction=nonstopmode", "-halt-on-error", "main.tex"]
+
+    if has_bib_file and has_bib_refs and bibtex_bin:
+        step_plan = [
+            ("pdflatex", latex_cmd),
+            ("bibtex", [bibtex_bin, "main"]),
+            ("pdflatex", latex_cmd),
+            ("pdflatex", latex_cmd),
+        ]
+    else:
+        step_plan = [
+            ("pdflatex", latex_cmd),
+            ("pdflatex", latex_cmd),
+        ]
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    passes_log: list[dict[str, Any]] = []
+    commands_run: list[list[str]] = []
+    last_latex_rc = 0
     try:
-        proc = subprocess.run(
-            [compiler, "-interaction=nonstopmode", "-halt-on-error", "main.tex"],
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-        )
-        log_text = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        errors = [ln.strip() for ln in log_text.splitlines() if ln.strip().startswith("! ")][:15]
-        warnings = [ln.strip() for ln in log_text.splitlines() if "LaTeX Warning:" in ln or "Overfull \\hbox" in ln][:15]
-        pdf_ok = (cwd / "main.pdf").is_file() and proc.returncode == 0
+        for idx, (step_kind, cmd) in enumerate(step_plan, 1):
+            commands_run.append(list(cmd))
+            proc = subprocess.run(
+                cmd,
+                cwd=str(cwd),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            log_text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            step_errors = [ln.strip() for ln in log_text.splitlines() if ln.strip().startswith("! ")][:15]
+            step_warnings = [
+                ln.strip()
+                for ln in log_text.splitlines()
+                if "LaTeX Warning:" in ln or "Overfull \\hbox" in ln or "Warning--" in ln
+            ][:15]
+            passes_log.append(
+                {
+                    "pass": idx,
+                    "tool": step_kind,
+                    "command": cmd,
+                    "exit_code": proc.returncode,
+                }
+            )
+            for w in step_warnings:
+                if w not in warnings:
+                    warnings.append(w)
+            if step_kind == "pdflatex":
+                last_latex_rc = proc.returncode
+                if proc.returncode != 0:
+                    errors.extend(step_errors or [f"第 {idx} 轮 {Path(compiler).name} 编译失败 (exit {proc.returncode})"])
+                    break
+            elif step_kind == "bibtex" and proc.returncode != 0:
+                bib_note = next((ln.strip() for ln in log_text.splitlines() if ln.strip()), f"bibtex exit {proc.returncode}")
+                warnings.append(f"BibTeX 提示：{bib_note[:160]}")
+
+        pdf_ok = (cwd / "main.pdf").is_file() and last_latex_rc == 0
         return {
             "compiled": pdf_ok,
             "compiler": Path(compiler).name,
-            "exit_code": proc.returncode,
-            "message": "本机 LaTeX 编译通过，已生成 main.pdf！" if pdf_ok else "编译返回错误，请查看下方日志。",
-            "errors": errors,
-            "warnings": warnings,
+            "exit_code": last_latex_rc,
+            "passes": passes_log,
+            "commands_run": commands_run,
+            "message": f"本机 LaTeX 多轮编译通过（共 {len(passes_log)} 轮），已生成 main.pdf！" if pdf_ok else "编译返回错误，请查看下方日志。",
+            "errors": errors[:15],
+            "warnings": warnings[:15],
             "pdf_available": pdf_ok,
         }
     except Exception as exc:
         return {
             "compiled": False,
             "compiler": Path(compiler).name,
+            "passes": passes_log,
+            "commands_run": commands_run,
             "message": f"编译执行异常：{exc}",
             "errors": [str(exc)],
-            "warnings": [],
+            "warnings": warnings[:15],
             "pdf_available": False,
         }
+
+
+# ---- Real LaTeX -> Word (.docx) Conversion ----
+
+_LATEX_MATH_SYMBOLS: list[tuple[str, str]] = [
+    (r"\alpha", "α"), (r"\beta", "β"), (r"\gamma", "γ"), (r"\delta", "δ"), (r"\epsilon", "ε"),
+    (r"\varepsilon", "ε"), (r"\zeta", "ζ"), (r"\eta", "η"), (r"\theta", "θ"), (r"\iota", "ι"),
+    (r"\kappa", "κ"), (r"\lambda", "λ"), (r"\mu", "μ"), (r"\nu", "ν"), (r"\xi", "ξ"),
+    (r"\pi", "π"), (r"\rho", "ρ"), (r"\sigma", "σ"), (r"\tau", "τ"), (r"\upsilon", "υ"),
+    (r"\phi", "φ"), (r"\varphi", "φ"), (r"\chi", "χ"), (r"\psi", "ψ"), (r"\omega", "ω"),
+    (r"\Gamma", "Γ"), (r"\Delta", "Δ"), (r"\Theta", "Θ"), (r"\Lambda", "Λ"), (r"\Xi", "Ξ"),
+    (r"\Pi", "Π"), (r"\Sigma", "Σ"), (r"\Phi", "Φ"), (r"\Psi", "Ψ"), (r"\Omega", "Ω"),
+    (r"\pm", "±"), (r"\mp", "∓"), (r"\times", "×"), (r"\cdot", "·"), (r"\div", "÷"),
+    (r"\leq", "≤"), (r"\le", "≤"), (r"\geq", "≥"), (r"\ge", "≥"), (r"\neq", "≠"), (r"\ne", "≠"),
+    (r"\approx", "≈"), (r"\equiv", "≡"), (r"\propto", "∝"), (r"\sim", "~"), (r"\infty", "∞"),
+    (r"\partial", "∂"), (r"\nabla", "∇"), (r"\sum", "∑"), (r"\prod", "∏"), (r"\int", "∫"),
+    (r"\Rightarrow", "⇒"), (r"\Leftarrow", "⇐"), (r"\Leftrightarrow", "⇔"),
+    (r"\rightarrow", "→"), (r"\leftarrow", "←"), (r"\leftrightarrow", "↔"), (r"\to", "→"),
+    (r"\in", "∈"), (r"\notin", "∉"), (r"\subset", "⊂"), (r"\subseteq", "⊆"),
+    (r"\forall", "∀"), (r"\exists", "∃"), (r"\degree", "°"), (r"\circ", "°"),
+    (r"\ldots", "…"), (r"\cdots", "⋯"), (r"\dots", "…"), (r"\quad", " "), (r"\qquad", "  "),
+]
+
+
+def _read_balanced_braces(text: str, open_pos: int) -> tuple[str, int]:
+    """Read balanced {...} starting at open_pos (text[open_pos] == '{'), returning (inner, next_pos)."""
+    n = len(text)
+    if open_pos >= n or text[open_pos] != "{":
+        return "", open_pos
+    depth = 1
+    i = open_pos + 1
+    while i < n and depth > 0:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        i += 1
+    return text[open_pos + 1 : i - 1], i
+
+
+def _extract_latex_command_arg(text: str, command: str) -> str:
+    m = re.search(rf"\\{re.escape(command)}\*?(?:\[[^\]]*\])?\s*\{{", text)
+    if not m:
+        return ""
+    inner, _ = _read_balanced_braces(text, m.end() - 1)
+    return inner
+
+
+def _unwrap_command_braces(text: str, commands: tuple[str, ...]) -> str:
+    """Replace \\cmd{inner} with inner using balanced brace scanning."""
+    pattern = re.compile(r"\\(?:" + "|".join(re.escape(c) for c in commands) + r")\*?(?:\[[^\]]*\])?\s*\{")
+    out = text
+    for _ in range(12):
+        m = pattern.search(out)
+        if not m:
+            break
+        inner, end_pos = _read_balanced_braces(out, m.end() - 1)
+        out = out[: m.start()] + inner + out[end_pos:]
+    return out
+
+
+def _strip_command_with_args(text: str, commands: tuple[str, ...], arg_count: int = 1) -> str:
+    pattern = re.compile(r"\\(?:" + "|".join(re.escape(c) for c in commands) + r")\*?(?:\[[^\]]*\])?\s*\{")
+    out = text
+    for _ in range(40):
+        m = pattern.search(out)
+        if not m:
+            break
+        pos = m.end() - 1
+        for _a in range(arg_count):
+            while pos < len(out) and out[pos].isspace():
+                pos += 1
+            if pos < len(out) and out[pos] == "{":
+                _, pos = _read_balanced_braces(out, pos)
+            else:
+                break
+        out = out[: m.start()] + out[pos:]
+    return out
+
+
+def _clean_latex_math(expr: str) -> str:
+    s = str(expr or "").strip()
+    if not s:
+        return ""
+    # Replace \frac{a}{b} -> (a)/(b)
+    for _ in range(10):
+        m = re.search(r"\\(?:d|t)?frac\s*\{", s)
+        if not m:
+            break
+        num, p1 = _read_balanced_braces(s, m.end() - 1)
+        while p1 < len(s) and s[p1].isspace():
+            p1 += 1
+        if p1 < len(s) and s[p1] == "{":
+            den, p2 = _read_balanced_braces(s, p1)
+            s = s[: m.start()] + f"({num})/({den})" + s[p2:]
+        else:
+            break
+    # Replace \sqrt{x} -> √(x)
+    for _ in range(10):
+        m = re.search(r"\\sqrt(?:\[[^\]]*\])?\s*\{", s)
+        if not m:
+            break
+        inner, p1 = _read_balanced_braces(s, m.end() - 1)
+        s = s[: m.start()] + f"√({inner})" + s[p1:]
+    s = _unwrap_command_braces(s, ("text", "textrm", "mathrm", "mathbf", "mathit", "mathcal", "mathbb", "operatorname", "textbf", "emph", "textit"))
+    s = re.sub(r"\\(?:left|right|big|Big|bigg|Bigg)\b", "", s)
+    s = re.sub(r"\\[,;:!]", " ", s)
+    s = re.sub(r"\^\{?\\circ\}?", "°", s)
+    for cmd, sym in _LATEX_MATH_SYMBOLS:
+        s = re.sub(re.escape(cmd) + r"(?![A-Za-z])", sym, s)
+    s = s.replace("^{2}", "²").replace("^2", "²").replace("^{3}", "³").replace("^3", "³").replace("^{-1}", "⁻¹")
+    s = re.sub(r"\\label\{[^}]*\}", "", s)
+    s = s.replace("\\\\", "; ").replace("&", " ")
+    s = re.sub(r"\\[A-Za-z]+\*?", "", s)
+    s = s.replace("{", "").replace("}", "")
+    return " ".join(s.split())
+
+
+def _clean_inline_latex(
+    text: str,
+    *,
+    cite_fn: Any,
+    ref_fn: Any,
+) -> str:
+    s = str(text or "")
+    if not s:
+        return ""
+    # Replace \cite*{...} -> [1, 2]
+    s = re.sub(r"\\cite[a-z]*\*?(?:\[[^\]]*\])*\{([^}]+)\}", lambda m: cite_fn(m.group(1)), s)
+    # Replace \ref/\autoref/\cref/\eqref -> resolved number
+    s = re.sub(r"\\(?:ref|autoref|cref|Cref|eqref)\{([^}]+)\}", lambda m: ref_fn(m.group(1)), s)
+    # Replace \href{url}{label} and \url{url}
+    for _ in range(10):
+        m = re.search(r"\\href\s*\{", s)
+        if not m:
+            break
+        url_val, p1 = _read_balanced_braces(s, m.end() - 1)
+        while p1 < len(s) and s[p1].isspace():
+            p1 += 1
+        if p1 < len(s) and s[p1] == "{":
+            lbl_val, p2 = _read_balanced_braces(s, p1)
+            s = s[: m.start()] + f"{lbl_val} ({url_val})" + s[p2:]
+        else:
+            break
+    s = _unwrap_command_braces(s, ("url",))
+    # Inline math $...$ and \(...\)
+    s = re.sub(r"\\\(([\s\S]*?)\\\)", lambda m: _clean_latex_math(m.group(1)), s)
+    s = re.sub(r"(?<!\\)\$([^$\n]+?)(?<!\\)\$", lambda m: _clean_latex_math(m.group(1)), s)
+    # Strip non-content commands and unhandled environment markers
+    s = _strip_command_with_args(
+        s,
+        ("begin", "end", "label", "vspace", "hspace", "bibliographystyle", "bibliography", "usepackage", "documentclass", "includegraphics", "date", "pagestyle", "thispagestyle"),
+        arg_count=1,
+    )
+    s = _strip_command_with_args(s, ("setlength", "addtolength", "renewcommand", "newcommand"), arg_count=2)
+    # Unwrap styling commands
+    s = _unwrap_command_braces(
+        s,
+        ("textbf", "textit", "emph", "texttt", "underline", "textsc", "textrm", "textsf", "text", "footnote", "mbox"),
+    )
+    # Typography and escaped chars
+    s = s.replace("~", " ").replace("---", "—").replace("--", "–").replace("``", "“").replace("''", "”")
+    s = s.replace(r"\%", "%").replace(r"\_", "_").replace(r"\&", "&").replace(r"\#", "#").replace(r"\$", "$")
+    s = s.replace(r"\{", "(").replace(r"\}", ")").replace(r"\newline", " ").replace(r"\\", " ")
+    # Unwrap any remaining unknown \cmd[opt]{arg} -> arg
+    for _ in range(10):
+        m = re.search(r"\\[A-Za-z]+\*?(?:\[[^\]]*\])?\s*\{", s)
+        if not m:
+            break
+        inner, end_pos = _read_balanced_braces(s, m.end() - 1)
+        s = s[: m.start()] + inner + s[end_pos:]
+    # Strip any remaining bare commands and stray braces
+    s = re.sub(r"\\[A-Za-z]+\*?(?:\[[^\]]*\])?", "", s)
+    s = s.replace("{", "").replace("}", "")
+    return " ".join(s.split())
+
+
+def _add_latex_paragraph(
+    doc: Any,
+    raw_text: str,
+    *,
+    cite_fn: Any,
+    ref_fn: Any,
+    style: str | None = None,
+    alignment: Any = None,
+    italic_all: bool = False,
+    bold_all: bool = False,
+) -> None:
+    """Render a paragraph preserving bold/italic runs while guaranteeing zero raw LaTeX commands."""
+    s = str(raw_text or "").strip()
+    if not s:
+        return
+    # Tokenize top-level \textbf{...} and \textit{...}/\emph{...}
+    segments: list[tuple[str, bool, bool]] = []
+    pos = 0
+    pat = re.compile(r"\\(textbf|textit|emph)\s*\{")
+    while pos < len(s):
+        m = pat.search(s, pos)
+        if not m:
+            tail = _clean_inline_latex(s[pos:], cite_fn=cite_fn, ref_fn=ref_fn)
+            if tail:
+                segments.append((tail, bold_all, italic_all))
+            break
+        if m.start() > pos:
+            pre = _clean_inline_latex(s[pos : m.start()], cite_fn=cite_fn, ref_fn=ref_fn)
+            if pre:
+                segments.append((pre, bold_all, italic_all))
+        inner, end_pos = _read_balanced_braces(s, m.end() - 1)
+        clean_inner = _clean_inline_latex(inner, cite_fn=cite_fn, ref_fn=ref_fn)
+        if clean_inner:
+            cmd = m.group(1)
+            segments.append((clean_inner, bold_all or cmd == "textbf", italic_all or cmd in {"textit", "emph"}))
+        pos = end_pos
+
+    if not segments:
+        return
+    p = doc.add_paragraph(style=style) if style else doc.add_paragraph()
+    if alignment is not None:
+        p.alignment = alignment
+    for idx, (seg_text, is_b, is_i) in enumerate(segments):
+        prefix = " " if idx > 0 and not seg_text.startswith((".", ",", ";", ":", "!", "?", ")", "]", "%")) else ""
+        run = p.add_run(prefix + seg_text)
+        if is_b:
+            run.bold = True
+        if is_i:
+            run.italic = True
+
+
+def _resolve_figure_image_bytes(cwd: Path | None, include_path: str, paper: dict[str, Any]) -> io.BytesIO | None:
+    """Resolve a LaTeX \\includegraphics path to a PNG/JPG BytesIO ready for python-docx."""
+    if not cwd or not include_path:
+        return None
+    raw_ref = include_path.strip()
+    candidates: list[Path] = [cwd / raw_ref]
+    for ext in (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"):
+        candidates.append(cwd / f"{raw_ref}{ext}")
+    # Also check registered figures (e.g. preview_path for TIFF)
+    for fig in paper.get("figures") or []:
+        if str(fig.get("file_path") or "") == raw_ref and fig.get("preview_path"):
+            candidates.insert(0, cwd / str(fig["preview_path"]))
+    found: Path | None = None
+    root_resolved = cwd.resolve()
+    for cand in candidates:
+        try:
+            res = cand.resolve()
+            res.relative_to(root_resolved)
+            if res.is_file() and res.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}:
+                found = res
+                break
+        except Exception:
+            continue
+    if not found:
+        return None
+    try:
+        with Image.open(found) as im:
+            rgb = im.convert("RGBA" if im.mode in {"RGBA", "LA", "P"} else "RGB")
+            buf = io.BytesIO()
+            rgb.save(buf, format="PNG")
+            buf.seek(0)
+            return buf
+    except Exception:
+        return None
+
+
+def _parse_latex_tabular(table_body: str, *, cite_fn: Any, ref_fn: Any) -> list[list[str]]:
+    """Extract clean cell matrix from a LaTeX tabular environment."""
+    m = re.search(r"\\begin\{tabular\*?\}(?:\{[^}]*\})?\{[^}]*\}([\s\S]*?)\\end\{tabular\*?\}", table_body)
+    inner = m.group(1) if m else table_body
+    # Unwrap \multicolumn{n}{align}{content} -> content
+    for _ in range(30):
+        mc = re.search(r"\\multicolumn\s*\{[^}]*\}\s*\{[^}]*\}\s*\{", inner)
+        if not mc:
+            break
+        cell_text, end_pos = _read_balanced_braces(inner, mc.end() - 1)
+        inner = inner[: mc.start()] + cell_text + inner[end_pos:]
+    inner = re.sub(r"\\(?:toprule|midrule|bottomrule|hline|endhead|endfirsthead)\b", "", inner)
+    inner = re.sub(r"\\(?:cline|cmidrule)(?:\([^)]*\))?\{[^}]*\}", "", inner)
+    rows: list[list[str]] = []
+    for raw_row in re.split(r"\\\\(?:\[[^\]]*\])?", inner):
+        cleaned_row = raw_row.strip()
+        if not cleaned_row:
+            continue
+        raw_cells = re.split(r"(?<!\\)&", cleaned_row)
+        cells = [_clean_inline_latex(c, cite_fn=cite_fn, ref_fn=ref_fn) for c in raw_cells]
+        if any(cells):
+            rows.append(cells)
+    return rows
+
+
+def export_paper_docx(paper: dict[str, Any]) -> bytes:
+    """Convert a Paper Studio LaTeX manuscript + figures + BibTeX into a clean publication Word (.docx) file."""
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Inches, Pt
+    from . import paper_audit
+
+    sync_paper_workspace_files(paper)
+    cwd = Path(paper["cwd"]) if paper.get("cwd") else None
+    raw_tex = str(paper.get("manuscript_tex") or "")
+    raw_bib = str(paper.get("references_bib") or "")
+
+    # Strip unescaped LaTeX comments
+    tex = "\n".join(re.sub(r"(?<!\\)%.*$", "", line) for line in raw_tex.splitlines())
+
+    bib_entries = paper_audit.parse_bibtex_entries(raw_bib)
+    bib_by_key = {e["key"]: e for e in bib_entries if e.get("key")}
+    cite_order: list[str] = []
+    cite_numbers: dict[str, int] = {}
+
+    def _cite_fn(keys_csv: str) -> str:
+        nums: list[str] = []
+        for raw_k in keys_csv.split(","):
+            k = raw_k.strip()
+            if not k:
+                continue
+            if k not in cite_numbers:
+                cite_order.append(k)
+                cite_numbers[k] = len(cite_order)
+            nums.append(str(cite_numbers[k]))
+        return f"[{', '.join(nums)}]" if nums else ""
+
+    # Pre-scan figure/table/section/equation labels so forward \ref{...} resolves cleanly
+    label_map: dict[str, str] = {}
+    fig_idx = 0
+    for fm in re.finditer(r"\\begin\{figure\*?\}([\s\S]*?)\\end\{figure\*?\}", tex):
+        fig_idx += 1
+        for lm in re.finditer(r"\\label\{([^}]+)\}", fm.group(1)):
+            label_map[lm.group(1).strip()] = str(fig_idx)
+    tab_idx = 0
+    for tm in re.finditer(r"\\begin\{table\*?\}([\s\S]*?)\\end\{table\*?\}", tex):
+        tab_idx += 1
+        for lm in re.finditer(r"\\label\{([^}]+)\}", tm.group(1)):
+            label_map[lm.group(1).strip()] = str(tab_idx)
+    eq_idx = 0
+    for em in re.finditer(r"\\begin\{(?:equation|align|gather)\*?\}([\s\S]*?)\\end\{(?:equation|align|gather)\*?\}", tex):
+        eq_idx += 1
+        for lm in re.finditer(r"\\label\{([^}]+)\}", em.group(1)):
+            label_map[lm.group(1).strip()] = str(eq_idx)
+    sec_idx = 0
+    for sm in re.finditer(r"\\section\*?\{[^}]*\}(?:\s*\\label\{([^}]+)\})?", tex):
+        sec_idx += 1
+        if sm.group(1):
+            label_map[sm.group(1).strip()] = str(sec_idx)
+
+    def _ref_fn(lbl: str) -> str:
+        key = lbl.strip()
+        return label_map.get(key, key.split(":", 1)[-1])
+
+    doc = Document()
+    normal_style = doc.styles["Normal"]
+    normal_style.font.name = "Calibri"
+    normal_style.font.size = Pt(11)
+
+    # Title & Authors
+    raw_title = _extract_latex_command_arg(tex, "title") or str(paper.get("title") or "Untitled Manuscript")
+    clean_title = _clean_inline_latex(raw_title, cite_fn=_cite_fn, ref_fn=_ref_fn) or str(paper.get("title") or "Untitled Manuscript")
+    title_p = doc.add_paragraph()
+    title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    title_run = title_p.add_run(clean_title)
+    title_run.bold = True
+    title_run.font.size = Pt(16)
+
+    raw_authors = _extract_latex_command_arg(tex, "author") or str(paper.get("authors") or "")
+    clean_authors = _clean_inline_latex(raw_authors, cite_fn=_cite_fn, ref_fn=_ref_fn)
+    if clean_authors:
+        author_p = doc.add_paragraph()
+        author_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        author_run = author_p.add_run(clean_authors)
+        author_run.italic = True
+        author_run.font.size = Pt(11)
+
+    # Extract document body between \begin{document} and \end{document}
+    body_m = re.search(r"\\begin\{document\}([\s\S]*?)\\end\{document\}", tex)
+    body = body_m.group(1) if body_m else tex
+    body = re.sub(r"\\maketitle\b", "", body)
+    body = re.sub(r"\\tableofcontents\b", "", body)
+    body = _strip_command_with_args(body, ("bibliographystyle", "bibliography"), arg_count=1)
+
+    # Master block scanner preserving exact document order
+    block_pat = re.compile(
+        r"(?P<abstract>\\begin\{abstract\}[\s\S]*?\\end\{abstract\})"
+        r"|(?P<figure>\\begin\{figure\*?\}[\s\S]*?\\end\{figure\*?\})"
+        r"|(?P<table>\\begin\{table\*?\}[\s\S]*?\\end\{table\*?\})"
+        r"|(?P<itemize>\\begin\{itemize\}[\s\S]*?\\end\{itemize\})"
+        r"|(?P<enumerate>\\begin\{enumerate\}[\s\S]*?\\end\{enumerate\})"
+        r"|(?P<math_env>\\begin\{(?:equation|align|gather|multline)\*?\}[\s\S]*?\\end\{(?:equation|align|gather|multline)\*?\})"
+        r"|(?P<math_bracket>\\\[[\s\S]*?\\\])"
+        r"|(?P<math_dollar>\$\$[\s\S]*?\$\$)"
+        r"|(?P<heading>\\(?:sub){0,2}section\*?\s*\{)",
+        re.MULTILINE,
+    )
+
+    def _emit_plain_prose(chunk: str) -> None:
+        for para in re.split(r"\n\s*\n+", chunk):
+            trimmed = para.strip()
+            if not trimmed:
+                continue
+            _add_latex_paragraph(doc, trimmed, cite_fn=_cite_fn, ref_fn=_ref_fn)
+
+    fig_counter = 0
+    tab_counter = 0
+    pos = 0
+    while pos < len(body):
+        m = block_pat.search(body, pos)
+        if not m:
+            _emit_plain_prose(body[pos:])
+            break
+        if m.start() > pos:
+            _emit_plain_prose(body[pos : m.start()])
+
+        if m.group("heading"):
+            cmd_txt = m.group("heading")
+            inner, end_pos = _read_balanced_braces(body, m.end() - 1)
+            level = 3 if cmd_txt.startswith("\\subsubsection") else (2 if cmd_txt.startswith("\\subsection") else 1)
+            heading_clean = _clean_inline_latex(inner, cite_fn=_cite_fn, ref_fn=_ref_fn)
+            if heading_clean:
+                doc.add_heading(heading_clean, level=level)
+            pos = end_pos
+            continue
+
+        pos = m.end()
+        if m.group("abstract"):
+            abs_inner = re.sub(r"^\\begin\{abstract\}|\\end\{abstract\}$", "", m.group("abstract")).strip()
+            doc.add_heading("Abstract", level=1)
+            _emit_plain_prose(abs_inner)
+        elif m.group("figure"):
+            fig_counter += 1
+            fig_block = m.group("figure")
+            inc_m = re.search(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", fig_block)
+            if inc_m:
+                img_stream = _resolve_figure_image_bytes(cwd, inc_m.group(1), paper)
+                if img_stream is not None:
+                    pic_p = doc.add_paragraph()
+                    pic_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    pic_p.add_run().add_picture(img_stream, width=Inches(5.5))
+            raw_cap = _extract_latex_command_arg(fig_block, "caption")
+            clean_cap = _clean_inline_latex(raw_cap, cite_fn=_cite_fn, ref_fn=_ref_fn)
+            cap_text = f"Figure {fig_counter}. {clean_cap}" if clean_cap else f"Figure {fig_counter}."
+            cap_p = doc.add_paragraph()
+            cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            cap_run = cap_p.add_run(cap_text)
+            cap_run.italic = True
+        elif m.group("table"):
+            tab_counter += 1
+            tab_block = m.group("table")
+            raw_cap = _extract_latex_command_arg(tab_block, "caption")
+            clean_cap = _clean_inline_latex(raw_cap, cite_fn=_cite_fn, ref_fn=_ref_fn)
+            if clean_cap:
+                tcap_p = doc.add_paragraph()
+                tcap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                tcap_run = tcap_p.add_run(f"Table {tab_counter}. {clean_cap}")
+                tcap_run.bold = True
+            rows = _parse_latex_tabular(tab_block, cite_fn=_cite_fn, ref_fn=_ref_fn)
+            if rows:
+                n_cols = max(len(r) for r in rows)
+                tbl = doc.add_table(rows=len(rows), cols=n_cols)
+                tbl.style = "Table Grid"
+                for r_idx, row_vals in enumerate(rows):
+                    for c_idx in range(n_cols):
+                        cell_val = row_vals[c_idx] if c_idx < len(row_vals) else ""
+                        cell = tbl.cell(r_idx, c_idx)
+                        cell.text = cell_val
+                        if r_idx == 0:
+                            for p in cell.paragraphs:
+                                for run in p.runs:
+                                    run.bold = True
+        elif m.group("itemize") or m.group("enumerate"):
+            is_enum = bool(m.group("enumerate"))
+            raw_list = m.group("enumerate") if is_enum else m.group("itemize")
+            inner_list = re.sub(r"^\\begin\{(?:itemize|enumerate)\}|\\end\{(?:itemize|enumerate)\}$", "", raw_list)
+            items = re.split(r"\\item(?:\[[^\]]*\])?", inner_list)
+            list_style = "List Number" if is_enum else "List Bullet"
+            for item in items[1:]:
+                trimmed = item.strip()
+                if trimmed:
+                    _add_latex_paragraph(doc, trimmed, cite_fn=_cite_fn, ref_fn=_ref_fn, style=list_style)
+        elif m.group("math_env") or m.group("math_bracket") or m.group("math_dollar"):
+            raw_math = m.group("math_env") or m.group("math_bracket") or m.group("math_dollar")
+            inner_math = re.sub(
+                r"^\\begin\{(?:equation|align|gather|multline)\*?\}|\\end\{(?:equation|align|gather|multline)\*?\}$|^\\\[|\\\]$|^\$\$|\$\$$",
+                "",
+                raw_math.strip(),
+            )
+            cleaned_math = _clean_latex_math(inner_math)
+            if cleaned_math:
+                eq_p = doc.add_paragraph()
+                eq_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                eq_run = eq_p.add_run(cleaned_math)
+                eq_run.italic = True
+
+    # Formatted References section
+    ref_keys = list(cite_order) if cite_order else [e["key"] for e in bib_entries if e.get("key")]
+    if ref_keys:
+        doc.add_heading("References", level=1)
+        for idx, key in enumerate(ref_keys, 1):
+            entry = bib_by_key.get(key)
+            if entry:
+                au = str(entry.get("author") or "Unknown").strip()
+                yr = str(entry.get("year") or "n.d.").strip()
+                title = str(entry.get("title") or key).strip()
+                venue = str(entry.get("venue") or "").strip()
+                doi = str(entry.get("doi") or "").strip()
+                pieces = [f"[{idx}] {au} ({yr}). {title}."]
+                if venue:
+                    pieces.append(f"{venue}.")
+                if doi:
+                    pieces.append(f"DOI: {doi}")
+                ref_line = " ".join(pieces)
+            else:
+                ref_line = f"[{idx}] {key}"
+            doc.add_paragraph(ref_line)
+
+    out_buf = io.BytesIO()
+    doc.save(out_buf)
+    return out_buf.getvalue()

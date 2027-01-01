@@ -12,6 +12,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 import uuid
 from defusedxml import ElementTree as ET
 from pathlib import Path
@@ -21,8 +22,9 @@ from urllib.parse import quote_plus, urlparse
 import httpx
 from pypdf import PdfReader
 
+from .. import storage
 from ..config import IS_FROZEN, resolve_external_python
-from . import fulltext, infra, literature, mcp_manager, table_analysis
+from . import fulltext, infra, lit_library, literature, mcp_manager, table_analysis
 from ..files.workspace_fs import (
     detect_preview_kind,
     list_workspace_tree,
@@ -333,6 +335,145 @@ def tool_definitions() -> list[dict[str, Any]]:
         {
             "type": "function",
             "function": {
+                "name": "search_europepmc",
+                "description": "Search Europe PMC for biomedical, life sciences, and chemistry articles with full abstracts, DOIs, PMCIDs, and open-access PDF links.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "from_year": {"type": "integer", "description": "Optional start publication year filter."},
+                        "max_results": {"type": "integer", "minimum": 1, "maximum": 50, "description": "1 to 50 (default 10)."},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_semantic_scholar",
+                "description": "Search Semantic Scholar Graph API for academic papers with abstracts, citation counts, DOIs, arXiv IDs, and open-access PDF URLs.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "from_year": {"type": "integer", "description": "Optional start publication year filter."},
+                        "max_results": {"type": "integer", "minimum": 1, "maximum": 50, "description": "1 to 50 (default 10)."},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_project_library",
+                "description": "Search the current project's literature library papers and indexed fulltext/abstract chunks with page numbers, DOIs, and verified source quotes.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Search query in English or Chinese."},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 30, "description": "Max chunks to return (default 6)."},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_library_paper_pages",
+                "description": "Read fulltext or abstract page chunks of a specific paper stored in the current project literature library.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "paper_id": {"type": "string", "description": "Library paper ID."},
+                        "pages": {
+                            "description": "Optional page numbers to read, e.g. [1, 2] or '1-3'. Omit to read available pages.",
+                            "oneOf": [
+                                {"type": "array", "items": {"type": "integer"}},
+                                {"type": "string"},
+                                {"type": "integer"},
+                            ],
+                        },
+                    },
+                    "required": ["paper_id"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "import_papers_to_library",
+                "description": "Import verified or retrieved papers from chat directly into the current project literature library with automatic deduplication.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "papers": {
+                            "type": "array",
+                            "description": "List of paper metadata objects to import.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "title": {"type": "string"},
+                                    "authors": {"type": "array", "items": {"type": "string"}},
+                                    "year": {"type": "integer"},
+                                    "journal": {"type": "string"},
+                                    "venue": {"type": "string"},
+                                    "doi": {"type": "string"},
+                                    "arxiv_id": {"type": "string"},
+                                    "pmid": {"type": "string"},
+                                    "openalex_id": {"type": "string"},
+                                    "abstract": {"type": "string"},
+                                    "oa_pdf_url": {"type": "string"},
+                                    "bibtex_key": {"type": "string"},
+                                    "tags": {"type": "array", "items": {"type": "string"}},
+                                },
+                                "required": ["title"],
+                            },
+                        }
+                    },
+                    "required": ["papers"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "list_project_hypotheses",
+                "description": "List structured falsifiable hypothesis cards and precedent-check conclusions stored in the current project.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "status": {"type": "string", "description": "Optional status filter (e.g. draft, selected, validated, falsified, inconclusive)."},
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "record_hypothesis_evidence",
+                "description": "Write experimental, analytical, or replication findings back onto a project hypothesis card, updating its verdict status ('validated', 'falsified', or 'inconclusive') and appending an empirical evidence record.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "hypothesis_id": {"type": "string", "description": "Target project hypothesis ID."},
+                        "verdict": {
+                            "type": "string",
+                            "enum": ["validated", "falsified", "inconclusive"],
+                            "description": "Empirical verdict for the hypothesis.",
+                        },
+                        "summary": {"type": "string", "description": "Concise evidence summary referencing observed results and controls."},
+                        "metrics": {"type": "object", "description": "Optional quantitative metrics map (e.g. {'k_obs': 0.48, 'fe_leaching_drop_pct': 62.5})."},
+                    },
+                    "required": ["hypothesis_id", "verdict", "summary"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "resolve_doi",
                 "description": "Resolve a DOI via CrossRef to retrieve verified bibliographic metadata and BibTeX.",
                 "parameters": {
@@ -389,10 +530,16 @@ def tool_definitions() -> list[dict[str, Any]]:
 
 
 class ToolExecutor:
-    def __init__(self, workspace_root: str | Path, extra_read_roots: list[Path] | None = None) -> None:
+    def __init__(
+        self,
+        workspace_root: str | Path,
+        extra_read_roots: list[Path] | None = None,
+        project_id: str = "",
+    ) -> None:
         self.workspace_root = Path(workspace_root).expanduser().resolve()
         self.workspace_root.mkdir(parents=True, exist_ok=True)
         self.extra_read_roots = [p.resolve() for p in (extra_read_roots or []) if p.is_dir()]
+        self.project_id = str(project_id or "").strip()
         self.created_artifacts: list[dict[str, Any]] = []
         self.searches: list[dict] = []
         self.document_only = False
@@ -500,6 +647,16 @@ class ToolExecutor:
                 out = await self._tool_search_europepmc(arguments)
             elif name == "search_semantic_scholar":
                 out = await self._tool_search_semantic_scholar(arguments)
+            elif name == "search_project_library":
+                out = self._tool_search_project_library(arguments)
+            elif name == "get_library_paper_pages":
+                out = self._tool_get_library_paper_pages(arguments)
+            elif name == "import_papers_to_library":
+                out = self._tool_import_papers_to_library(arguments)
+            elif name == "list_project_hypotheses":
+                out = self._tool_list_project_hypotheses(arguments)
+            elif name == "record_hypothesis_evidence":
+                out = self._tool_record_hypothesis_evidence(arguments)
             elif name == "resolve_doi":
                 out = await self._tool_resolve_doi(arguments)
             elif name == "fetch_web_page":
@@ -1050,3 +1207,321 @@ class ToolExecutor:
         res = vectorize_raster_file(inp, out, max_colors=colors)
         self._record_artifact(out)
         return json.dumps(res, ensure_ascii=False, indent=2)
+
+    def _effective_project_id(self) -> str:
+        return self.project_id or "default"
+
+    def _tool_search_project_library(self, args: dict[str, Any]) -> str:
+        pid = self._effective_project_id()
+        query = str(args.get("query") or "").strip()
+        if not query:
+            raise ValueError("请输入文献库检索关键词。")
+        limit = max(1, min(30, int(args.get("limit") or 6)))
+        chunks = storage.search_paper_chunks(pid, query, limit=limit)
+        paper_cache: dict[str, dict[str, Any] | None] = {}
+        hits: list[dict[str, Any]] = []
+        citations: list[dict[str, Any]] = []
+        seen_cites: set[tuple[str, int | None]] = set()
+        for chunk in chunks:
+            paper_id = str(chunk.get("paper_id") or "")
+            if paper_id and paper_id not in paper_cache:
+                paper_cache[paper_id] = storage.get_project_paper(pid, paper_id)
+            paper = paper_cache.get(paper_id) or {}
+            raw_page = int(chunk.get("page_number") or 0)
+            scope = str(chunk.get("source_scope") or "fulltext")
+            page_num: int | None = raw_page if (raw_page > 0 and scope != "abstract") else None
+            label = lit_library.format_human_citation(paper, page_num, scope)
+            quote = " ".join(str(chunk.get("text") or "").split())[:420]
+            hits.append(
+                {
+                    "paper_id": paper_id,
+                    "title": str(paper.get("title") or "未命名文献"),
+                    "authors": paper.get("authors") or [],
+                    "year": paper.get("year"),
+                    "journal": str(paper.get("journal") or ""),
+                    "doi": str(paper.get("doi") or ""),
+                    "page_number": page_num,
+                    "section": str(chunk.get("section") or ""),
+                    "source_scope": scope,
+                    "citation_label": label,
+                    "quote": quote,
+                    "score": float(chunk.get("score") or 0.0),
+                }
+            )
+            cite_key = (paper_id, page_num)
+            if cite_key not in seen_cites:
+                seen_cites.add(cite_key)
+                citations.append(
+                    {
+                        "index": len(citations) + 1,
+                        "label": label,
+                        "paper_id": paper_id,
+                        "title": str(paper.get("title") or "未命名文献"),
+                        "year": paper.get("year"),
+                        "doi": str(paper.get("doi") or ""),
+                        "page_number": page_num,
+                        "exact_quote": quote[:280],
+                    }
+                )
+        matched_papers = storage.list_project_papers(pid, query=query, limit=limit)
+        paper_summaries = [
+            {
+                "id": p["id"],
+                "title": p["title"],
+                "authors": p.get("authors") or [],
+                "year": p.get("year"),
+                "journal": p.get("journal") or "",
+                "doi": p.get("doi") or "",
+                "fulltext_status": p.get("fulltext_status") or "none",
+                "fulltext_pages": int(p.get("fulltext_pages") or 0),
+                "abstract": str(p.get("abstract") or "")[:360],
+            }
+            for p in matched_papers
+        ]
+        return json.dumps(
+            {
+                "ok": True,
+                "project_id": pid,
+                "query": query,
+                "count": len(hits),
+                "hits": hits,
+                "papers": paper_summaries,
+                "citations": citations,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    def _tool_get_library_paper_pages(self, args: dict[str, Any]) -> str:
+        pid = self._effective_project_id()
+        paper_id = str(args.get("paper_id") or "").strip()
+        if not paper_id:
+            raise ValueError("必须提供 paper_id。")
+        paper = storage.get_project_paper(pid, paper_id)
+        if not paper:
+            raise ValueError(f"项目文献库中找不到论文：{paper_id}")
+        all_chunks = storage.list_paper_chunks(pid, paper_id)
+        raw_pages = args.get("pages")
+        wanted_pages: set[int] = set()
+        if isinstance(raw_pages, int):
+            wanted_pages.add(raw_pages)
+        elif isinstance(raw_pages, list):
+            for p in raw_pages:
+                try:
+                    wanted_pages.add(int(p))
+                except (TypeError, ValueError):
+                    pass
+        elif isinstance(raw_pages, str) and raw_pages.strip():
+            for token in re.split(r"[,;\s]+", raw_pages.strip()):
+                if "-" in token:
+                    bounds = token.split("-", 1)
+                    if bounds[0].isdigit() and bounds[1].isdigit():
+                        lo, hi = int(bounds[0]), int(bounds[1])
+                        for num in range(min(lo, hi), min(max(lo, hi), min(lo, hi) + 50) + 1):
+                            wanted_pages.add(num)
+                elif token.isdigit():
+                    wanted_pages.add(int(token))
+        selected = [c for c in all_chunks if int(c.get("page_number") or 0) in wanted_pages] if wanted_pages else list(all_chunks)
+        rendered_chunks: list[dict[str, Any]] = []
+        citations: list[dict[str, Any]] = []
+        seen_pages: set[int | None] = set()
+        budget = 14000
+        used = 0
+        for chunk in selected[:40]:
+            text = str(chunk.get("text") or "")
+            if used + len(text) > budget and rendered_chunks:
+                break
+            raw_page = int(chunk.get("page_number") or 0)
+            scope = str(chunk.get("source_scope") or "fulltext")
+            page_num: int | None = raw_page if (raw_page > 0 and scope != "abstract") else None
+            label = lit_library.format_human_citation(paper, page_num, scope)
+            rendered_chunks.append(
+                {
+                    "page_number": raw_page,
+                    "chunk_index": int(chunk.get("chunk_index") or 0),
+                    "section": str(chunk.get("section") or ""),
+                    "source_scope": scope,
+                    "citation_label": label,
+                    "text": text,
+                }
+            )
+            used += len(text)
+            if page_num not in seen_pages:
+                seen_pages.add(page_num)
+                citations.append(
+                    {
+                        "index": len(citations) + 1,
+                        "label": label,
+                        "paper_id": paper["id"],
+                        "title": paper["title"],
+                        "year": paper.get("year"),
+                        "doi": paper.get("doi") or "",
+                        "page_number": page_num,
+                        "exact_quote": " ".join(text.split())[:240],
+                    }
+                )
+        return json.dumps(
+            {
+                "ok": True,
+                "project_id": pid,
+                "paper": {
+                    "id": paper["id"],
+                    "title": paper["title"],
+                    "authors": paper.get("authors") or [],
+                    "year": paper.get("year"),
+                    "journal": paper.get("journal") or "",
+                    "doi": paper.get("doi") or "",
+                    "fulltext_status": paper.get("fulltext_status") or "none",
+                    "fulltext_pages": int(paper.get("fulltext_pages") or 0),
+                },
+                "chunks": rendered_chunks,
+                "total_chunks": len(all_chunks),
+                "citations": citations,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    def _tool_import_papers_to_library(self, args: dict[str, Any]) -> str:
+        pid = self._effective_project_id()
+        raw_papers = args.get("papers")
+        if not isinstance(raw_papers, list) or not raw_papers:
+            raise ValueError("papers 必须是非空的文献对象列表。")
+        existing_ids = {p["id"] for p in storage.list_project_papers(pid, limit=500)}
+        saved_papers: list[dict[str, Any]] = []
+        added = 0
+        updated = 0
+        for item in raw_papers[:50]:
+            if not isinstance(item, dict) or not str(item.get("title") or "").strip():
+                continue
+            payload = {
+                **item,
+                "source_type": item.get("source_type") or "search",
+                "journal": item.get("journal") or item.get("venue") or "",
+                "fulltext_status": item.get("fulltext_status") or ("abstract_only" if str(item.get("abstract") or "").strip() else "none"),
+            }
+            saved = storage.upsert_project_paper(pid, payload)
+            if str(saved.get("abstract") or "").strip() and not storage.list_paper_chunks(pid, saved["id"]):
+                storage.replace_paper_chunks(
+                    pid,
+                    saved["id"],
+                    [
+                        {
+                            "page_number": 0,
+                            "chunk_index": 0,
+                            "section": "Abstract",
+                            "source_scope": "abstract",
+                            "text": str(saved["abstract"]),
+                        }
+                    ],
+                )
+                saved = storage.get_project_paper(pid, saved["id"]) or saved
+            if saved["id"] in existing_ids:
+                updated += 1
+            else:
+                added += 1
+                existing_ids.add(saved["id"])
+            saved_papers.append(
+                {
+                    "id": saved["id"],
+                    "title": saved["title"],
+                    "authors": saved.get("authors") or [],
+                    "year": saved.get("year"),
+                    "doi": saved.get("doi") or "",
+                    "fulltext_status": saved.get("fulltext_status") or "none",
+                }
+            )
+        return json.dumps(
+            {
+                "ok": True,
+                "project_id": pid,
+                "added": added,
+                "updated": updated,
+                "imported": len(saved_papers),
+                "library_count": len(storage.list_project_papers(pid, limit=500)),
+                "papers": saved_papers,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    def _tool_list_project_hypotheses(self, args: dict[str, Any]) -> str:
+        pid = self._effective_project_id()
+        status = str(args.get("status") or "").strip()
+        items = storage.list_research_hypotheses(pid, status=status or None, limit=50)
+        compact = []
+        for h in items:
+            pc = h.get("precedent_check") if isinstance(h.get("precedent_check"), dict) else None
+            compact.append(
+                {
+                    "id": h["id"],
+                    "title": h["title"],
+                    "status": h["status"],
+                    "novelty_verdict": h.get("novelty_verdict") or "unchecked",
+                    "hypothesis_statement": h.get("hypothesis_statement") or "",
+                    "gap_summary": h.get("gap_summary") or "",
+                    "mechanism_rationale": h.get("mechanism_rationale") or "",
+                    "falsification_test": h.get("falsification_test") or {},
+                    "precedent_summary": (pc or {}).get("summary") or "",
+                    "precedent_verdict_label": (pc or {}).get("verdict_label") or "",
+                    "review_history_count": len(h.get("review_history") or []),
+                }
+            )
+        return json.dumps(
+            {
+                "ok": True,
+                "project_id": pid,
+                "count": len(compact),
+                "hypotheses": compact,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    def _tool_record_hypothesis_evidence(self, args: dict[str, Any]) -> str:
+        pid = self._effective_project_id()
+        hypothesis_id = str(args.get("hypothesis_id") or "").strip()
+        verdict = str(args.get("verdict") or "").strip().lower()
+        summary = str(args.get("summary") or "").strip()
+        raw_metrics = args.get("metrics")
+        if not hypothesis_id:
+            raise ValueError("必须提供 hypothesis_id。")
+        if verdict not in {"validated", "falsified", "inconclusive"}:
+            raise ValueError("verdict 必须是 validated、falsified 或 inconclusive。")
+        if not summary:
+            raise ValueError("summary 不能为空，请写明实验/分析观测结果。")
+        existing = storage.get_research_hypothesis(pid, hypothesis_id)
+        if not existing:
+            raise ValueError(f"当前项目找不到假说卡：{hypothesis_id}")
+        metrics = dict(raw_metrics) if isinstance(raw_metrics, dict) else {}
+        record = {
+            "kind": "empirical_evidence",
+            "verdict": verdict,
+            "summary": summary[:2000],
+            "metrics": metrics,
+            "recorded_at": time.time(),
+        }
+        history = list(existing.get("review_history") or [])
+        history.append(record)
+        ftest = dict(existing.get("falsification_test") or {})
+        ev_records = list(ftest.get("evidence_records") or [])
+        ev_records.append(record)
+        ftest["evidence_records"] = ev_records
+        ftest["latest_verdict"] = verdict
+        updated = storage.update_research_hypothesis(
+            pid,
+            hypothesis_id,
+            status=verdict,
+            review_history=history,
+            falsification_test=ftest,
+        )
+        return json.dumps(
+            {
+                "ok": True,
+                "project_id": pid,
+                "hypothesis": updated,
+                "recorded_evidence": record,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )

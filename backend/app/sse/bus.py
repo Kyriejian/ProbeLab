@@ -28,6 +28,8 @@ class ActiveRunState:
 
 
 class EventBus:
+    QUEUE_MAXSIZE = 2000
+
     def __init__(self) -> None:
         self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
         self._runs: dict[str, ActiveRunState] = {}
@@ -139,6 +141,48 @@ class EventBus:
             },
         )
 
+    def emit_part_delta(
+        self,
+        conversation_id: str,
+        part_id: str,
+        field: str,
+        delta: str,
+        *,
+        part_type: str | None = None,
+        stage: str | None = None,
+    ) -> None:
+        """Emit an incremental `part_delta` event while keeping ActiveRunState.parts snapshot in sync."""
+        if not delta or field not in {"text", "reasoning"}:
+            return
+        state = self._runs.get(conversation_id)
+        if state:
+            resolved_type = part_type or ("reasoning" if field == "reasoning" else "text")
+            existing_part: dict[str, Any] | None = None
+            for existing in state.parts:
+                if existing.get("id") == part_id:
+                    existing_part = existing
+                    break
+            if existing_part is None:
+                new_part: dict[str, Any] = {"id": part_id, "type": resolved_type, "text": delta}
+                if stage:
+                    new_part["stage"] = stage
+                state.parts.append(new_part)
+            else:
+                existing_part["text"] = str(existing_part.get("text") or "") + delta
+        self.publish(
+            conversation_id,
+            {
+                "t": "part_delta",
+                "conversationId": conversation_id,
+                "runId": state.run_id if state else "",
+                "messageId": state.assistant_message_id if state else "",
+                "part_id": part_id,
+                "field": field,
+                "delta": delta,
+                "ts": time.time(),
+            },
+        )
+
     def finish_run(
         self,
         conversation_id: str,
@@ -171,7 +215,7 @@ class EventBus:
                 q.put_nowait({"t": "reconnect"})
 
     async def subscribe(self, conversation_id: str) -> AsyncIterator[str]:
-        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=500)
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=self.QUEUE_MAXSIZE)
         self._subscribers.setdefault(conversation_id, set()).add(q)
         try:
             active = self._runs.get(conversation_id)

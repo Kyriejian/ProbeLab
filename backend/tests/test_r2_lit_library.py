@@ -140,7 +140,10 @@ def test_query_library_supports_honest_bm25_and_simulated_rcs():
     )
     assert rcs["mode"] == "rcs"
     assert rcs["chunks"][0]["rcs_score"] == 9.7
-    assert f"[{paper_id}, p.2]" in rcs["answer"]
+    assert paper_id not in rcs["answer"]
+    assert "[Lin等, 2024, p.2]" in rcs["answer"]
+    assert rcs["citations"] and rcs["citations"][0]["paper_id"] == paper_id
+    assert rcs["citations"][0]["page_number"] == 2
 
 
 def test_matrix_provenance_verifies_fulltext_abstract_and_fabrication():

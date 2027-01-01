@@ -1111,57 +1111,156 @@ async def distill_project_knowledge(project_id: str, model_profile_id: str = "",
     }
 
 
+def _replication_run_label(run: dict[str, Any]) -> str:
+    rec = run.get("record") if isinstance(run.get("record"), dict) else {}
+    target = rec.get("paper_target") if isinstance(rec.get("paper_target"), dict) else {}
+    for cand in (
+        run.get("paper_ref"),
+        target.get("paper_identifier"),
+        run.get("paper_title"),
+        run.get("title"),
+        run.get("effective_method"),
+        run.get("method"),
+        run.get("id"),
+    ):
+        text = str(cand or "").strip()
+        if text:
+            return text
+    return "复现记录"
+
+
+def _build_factual_asset_index(project_id: str, max_chars: int = 900) -> str:
+    """Build a compact objective factual inventory (library papers, hypotheses, replication runs).
+
+    Strictly separated from human-confirmed knowledge cards; never bypasses manual review gates
+    and never reads candidate/rejected knowledge cards.
+    """
+    lib_papers = storage.list_project_papers(project_id, limit=100)
+    hypotheses = storage.list_research_hypotheses(project_id, limit=50)
+    rep_runs = storage.list_replication_runs(project_id, limit=20)
+    if not lib_papers and not hypotheses and not rep_runs:
+        return ""
+
+    header = "## 项目事实资产索引（客观台账，非已人工确认结论）"
+    lines = [header]
+    used = len(header)
+
+    if lib_papers:
+        indexed_n = sum(
+            1
+            for p in lib_papers
+            if str(p.get("fulltext_status") or "") == "indexed" or int(p.get("fulltext_pages") or p.get("page_count") or 0) > 0
+        )
+        summary_ln = f"- 项目文献库：共 {len(lib_papers)} 篇（已索引全文 {indexed_n} 篇；可用 `search_project_library` / `get_library_paper_pages` 检索原文）："
+        if used + len(summary_ln) + 20 <= max_chars:
+            lines.append(summary_ln)
+            used += len(summary_ln) + 2
+            for p in lib_papers[:5]:
+                yr = p.get("year") or "n.d."
+                doi_s = f", DOI:{p['doi']}" if p.get("doi") else ""
+                item_ln = f"  · 《{str(p.get('title') or '未命名文献')[:58]}》({yr}{doi_s})"
+                if used + len(item_ln) + 20 > max_chars:
+                    break
+                lines.append(item_ln)
+                used += len(item_ln) + 2
+
+    if hypotheses:
+        preferred = [
+            h
+            for h in hypotheses
+            if h.get("status") in {"selected", "approved", "testing", "validated", "verified", "promoted", "reviewing", "draft"}
+        ] or hypotheses
+        summary_ln = f"- 研究假说库：共 {len(hypotheses)} 条（可用 `list_project_hypotheses` / `record_hypothesis_evidence` 查阅与回写）："
+        if used + len(summary_ln) + 20 <= max_chars:
+            lines.append(summary_ln)
+            used += len(summary_ln) + 2
+            for h in preferred[:5]:
+                item_ln = f"  · [{h.get('status', 'draft')}] {str(h.get('title') or '')[:58]}（反查新：{h.get('novelty_verdict') or 'unchecked'}）"
+                if used + len(item_ln) + 20 > max_chars:
+                    break
+                lines.append(item_ln)
+                used += len(item_ln) + 2
+
+    if rep_runs:
+        summary_ln = f"- 近期复现运行：共 {len(rep_runs)} 次："
+        if used + len(summary_ln) + 20 <= max_chars:
+            lines.append(summary_ln)
+            used += len(summary_ln) + 2
+            for r in rep_runs[:3]:
+                label = _replication_run_label(r)[:56]
+                status = str(r.get("status") or "unknown")
+                item_ln = f"  · [{status}] {label}"
+                if used + len(item_ln) + 20 > max_chars:
+                    break
+                lines.append(item_ln)
+                used += len(item_ln) + 2
+
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
 def build_knowledge_context(project_id: str, *, target: str = "chat", max_chars: int = 2400) -> str:
-    """Build a compact, high-signal Knowledge Metabolism injection block strictly from confirmed/active cards."""
+    """Build a compact Knowledge Metabolism block (confirmed cards) + factual asset index."""
     pid = project_id if project_id and project_id != "all" else "default"
     rec = storage.get_project_pipeline_record(pid)
     if not rec.get("auto_inject_knowledge", True):
         return ""
     cards = list_active_verified_cards(pid, limit=30)
-    if not cards:
+    asset_index = _build_factual_asset_index(pid, max_chars=min(900, max(360, max_chars // 2)))
+    if not cards and not asset_index:
         return ""
 
-    by_type: dict[str, list[dict[str, Any]]] = {
-        "verified_finding": [],
-        "failure_lesson": [],
-        "literature_evidence": [],
-        "method_decision": [],
-    }
-    for c in cards:
-        by_type.setdefault(c["card_type"], []).append(c)
+    blocks: list[str] = []
+    used = 0
+    if cards:
+        by_type: dict[str, list[dict[str, Any]]] = {
+            "verified_finding": [],
+            "failure_lesson": [],
+            "literature_evidence": [],
+            "method_decision": [],
+        }
+        for c in cards:
+            by_type.setdefault(c["card_type"], []).append(c)
 
-    header = {
-        "brainstorm": "## 项目持续知识代谢（仅含已确认结论与常规活跃记忆，请继承并避开失败路径）",
-        "paper": "## 项目持续知识代谢（仅含已确认结论与已核实文献，未审候选已排除）",
-    }.get(target, "## 项目持续知识代谢（仅含已确认结论与常规活跃记忆，请继承并避免重复踩坑）")
+        header = {
+            "brainstorm": "## 项目持续知识代谢（仅含已确认结论与常规活跃记忆，请继承并避开失败路径）",
+            "paper": "## 项目持续知识代谢（仅含已确认结论与已核实文献，未审候选已排除）",
+        }.get(target, "## 项目持续知识代谢（仅含已确认结论与常规活跃记忆，请继承并避免重复踩坑）")
 
-    lines = [header]
-    sections = [
-        ("method_decision", "### 锁定研究方向与方法共识", 4),
-        ("verified_finding", "### 已确认结论", 6),
-        ("failure_lesson", "### 失败实验教训与负向避坑约束（重要）", 5),
-        ("literature_evidence", "### 项目文献证据卡", 5),
-    ]
-    used = len(header)
-    for key, title, cap in sections:
-        group = by_type.get(key) or []
-        if not group:
-            continue
-        block_lines = [title]
-        for c in group[:cap]:
-            pin = "★ " if c.get("pinned") else ""
-            ref = f" [{c['doi_or_ref']}]" if c.get("doi_or_ref") else ""
-            src_tag = f"（{_verification_source_label(c)}）" if key == "verified_finding" else ""
-            extra = f" → 避坑：{c['avoid_rule'][:120]}" if (key == "failure_lesson" and c.get("avoid_rule")) else ""
-            ln = f"- {pin}**{c['title']}**{ref}{src_tag}：{c['summary'][:180]}{extra}"
-            if used + len(ln) + 40 > max_chars:
-                break
-            block_lines.append(ln)
-            used += len(ln) + 2
-        if len(block_lines) > 1:
-            lines.extend(block_lines)
+        card_budget = max_chars - (len(asset_index) + 20 if asset_index else 0)
+        lines = [header]
+        sections = [
+            ("method_decision", "### 锁定研究方向与方法共识", 4),
+            ("verified_finding", "### 已确认结论", 6),
+            ("failure_lesson", "### 失败实验教训与负向避坑约束（重要）", 5),
+            ("literature_evidence", "### 项目文献证据卡", 5),
+        ]
+        used = len(header)
+        for key, title, cap in sections:
+            group = by_type.get(key) or []
+            if not group:
+                continue
+            block_lines = [title]
+            for c in group[:cap]:
+                pin = "★ " if c.get("pinned") else ""
+                ref = f" [{c['doi_or_ref']}]" if c.get("doi_or_ref") else ""
+                src_tag = f"（{_verification_source_label(c)}）" if key == "verified_finding" else ""
+                extra = f" → 避坑：{c['avoid_rule'][:120]}" if (key == "failure_lesson" and c.get("avoid_rule")) else ""
+                ln = f"- {pin}**{c['title']}**{ref}{src_tag}：{c['summary'][:180]}{extra}"
+                if used + len(ln) + 40 > card_budget:
+                    break
+                block_lines.append(ln)
+                used += len(ln) + 2
+            if len(block_lines) > 1:
+                lines.extend(block_lines)
+        if len(lines) > 1:
+            blocks.append("\n".join(lines))
 
-    return "\n".join(lines) if len(lines) > 1 else ""
+    if asset_index:
+        remaining = max_chars - sum(len(b) for b in blocks) - (4 if blocks else 0)
+        if remaining >= 120:
+            blocks.append(asset_index[:remaining])
+
+    return "\n\n".join(blocks)
 
 
 def render_knowledge_ledger_md(project_id: str) -> str:
@@ -1238,6 +1337,10 @@ def compute_project_pipeline(project_id: str, *, strict: bool = False) -> dict[s
     convs = storage.list_conversations(project_id=pid)
     papers_raw = storage.list_paper_projects(project_id=pid)
     papers = [storage.get_paper_project(p["id"]) or p for p in papers_raw]
+    library_papers = storage.list_project_papers(pid, limit=500)
+    hypotheses = storage.list_research_hypotheses(pid, limit=200)
+    precedent_checks = storage.list_precedent_checks(pid, limit=200)
+    replication_runs = storage.list_replication_runs(pid, limit=100)
     active_cards = list_active_verified_cards(pid, limit=300)
     candidate_cards = storage.list_knowledge_cards(pid, status="candidate", limit=300)
     rejected_cards = storage.list_knowledge_cards(pid, status="rejected", limit=300)
@@ -1247,6 +1350,20 @@ def compute_project_pipeline(project_id: str, *, strict: bool = False) -> dict[s
 
     # Aggregate real metrics across ProbeLab modules
     locked_hypotheses = [s for s in brainstorms if s.get("selected_direction_id")]
+    locked_hyp_cards = [
+        h for h in hypotheses if h.get("status") in {"selected", "approved", "verified", "validated", "promoted"}
+    ]
+    indexed_lib_papers = [
+        p
+        for p in library_papers
+        if str(p.get("fulltext_status") or "") == "indexed" or int(p.get("fulltext_pages") or p.get("page_count") or 0) > 0
+    ]
+    completed_rep_runs = [
+        r
+        for r in replication_runs
+        if str(r.get("status") or "").lower()
+        in {"passed_exact", "discrepancy_rounding_explained", "completed", "passed", "done"}
+    ]
     lit_cards = [c for c in active_cards if c["card_type"] == "literature_evidence"]
     finding_cards = [c for c in active_cards if c["card_type"] == "verified_finding"]
     failure_cards = [c for c in active_cards if c["card_type"] == "failure_lesson"]
@@ -1349,31 +1466,61 @@ def compute_project_pipeline(project_id: str, *, strict: bool = False) -> dict[s
             "artifacts": artifacts[:6],
         }
 
+    ideation_artifacts = [
+        {"id": s["id"], "title": s["title"], "meta": f"阶段: {s['stage']} · {len(s.get('directions') or [])} 方向", "kind": "brainstorm"}
+        for s in brainstorms[:3]
+    ] + [
+        {"id": h["id"], "title": h["title"], "meta": f"假说:{h['status']} · 反查新:{h.get('novelty_verdict', 'unchecked')}", "kind": "hypothesis"}
+        for h in hypotheses[:3]
+    ]
+    lit_artifacts = [
+        {"id": p["id"], "title": p["title"], "meta": f"{p.get('year') or 'n.d.'} · {int(p.get('fulltext_pages') or 0)} 页全文" if int(p.get("fulltext_pages") or 0) > 0 else (p.get("doi") or "题录"), "kind": "library_paper"}
+        for p in library_papers[:4]
+    ] + [
+        {"id": c["id"], "title": c["title"], "meta": c.get("doi_or_ref") or c.get("source_label") or "", "kind": "knowledge"}
+        for c in lit_cards[:2]
+    ]
+    exp_artifacts = [
+        {"id": r["id"], "title": _replication_run_label(r), "meta": f"复现 · {r.get('status', '')}", "kind": "replication"}
+        for r in replication_runs[:2]
+    ] + [
+        {"id": c["id"], "title": c["title"], "meta": f"{c['workflow_mode']} · {c['status']}", "kind": "conversation"}
+        for c in exp_convs[:4]
+    ]
+
     stages = [
         _stage_payload(
             "ideation",
-            "completed" if locked_hypotheses else ("in_progress" if brainstorms else "not_started"),
-            f"{len(brainstorms)} 场头脑风暴 · {len(locked_hypotheses)} 个锁定假说",
-            f"已锁定 {len(locked_hypotheses)} 条核心方向，沉淀 {len(method_cards)} 条方法共识。" if brainstorms else "尚未启动头脑风暴，可点击右侧按钮发起多视角科研发散。",
-            [{"id": s["id"], "title": s["title"], "meta": f"阶段: {s['stage']} · {len(s.get('directions') or [])} 方向", "kind": "brainstorm"} for s in brainstorms[:5]],
+            "completed" if (locked_hypotheses or locked_hyp_cards) else ("in_progress" if (brainstorms or hypotheses or precedent_checks) else "not_started"),
+            f"{len(hypotheses)} 条假说 · {len(precedent_checks)} 次反查新 · {len(brainstorms)} 场头脑风暴",
+            (
+                f"已锁定 {len(locked_hypotheses) + len(locked_hyp_cards)} 条研究方向/假说，完成 {len(precedent_checks)} 次反查新，沉淀 {len(method_cards)} 条方法共识。"
+                if (brainstorms or hypotheses or precedent_checks)
+                else "尚未启动假说生成或头脑风暴，可基于项目文献库挖掘空白并验证新颖性。"
+            ),
+            ideation_artifacts,
         ),
         _stage_payload(
             "literature",
-            "completed" if (len(lit_cards) >= 3 or total_bib_verified >= 2) else ("in_progress" if (lit_cards or brainstorm_lit_count > 0 or total_bib_verified > 0) else "not_started"),
-            f"{len(lit_cards)} 张文献证据卡 · {total_bib_verified} 条校验 BibTeX",
-            f"头脑风暴锚定 {brainstorm_lit_count} 篇文献，已入库 {len(lit_cards)} 张证据卡。" if (lit_cards or brainstorm_lit_count) else "建议通过 /search、头脑风暴或论文工坊检索并核验领域核心文献。",
-            [{"id": c["id"], "title": c["title"], "meta": c.get("doi_or_ref") or c.get("source_label") or "", "kind": "knowledge"} for c in lit_cards[:5]],
+            "completed" if (len(lit_cards) >= 3 or total_bib_verified >= 2 or len(indexed_lib_papers) >= 2 or len(library_papers) >= 5) else ("in_progress" if (lit_cards or brainstorm_lit_count > 0 or total_bib_verified > 0 or library_papers) else "not_started"),
+            f"{len(library_papers)} 篇项目文献（{len(indexed_lib_papers)} 全文）· {len(lit_cards)} 张证据卡 · {total_bib_verified} 条校验 BibTeX",
+            (
+                f"项目文献库收录 {len(library_papers)} 篇（已索引全文 {len(indexed_lib_papers)} 篇），已确认 {len(lit_cards)} 张文献证据卡。"
+                if (library_papers or lit_cards or brainstorm_lit_count)
+                else "建议在项目文献库检索建库或上传 PDF，并通过 /search 或论文工坊核验核心引文。"
+            ),
+            lit_artifacts,
         ),
         _stage_payload(
             "experiments",
-            "completed" if len(finding_cards) >= 2 else ("in_progress" if (exp_convs or finding_cards or failure_cards or candidate_cards) else "not_started"),
-            f"{len(exp_convs)} 次会话 · {len(finding_cards)} 已确认 / {len(candidate_cards)} 待审 / {len(failure_cards)} 教训",
+            "completed" if (len(finding_cards) >= 2 or len(completed_rep_runs) >= 1) else ("in_progress" if (exp_convs or finding_cards or failure_cards or candidate_cards or replication_runs) else "not_started"),
+            f"{len(exp_convs)} 次会话 · {len(replication_runs)} 次复现 · {len(finding_cards)} 已确认 / {len(candidate_cards)} 待审",
             (
-                f"已确认 {len(finding_cards)} 条结论、待复核 {len(candidate_cards)} 条候选、沉淀 {len(failure_cards)} 条失败教训。"
-                if (exp_convs or finding_cards or failure_cards or candidate_cards)
-                else "尚未开展计算或实验记录，可在对话或自主探索中运行脚本并复核证据。"
+                f"已确认 {len(finding_cards)} 条结论、复现运行 {len(replication_runs)} 次、待复核 {len(candidate_cards)} 条候选、沉淀 {len(failure_cards)} 条失败教训。"
+                if (exp_convs or finding_cards or failure_cards or candidate_cards or replication_runs)
+                else "尚未开展计算或实验记录，可在对话、自主探索或复现面板运行实验并复核证据。"
             ),
-            [{"id": c["id"], "title": c["title"], "meta": f"{c['workflow_mode']} · {c['status']}", "kind": "conversation"} for c in exp_convs[:5]],
+            exp_artifacts,
         ),
         _stage_payload(
             "figures",
@@ -1416,6 +1563,15 @@ def compute_project_pipeline(project_id: str, *, strict: bool = False) -> dict[s
         "overall_progress": min(100, overall_pct),
         "stages": stages,
         "checklist": checklist,
+        "assets_summary": {
+            "library_papers": len(library_papers),
+            "library_fulltext_papers": len(indexed_lib_papers),
+            "hypotheses": len(hypotheses),
+            "locked_hypotheses": len(locked_hyp_cards),
+            "precedent_checks": len(precedent_checks),
+            "replication_runs": len(replication_runs),
+            "completed_replication_runs": len(completed_rep_runs),
+        },
         "knowledge_summary": {
             "active_total": len(active_cards),
             "candidate_total": len(candidate_cards),

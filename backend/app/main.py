@@ -628,9 +628,12 @@ def api_library_papers(project_id: str, q: str = "", limit: int = 100) -> dict[s
     with_fulltext = sum(
         1
         for paper in papers
-        if str(paper.get("fulltext_status") or "") == "indexed" or int(paper.get("page_count") or 0) > 0
+        if str(paper.get("fulltext_status") or "") == "indexed"
+        or int(paper.get("fulltext_pages") or 0) > 0
+        or int(paper.get("page_count") or 0) > 0
     )
     chunk_count = sum(int(paper.get("chunk_count") or 0) for paper in papers)
+    fulltext_pages = sum(int(paper.get("fulltext_pages") or 0) for paper in papers)
     return {
         "papers": papers,
         "total": len(papers),
@@ -638,6 +641,7 @@ def api_library_papers(project_id: str, q: str = "", limit: int = 100) -> dict[s
             "total": len(papers),
             "with_abstract": with_abstract,
             "with_fulltext": with_fulltext,
+            "fulltext_pages": fulltext_pages,
             "chunk_count": chunk_count,
         },
     }
@@ -647,7 +651,7 @@ def api_library_papers(project_id: str, q: str = "", limit: int = 100) -> dict[s
 async def api_library_collect(project_id: str, req: dict[str, Any]) -> dict[str, Any]:
     _library_project_or_404(project_id)
     config = load_config()
-    executor = ToolExecutor(config.default_workspace)
+    executor = ToolExecutor(config.default_workspace, project_id=project_id)
     try:
         return await lit_library.collect_to_library(project_id, executor, req)
     except Exception as exc:
@@ -3158,17 +3162,62 @@ async def api_search_paper_bib(paper_id: str, req: SearchBibReq) -> dict[str, An
     q = req.query.strip()
     if not q:
         raise HTTPException(status_code=400, detail="请输入文献检索关键词或 DOI。")
+    cfg = load_config()
+    if cfg.privacy.mode == "local_only":
+        raise HTTPException(
+            status_code=403,
+            detail="纯本地隐私模式已拦截在线文献检索；可使用「从项目文献库导入」加载本地题录。",
+        )
+    executor = ToolExecutor(
+        paper.get("cwd") or cfg.default_workspace,
+        project_id=str(paper.get("project_id") or "default"),
+    )
     try:
-        data = await literature.search(q, sources=["OpenAlex", "Crossref", "arXiv"], limit=max(1, min(12, req.limit)))
+        data = await literature.search(
+            executor,
+            {
+                "query": q,
+                "sources": ["OpenAlex", "Crossref", "arXiv"],
+                "limit": max(1, min(12, req.limit)),
+            },
+        )
         items = []
+        used_keys: set[str] = set()
         for p in data.get("papers") or []:
-            first_last = re.sub(r"[^a-z0-9]", "", ((p.get("authors") or ["author"])[0].split()[-1]).lower()) or "ref"
+            first_au = str((p.get("authors") or ["author"])[0] or "author").strip()
+            au_parts = first_au.split()
+            first_last = re.sub(r"[^a-z0-9]", "", (au_parts[-1] if au_parts else "author").lower()) or "ref"
             yr = str(p.get("year") or "2025")
-            word = re.sub(r"[^a-z0-9]", "", ((p.get("title") or "study").split()[0]).lower()) or "work"
-            key = f"{first_last}{yr}{word}"
+            title_parts = str(p.get("title") or "study").split()
+            word = re.sub(r"[^a-z0-9]", "", (title_parts[0] if title_parts else "study").lower()) or "work"
+            base_key = f"{first_last}{yr}{word}"
+            key = base_key
+            idx = 2
+            while key in used_keys:
+                key = f"{base_key}_{idx}"
+                idx += 1
+            used_keys.add(key)
             bib = paper_audit._format_fixed_bibtex(key, "article", p)
             items.append({**p, "cite_key": key, "bibtex": bib})
-        return {"papers": items}
+        return {"papers": items, "counts": data.get("counts") or {}, "warnings": data.get("warnings") or []}
+    except privacy.PrivacyBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/papers/{paper_id}/bib/import-library")
+def api_import_paper_bib_from_library(
+    paper_id: str,
+    req: dict[str, Any] = Body(default_factory=dict),
+) -> dict[str, Any]:
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    raw_ids = (req or {}).get("paper_ids")
+    paper_ids = [str(item).strip() for item in raw_ids if str(item).strip()] if isinstance(raw_ids, list) else None
+    try:
+        return paper_studio.import_library_bibtex(paper, paper_ids=paper_ids)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -3192,6 +3241,23 @@ def api_export_paper_zip(paper_id: str) -> Response:
         content=data,
         media_type="application/zip",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(slug + '_submission.zip')}"},
+    )
+
+
+@app.post("/api/papers/{paper_id}/export-docx")
+def api_export_paper_docx(paper_id: str) -> Response:
+    paper = storage.get_paper_project(paper_id)
+    if not paper:
+        raise HTTPException(status_code=404, detail="找不到该论文项目。")
+    try:
+        data = paper_studio.export_paper_docx(paper)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    slug = re.sub(r"[^A-Za-z0-9_\-]+", "_", paper["title"])[:40].strip("_") or "probelab_manuscript"
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(slug + '.docx')}"},
     )
 
 

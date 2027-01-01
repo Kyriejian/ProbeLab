@@ -34,6 +34,69 @@ def _auto_title(text: str) -> str:
     return (cleaned[:48] + "…") if len(cleaned) > 50 else (cleaned or "科研任务")
 
 
+_CITATION_BEARING_TOOLS = {
+    "search_project_library",
+    "get_library_paper_pages",
+    "search_literature",
+    "search_openalex",
+    "search_arxiv",
+    "search_pubmed",
+    "search_europepmc",
+    "search_semantic_scholar",
+    "expand_citations",
+    "import_papers_to_library",
+}
+
+
+def _extract_tool_citations(tool_name: str, output_text: str) -> list[dict[str, Any]]:
+    """Extract structured citation metadata from literature/library tool JSON outputs."""
+    if tool_name not in _CITATION_BEARING_TOOLS or not output_text:
+        return []
+    try:
+        parsed = json.loads(output_text)
+    except Exception:
+        return []
+    if not isinstance(parsed, dict):
+        return []
+    raw_cites = parsed.get("citations")
+    if isinstance(raw_cites, list) and raw_cites:
+        return [c for c in raw_cites if isinstance(c, dict)][:20]
+    candidates = parsed.get("hits") or parsed.get("papers") or parsed.get("items") or []
+    if not isinstance(candidates, list) or not candidates:
+        return []
+    out: list[dict[str, Any]] = []
+    for item in candidates[:12]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        authors = item.get("authors") or []
+        first_au = str(authors[0]).strip() if authors else ""
+        yr = item.get("year")
+        page_num = item.get("page_number")
+        label = str(item.get("citation_label") or "").strip()
+        if not label:
+            au_tag = first_au.split()[-1] if first_au else title[:16]
+            if len(authors) > 1:
+                au_tag += "等"
+            pg_tag = f", p.{page_num}" if page_num else ""
+            label = f"[{au_tag}, {yr or 'n.d.'}{pg_tag}]"
+        out.append(
+            {
+                "index": len(out) + 1,
+                "label": label,
+                "paper_id": str(item.get("paper_id") or item.get("id") or ""),
+                "title": title,
+                "year": yr,
+                "doi": str(item.get("doi") or ""),
+                "page_number": page_num if isinstance(page_num, int) and page_num > 0 else None,
+                "exact_quote": str(item.get("quote") or item.get("exact_quote") or item.get("abstract") or "")[:280],
+            }
+        )
+    return out
+
+
 def _build_base_system_prompt(
     conv: dict[str, Any],
     workflow_meta: dict[str, Any],
@@ -146,10 +209,12 @@ async def _run_react_loop(
         permitted = discovery.OBSERVATIONS | discovery.READ_ONLY | {"write_file", "edit_file"}
         tools = [t for t in tools if t["function"]["name"] in permitted]
     final_answer = ""
+    turn_citations: list[dict[str, Any]] = []
+    seen_cite_keys: set[tuple[str, str, int | None]] = set()
     gate = pacing.provider(cfg)
     progress = run_state.progress
     unattended = progress.get("unattended", False)
-    use_stream = cfg.provider_type != "anthropic" and not unattended
+    use_stream = not unattended
 
     def waiting(until):
         if progress:
@@ -194,7 +259,17 @@ async def _run_react_loop(
 
         async def on_reasoning(delta: str) -> None:
             nonlocal accumulated_reasoning, last_push
+            if not delta:
+                return
             accumulated_reasoning += delta
+            event_bus.emit_part_delta(
+                conversation_id,
+                reason_part_id,
+                "reasoning",
+                delta,
+                part_type="reasoning",
+                stage=stage_prefix or None,
+            )
             now = time.monotonic()
             if now - last_push > 0.08:
                 last_push = now
@@ -205,7 +280,17 @@ async def _run_react_loop(
 
         async def on_text(delta: str) -> None:
             nonlocal accumulated_text, last_push
+            if not delta:
+                return
             accumulated_text += delta
+            event_bus.emit_part_delta(
+                conversation_id,
+                text_part_id,
+                "text",
+                delta,
+                part_type="text",
+                stage=stage_prefix or None,
+            )
             now = time.monotonic()
             if now - last_push > 0.08:
                 last_push = now
@@ -288,8 +373,7 @@ async def _run_react_loop(
                     )
                 if (run_state.progress and attempt == 1 and not resp.text.strip() and not resp.tool_calls
                         and not accumulated_text and resp.finish_reason in {"stop","end_turn"}):
-                    if cfg.provider_type != "anthropic":
-                        use_stream = not use_stream
+                    use_stream = not use_stream
                     discovery.publish(run_state, activity="接口返回空内容，切换响应方式重试一次", save=True)
                     conv_msgs = [*conv_msgs, {"role":"user","content":"请直接给出本阶段结论，已有工具结果不必重复获取。"}]
                     await asyncio.sleep(.5)
@@ -393,10 +477,15 @@ async def _run_react_loop(
             )
         if resp.text:
             final_answer = resp.text
-            event_bus.upsert_part(
-                conversation_id,
-                {"id": text_part_id, "type": "text", "text": resp.text, "stage": stage_prefix or None},
-            )
+            text_part_payload: dict[str, Any] = {
+                "id": text_part_id,
+                "type": "text",
+                "text": resp.text,
+                "stage": stage_prefix or None,
+            }
+            if turn_citations:
+                text_part_payload["citations"] = list(turn_citations)
+            event_bus.upsert_part(conversation_id, text_part_payload)
 
         if not resp.tool_calls:
             if resp.finish_reason in ("length", "max_tokens"):
@@ -475,6 +564,19 @@ async def _run_react_loop(
             last_diff = getattr(executor, "last_diff", "")
             if last_diff and tc.name in {"edit_file", "write_file"}:
                 extra_fields["diff"] = last_diff
+            if not is_error:
+                tool_citations = _extract_tool_citations(tc.name, output_text)
+                if tool_citations:
+                    extra_fields["citations"] = tool_citations
+                    for item in tool_citations:
+                        ckey = (
+                            str(item.get("paper_id") or ""),
+                            str(item.get("title") or ""),
+                            item.get("page_number") if isinstance(item.get("page_number"), int) else None,
+                        )
+                        if ckey not in seen_cite_keys:
+                            seen_cite_keys.add(ckey)
+                            turn_citations.append({**item, "index": len(turn_citations) + 1})
             event_bus.upsert_part(conversation_id, {
                 **tool, "status": "error" if is_error else "done",
                 "output": output_text[:6000], "error": is_error,
@@ -665,7 +767,11 @@ async def _run_background_turn(
             )
 
         extra_roots = [Path(s["directory"]) for s in skill_blocks if s.get("directory")]
-        executor = ToolExecutor(conv["cwd"], extra_read_roots=extra_roots)
+        executor = ToolExecutor(
+            conv["cwd"],
+            extra_read_roots=extra_roots,
+            project_id=str(conv.get("project_id") or "default"),
+        )
         if run_state.progress:
             executor.created_artifacts = [
                 {k: p[k] for k in ("path", "name", "preview_kind")}

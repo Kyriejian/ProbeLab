@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import time
@@ -4136,6 +4137,55 @@ def _literature_tokens(value: Any) -> list[str]:
     return re.findall(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]", str(value or "").casefold())
 
 
+def _contains_cjk(value: Any) -> bool:
+    return bool(re.search(r"[\u3400-\u9fff\uf900-\ufaff]", str(value or "")))
+
+
+def _cjk_runs(value: Any) -> list[str]:
+    return re.findall(r"[\u3400-\u9fff\uf900-\ufaff]+", str(value or ""))
+
+
+def _cjk_bigrams(value: Any) -> list[str]:
+    grams: list[str] = []
+    for run in _cjk_runs(value):
+        if len(run) == 1:
+            grams.append(run)
+        else:
+            for idx in range(len(run) - 1):
+                grams.append(run[idx : idx + 2])
+    return grams
+
+
+def _literature_search_terms(value: Any) -> list[str]:
+    lowered = str(value or "").casefold()
+    latin = re.findall(r"[a-z0-9_]+", lowered)
+    return latin + _cjk_bigrams(lowered)
+
+
+def _attach_fulltext_pages(conn: sqlite3.Connection, papers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not papers:
+        return papers
+    paper_ids = list(dict.fromkeys(str(p.get("id") or "") for p in papers if p.get("id")))
+    counts: dict[tuple[str, str], int] = {}
+    if paper_ids:
+        placeholders = ",".join("?" for _ in paper_ids)
+        rows = conn.execute(
+            f"""
+            SELECT project_id, paper_id, COUNT(DISTINCT page_number) AS fulltext_pages
+            FROM paper_chunks
+            WHERE source_scope = 'fulltext' AND page_number > 0 AND paper_id IN ({placeholders})
+            GROUP BY project_id, paper_id
+            """,
+            paper_ids,
+        ).fetchall()
+        for row in rows:
+            counts[(str(row["project_id"]), str(row["paper_id"]))] = int(row["fulltext_pages"] or 0)
+    for paper in papers:
+        key = (str(paper.get("project_id") or ""), str(paper.get("id") or ""))
+        paper["fulltext_pages"] = int(counts.get(key, 0))
+    return papers
+
+
 def _literature_fts_virtual(conn: sqlite3.Connection) -> bool:
     row = conn.execute(
         "SELECT type, sql FROM sqlite_master WHERE name = 'paper_chunks_fts'"
@@ -4280,14 +4330,30 @@ def upsert_project_paper(project_id: str, paper: dict[str, Any]) -> dict[str, An
                     values["bibtex_key"], values["tags_json"], now, values["updated_at"],
                 ),
             )
-        return _literature_paper_dict(conn.execute("SELECT * FROM project_papers WHERE id = ?", (paper_id,)).fetchone())
+        paper_row = _literature_paper_dict(conn.execute("SELECT * FROM project_papers WHERE id = ?", (paper_id,)).fetchone())
+        if paper_row:
+            _attach_fulltext_pages(conn, [paper_row])
+        return paper_row
 
 
 def get_project_paper(project_id: str, paper_id: str) -> dict[str, Any] | None:
     with get_conn() as conn:
-        return _literature_paper_dict(conn.execute(
+        paper = _literature_paper_dict(conn.execute(
             "SELECT * FROM project_papers WHERE project_id = ? AND id = ?", (project_id, paper_id)
         ).fetchone())
+        if paper:
+            _attach_fulltext_pages(conn, [paper])
+        return paper
+
+
+def get_project_paper_by_id(paper_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        paper = _literature_paper_dict(conn.execute(
+            "SELECT * FROM project_papers WHERE id = ?", (paper_id,)
+        ).fetchone())
+        if paper:
+            _attach_fulltext_pages(conn, [paper])
+        return paper
 
 
 def list_project_papers(project_id: str, query: str = "", limit: int = 100) -> list[dict[str, Any]]:
@@ -4308,7 +4374,8 @@ def list_project_papers(project_id: str, query: str = "", limit: int = 100) -> l
                 "SELECT * FROM project_papers WHERE project_id = ? ORDER BY updated_at DESC LIMIT ?",
                 (project_id, safe_limit),
             ).fetchall()
-        return [_literature_paper_dict(row) for row in rows]
+        papers = [p for p in (_literature_paper_dict(row) for row in rows) if p is not None]
+        return _attach_fulltext_pages(conn, papers)
 
 
 def update_project_paper(project_id: str, paper_id: str, **fields: Any) -> dict[str, Any] | None:
@@ -4334,9 +4401,12 @@ def update_project_paper(project_id: str, paper_id: str, **fields: Any) -> dict[
             f"UPDATE project_papers SET {assignments} WHERE project_id = ? AND id = ?",
             (*updates.values(), project_id, paper_id),
         )
-        return _literature_paper_dict(conn.execute(
+        paper = _literature_paper_dict(conn.execute(
             "SELECT * FROM project_papers WHERE project_id = ? AND id = ?", (project_id, paper_id)
         ).fetchone())
+        if paper:
+            _attach_fulltext_pages(conn, [paper])
+        return paper
 
 
 def delete_project_paper(project_id: str, paper_id: str) -> bool:
@@ -4426,51 +4496,142 @@ def list_paper_chunks(project_id: str, paper_id: str, source_scope: str | None =
 
 
 def search_paper_chunks(project_id: str, query: str, limit: int = 20, paper_ids: list[str] | None = None) -> list[dict[str, Any]]:
-    tokens = _literature_tokens(query)
-    if not tokens:
+    clean_query = " ".join(str(query or "").split())
+    if not clean_query:
+        return []
+    lowered_query = clean_query.casefold()
+    latin_tokens = list(dict.fromkeys(re.findall(r"[a-z0-9_]+", lowered_query)))
+    cjk_runs = _cjk_runs(lowered_query)
+    has_cjk = _contains_cjk(clean_query)
+    if not latin_tokens and not cjk_runs:
         return []
     safe_limit = max(1, min(100, int(limit)))
     with get_conn() as conn:
         is_virtual = _ensure_literature_fts(conn)
-        if is_virtual:
-            fts_query = " OR ".join(f'"{token.replace(chr(34), "")}"' for token in tokens)
+        fts_hits: dict[str, dict[str, Any]] = {}
+        fts_terms = latin_tokens + cjk_runs
+        if is_virtual and fts_terms:
+            fts_query = " OR ".join(f'"{token.replace(chr(34), "")}"' for token in fts_terms if token.replace('"', ""))
+            if fts_query:
+                filters = ["project_id = ?"]
+                params: list[Any] = [fts_query, project_id]
+                if paper_ids:
+                    filters.append("paper_id IN (" + ",".join("?" for _ in paper_ids) + ")")
+                    params.extend(paper_ids)
+                try:
+                    rows = conn.execute(
+                        "SELECT text, chunk_id, paper_id, project_id, page_number, section, source_scope, bm25(paper_chunks_fts) AS rank "
+                        "FROM paper_chunks_fts WHERE paper_chunks_fts MATCH ? AND " + " AND ".join(filters) + " "
+                        "ORDER BY rank LIMIT ?",
+                        (*params, max(safe_limit * 2, 40)),
+                    ).fetchall()
+                    for row in rows:
+                        cid = str(row["chunk_id"])
+                        fts_hits[cid] = {
+                            "id": cid,
+                            "text": row["text"],
+                            "paper_id": row["paper_id"],
+                            "project_id": row["project_id"],
+                            "page_number": int(row["page_number"] or 0),
+                            "section": row["section"],
+                            "source_scope": row["source_scope"],
+                            "score": max(0.1, -float(row["rank"] or 0.0)),
+                        }
+                except sqlite3.OperationalError:
+                    pass
+
+        # When the query contains CJK characters or FTS5 returned 0 hits (unicode61 does not segment CJK),
+        # run/fuse Python CJK bigram + substring + BM25 scoring across project chunks.
+        py_hits: dict[str, dict[str, Any]] = {}
+        if has_cjk or not fts_hits or not is_virtual:
             filters = ["project_id = ?"]
-            params: list[Any] = [fts_query, project_id]
+            params = [project_id]
             if paper_ids:
                 filters.append("paper_id IN (" + ",".join("?" for _ in paper_ids) + ")")
                 params.extend(paper_ids)
-            try:
-                rows = conn.execute(
-                    "SELECT text, chunk_id, paper_id, project_id, page_number, section, source_scope, bm25(paper_chunks_fts) AS rank "
-                    "FROM paper_chunks_fts WHERE paper_chunks_fts MATCH ? AND " + " AND ".join(filters) + " "
-                    "ORDER BY rank LIMIT ?",
-                    (*params, safe_limit),
-                ).fetchall()
-                return [
-                    {"id": row["chunk_id"], "text": row["text"], "paper_id": row["paper_id"], "project_id": row["project_id"],
-                     "page_number": row["page_number"], "section": row["section"], "source_scope": row["source_scope"], "score": max(0.0, -float(row["rank"] or 0.0))}
-                    for row in rows
-                ]
-            except sqlite3.OperationalError:
-                pass
-        filters = ["project_id = ?"]
-        params = [project_id]
-        if paper_ids:
-            filters.append("paper_id IN (" + ",".join("?" for _ in paper_ids) + ")")
-            params.extend(paper_ids)
-        rows = conn.execute("SELECT * FROM paper_chunks WHERE " + " AND ".join(filters), params).fetchall()
-        scored: list[dict[str, Any]] = []
-        query_terms = set(tokens)
-        for row in rows:
-            chunk_terms = set(_literature_tokens(row["text"]))
-            overlap = len(query_terms & chunk_terms)
-            if not overlap:
-                continue
-            item = _chunk_dict(row)
-            item["score"] = overlap / max(1, len(query_terms))
-            scored.append(item)
-        scored.sort(key=lambda item: item["score"], reverse=True)
-        return scored[:safe_limit]
+            rows = conn.execute("SELECT * FROM paper_chunks WHERE " + " AND ".join(filters), params).fetchall()
+            if rows:
+                cjk_phrases = [run for run in cjk_runs if len(run) >= 2]
+                q_bigrams = list(dict.fromkeys(_cjk_bigrams(lowered_query)))
+                q_terms = list(dict.fromkeys([*latin_tokens, *q_bigrams]))
+                q_cjk_chars = list(dict.fromkeys(re.findall(r"[\u3400-\u9fff\uf900-\ufaff]", lowered_query)))
+                n_docs = len(rows)
+                doc_term_freqs: list[dict[str, int]] = []
+                doc_lengths: list[int] = []
+                df: dict[str, int] = {}
+                q_term_set = set(q_terms)
+                for row in rows:
+                    terms = _literature_search_terms(row["text"])
+                    doc_lengths.append(max(1, len(terms)))
+                    tf_map: dict[str, int] = {}
+                    for term in terms:
+                        if term in q_term_set:
+                            tf_map[term] = tf_map.get(term, 0) + 1
+                    for term in tf_map:
+                        df[term] = df.get(term, 0) + 1
+                    doc_term_freqs.append(tf_map)
+                avgdl = sum(doc_lengths) / max(1, n_docs)
+                k1, b = 1.5, 0.75
+
+                for row, tf_map, doc_len in zip(rows, doc_term_freqs, doc_lengths):
+                    text_lower = str(row["text"] or "").casefold()
+                    bm25_score = 0.0
+                    for term, tf in tf_map.items():
+                        doc_freq = df.get(term, 0)
+                        idf = math.log(((n_docs - doc_freq + 0.5) / (doc_freq + 0.5)) + 1.0)
+                        bm25_score += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * doc_len / max(1.0, avgdl)))
+
+                    phrase_boost = 0.0
+                    if len(lowered_query) >= 2 and lowered_query in text_lower:
+                        phrase_boost += 6.0
+                    for phrase in cjk_phrases:
+                        cnt = text_lower.count(phrase)
+                        if cnt > 0:
+                            phrase_boost += 4.0 * (1.0 + math.log1p(cnt))
+
+                    total_score = bm25_score + phrase_boost
+                    if total_score > 0.0:
+                        item = _chunk_dict(row)
+                        if item is not None:
+                            item["score"] = round(float(total_score), 6)
+                            py_hits[str(item["id"])] = item
+
+                # Single-character CJK fallback only when no phrase/bigram/latin match was found
+                if not py_hits and not fts_hits and q_cjk_chars:
+                    q_char_set = set(q_cjk_chars)
+                    for row in rows:
+                        text_chars = set(re.findall(r"[\u3400-\u9fff\uf900-\ufaff]", str(row["text"] or "")))
+                        overlap = len(q_char_set & text_chars)
+                        if overlap:
+                            item = _chunk_dict(row)
+                            if item is not None:
+                                item["score"] = round(overlap / max(1, len(q_char_set)), 6)
+                                py_hits[str(item["id"])] = item
+
+        if not py_hits:
+            fused = list(fts_hits.values())
+        elif not fts_hits:
+            fused = list(py_hits.values())
+        else:
+            merged: dict[str, dict[str, Any]] = {}
+            for cid, item in fts_hits.items():
+                merged[cid] = dict(item)
+            for cid, item in py_hits.items():
+                if cid in merged:
+                    merged[cid]["score"] = round(float(merged[cid]["score"]) + float(item["score"]), 6)
+                else:
+                    merged[cid] = dict(item)
+            fused = list(merged.values())
+
+        fused.sort(
+            key=lambda item: (
+                float(item.get("score") or 0.0),
+                1 if item.get("source_scope") == "fulltext" else 0,
+                -int(item.get("page_number") or 0),
+            ),
+            reverse=True,
+        )
+        return fused[:safe_limit]
 
 
 def save_literature_matrix(project_id: str, title: str, columns: list[Any], rows: list[Any], verification_summary: dict[str, Any], extraction_mode: str) -> dict[str, Any]:
@@ -4504,6 +4665,8 @@ _HYPOTHESIS_STATUSES = {
     "testing",
     "promoted",
     "validated",
+    "falsified",
+    "inconclusive",
     "rejected",
     "archived",
 }
