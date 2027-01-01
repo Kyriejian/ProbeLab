@@ -22,6 +22,7 @@ import {
   History,
   Lightbulb,
   Loader2,
+  MessageSquare,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -68,6 +69,7 @@ interface ProjectHubProps {
   activeProjectId: string;
   venues: VenueItem[];
   config: PublicConfig | null;
+  labsEnabled?: boolean;
   onSelectProject: (projectId: string) => void;
   onCreateProject: () => void;
   onNavigateView: (view: AppView) => void;
@@ -223,6 +225,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   activeProjectId,
   venues,
   config,
+  labsEnabled: labsEnabledProp,
   onSelectProject,
   onCreateProject,
   onNavigateView,
@@ -235,12 +238,66 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   onShowToast,
 }) => {
   const { confirm } = useDialog();
+  const [storedLabs, setStoredLabs] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem('probelab_experimental_labs') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    const syncLabs = (e?: Event) => {
+      if (e && 'detail' in e && typeof (e as CustomEvent).detail === 'boolean') {
+        setStoredLabs((e as CustomEvent<boolean>).detail);
+        return;
+      }
+      try {
+        setStoredLabs(window.localStorage.getItem('probelab_experimental_labs') === 'true');
+      } catch {
+        setStoredLabs(false);
+      }
+    };
+    window.addEventListener('storage', syncLabs);
+    window.addEventListener('probelab-labs-change', syncLabs);
+    return () => {
+      window.removeEventListener('storage', syncLabs);
+      window.removeEventListener('probelab-labs-change', syncLabs);
+    };
+  }, []);
+  const effectiveLabsEnabled = labsEnabledProp ?? storedLabs;
+
   const [pipeline, setPipeline] = useState<ProjectPipelineState | null>(null);
   const [loading, setLoading] = useState(true);
   const [pipelineError, setPipelineError] = useState('');
   const [selectedStageId, setSelectedStageId] = useState<PipelineStage['id']>('ideation');
-  const [hubTab, setHubTab] = useState<'pipeline' | 'knowledge' | 'settings'>('pipeline');
+  // Default landing tab: Knowledge & Evidence ledger (never an empty 01 Brainstorm pipeline dead-end)
+  const [hubTab, setHubTab] = useState<'pipeline' | 'knowledge' | 'settings'>('knowledge');
   const [isNarrow, setIsNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 768 : false));
+  const [cardMenuId, setCardMenuId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!cardMenuId) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest(`[data-card-menu="${cardMenuId}"]`)) return;
+      setCardMenuId(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCardMenuId(null);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [cardMenuId]);
+
+  useEffect(() => {
+    if (!effectiveLabsEnabled && ctxTarget === 'brainstorm') {
+      setCtxTarget('chat');
+    }
+  }, [effectiveLabsEnabled]);
 
   useEffect(() => {
     const onResize = () => setIsNarrow(window.innerWidth < 768);
@@ -794,8 +851,37 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
     }
   };
 
+  const openLibraryGaps = useCallback(() => {
+    try {
+      window.sessionStorage.setItem('probelab_library_pending_subview', 'gaps');
+    } catch {
+      // ignore storage issues
+    }
+    onNavigateView('library');
+  }, [onNavigateView]);
+
+  const handleSendCardToChat = useCallback(
+    (card: KnowledgeCard) => {
+      const prompt = `基于项目知识卡「${card.title}」继续深入研究：${card.summary || ''}${
+        card.avoid_rule ? `\n必须规避：${card.avoid_rule}` : ''
+      }`;
+      try {
+        void navigator.clipboard?.writeText(prompt).catch(() => {});
+      } catch {
+        // ignore clipboard errors
+      }
+      onNavigateView('focused');
+      onShowToast('已切换至研究对话，知识卡要点已复制到剪贴板，可直接粘贴提问');
+    },
+    [onNavigateView, onShowToast],
+  );
+
   const handleJumpStage = (stage: PipelineStage) => {
     if (stage.id === 'ideation') {
+      if (!effectiveLabsEnabled) {
+        openLibraryGaps();
+        return;
+      }
       if (stage.artifacts[0]?.kind === 'brainstorm') {
         onOpenBrainstormSession(stage.artifacts[0].id);
       } else if (pipeline?.goal) {
@@ -804,9 +890,17 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
         onNavigateView('brainstorm');
       }
     } else if (stage.id === 'literature') {
-      onStartLiteratureSearch(pipeline?.goal || pipeline?.project.name || '');
+      if (!effectiveLabsEnabled) {
+        onNavigateView('library');
+      } else {
+        onStartLiteratureSearch(pipeline?.goal || pipeline?.project.name || '');
+      }
     } else if (stage.id === 'experiments') {
-      onNavigateView('auto_discovery');
+      if (!effectiveLabsEnabled) {
+        onNavigateView('replication');
+      } else {
+        onNavigateView('auto_discovery');
+      }
     } else if (stage.id === 'figures') {
       const firstFig = stage.artifacts[0];
       onOpenPaperTarget({ paperId: firstFig?.paper_id, tab: 'figures', figureId: firstFig?.id });
@@ -831,8 +925,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
 
   const hubTabOptions = useMemo(
     () => [
-      { value: 'pipeline' as const, label: '全流程管道' },
       { value: 'knowledge' as const, label: '知识与证据', count: knowledgeTotalCount },
+      { value: 'pipeline' as const, label: '全流程管道' },
       { value: 'settings' as const, label: '项目设定' },
     ],
     [knowledgeTotalCount],
@@ -1055,13 +1149,20 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
               <SegmentedControl<'chat' | 'brainstorm' | 'paper'>
                 size="sm"
                 ariaLabel="预览注入目标"
-                value={ctxTarget}
+                value={effectiveLabsEnabled ? ctxTarget : ctxTarget === 'brainstorm' ? 'chat' : ctxTarget}
                 onChange={setCtxTarget}
-                options={[
-                  { value: 'chat', label: '对话 / CLI' },
-                  { value: 'brainstorm', label: '头脑风暴' },
-                  { value: 'paper', label: '论文工坊' },
-                ]}
+                options={
+                  effectiveLabsEnabled
+                    ? [
+                        { value: 'chat', label: '对话 / CLI' },
+                        { value: 'brainstorm', label: '头脑风暴' },
+                        { value: 'paper', label: '论文工坊' },
+                      ]
+                    : [
+                        { value: 'chat', label: '研究对话' },
+                        { value: 'paper', label: '论文工坊' },
+                      ]
+                }
               />
               {ctxPreview && (
                 <span className="text-[12px] font-mono dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
@@ -1274,16 +1375,23 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
 
                     <button
                       type="button"
+                      data-testid="pipeline-stage-jump-btn"
                       onClick={() => handleJumpStage(selectedStage)}
                       className="dl-btn dl-btn-primary dl-btn-sm shrink-0"
                     >
                       <span>
                         {selectedStage.id === 'ideation'
-                          ? '进入头脑风暴'
+                          ? effectiveLabsEnabled
+                            ? '进入头脑风暴'
+                            : '前往空白与创新查新'
                           : selectedStage.id === 'literature'
-                            ? '发起文献检索'
+                            ? effectiveLabsEnabled
+                              ? '发起文献检索'
+                              : '打开项目文献库'
                             : selectedStage.id === 'experiments'
-                              ? '打开自主探索'
+                              ? effectiveLabsEnabled
+                                ? '打开自主探索'
+                                : '前往文献复现'
                               : selectedStage.id === 'figures'
                                 ? '打开科研图件库'
                                 : '进入论文工坊'}
@@ -1381,7 +1489,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                                 if (art.kind === 'conversation') {
                                   onOpenConversation(art.id);
                                 } else if (art.kind === 'brainstorm') {
-                                  onOpenBrainstormSession(art.id);
+                                  if (effectiveLabsEnabled) onOpenBrainstormSession(art.id);
+                                  else openLibraryGaps();
                                 } else if (art.kind === 'figure') {
                                   onOpenPaperTarget({ paperId: art.paper_id, tab: 'figures', figureId: art.id });
                                 } else if (art.kind === 'paper') {
@@ -1638,6 +1747,33 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
           <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5">
             <div className="max-w-[1240px] mx-auto space-y-4 pb-10 min-w-0">
               <section ref={knowledgeSectionRef} className="space-y-3.5">
+                {/* Prominent restrained pending-candidate callout strip when candidates await human review */}
+                {(summary?.candidate_total ?? 0) > 0 && knowledgeFilter !== 'candidate' && (
+                  <div
+                    data-testid="pending-candidates-banner"
+                    className="dl-status-warn rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Clock className="h-4 w-4 shrink-0" />
+                      <span>
+                        当前有 <strong className="font-mono dl-tabular">{summary?.candidate_total}</strong> 条待审候选结论等待人工复核，确认后才会纳入项目知识注入。
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="jump-to-candidates-btn"
+                      onClick={() => {
+                        setKnowledgeFilter('candidate');
+                        setPinnedOnly(false);
+                      }}
+                      className="dl-btn dl-btn-outline dl-btn-sm shrink-0"
+                    >
+                      <span>前往待审候选</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 <FilterBar
                   search={searchQuery}
                   onSearchChange={setSearchQuery}
@@ -2356,60 +2492,50 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                       )}
                     </div>
 
-                    {/* Card Footer: Source Provenance + Jumpable Link + Guarded Actions */}
+                    {/* Card Footer: Source Provenance + Jumpable Link + Streamlined Actions (2 Primary + More Menu) */}
                     <div
-                      className="pt-2.5 border-t space-y-2 text-[12px]"
-                      style={{ borderColor: 'var(--dl-border)' }}
+                      className="pt-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-[12px]"
+                      style={{ borderColor: 'var(--dl-border-soft)' }}
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2 min-w-0">
-                          <span className="truncate max-w-[220px]" style={{ color: 'var(--dl-text-muted)' }}>
-                            {card.source_label || card.source_type} · {formatTs(card.updated_at)}
-                          </span>
-                          {card.source_nav?.can_jump ? (
-                            <button
-                              type="button"
-                              onClick={() => handleJumpCardSource(card)}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11.5px] font-medium hover:bg-[var(--dl-hover)] transition"
-                              style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-accent)' }}
-                            >
-                              <ExternalLink className="h-3 w-3 shrink-0" />
-                              <span>{card.source_nav.label || '回看来源'}</span>
-                            </button>
-                          ) : card.source_nav?.reason ? (
-                            <span
-                              className="text-[11.5px] break-words"
-                              style={{ color: 'var(--dl-text-muted)' }}
-                              title={card.source_nav.reason}
-                            >
-                              （{card.source_nav.reason}）
-                            </span>
-                          ) : null}
-                        </div>
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="truncate max-w-[200px]" style={{ color: 'var(--dl-text-muted)' }}>
+                          {card.source_label || card.source_type} · {formatTs(card.updated_at)}
+                        </span>
+                        {card.source_nav?.can_jump && (
+                          <button
+                            type="button"
+                            onClick={() => handleJumpCardSource(card)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11.5px] font-medium hover:bg-[var(--dl-hover)] transition"
+                            style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-accent)' }}
+                          >
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                            <span>{card.source_nav.label || '回看来源'}</span>
+                          </button>
+                        )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {actions.can_confirm && (
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {actions.can_confirm && (isCandidate || isRejected) && (
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleOpenReviewComposer(card, 'confirm')}
-                            className="dl-status-ok px-2.5 py-1 rounded-lg border transition hover:opacity-90 inline-flex items-center gap-1 font-medium disabled:opacity-45"
+                            className="dl-btn dl-btn-sm dl-status-ok border"
                           >
                             <UserCheck className="h-3.5 w-3.5" />
                             <span>{isRejected ? '重新确认' : '人工确认'}</span>
                           </button>
                         )}
 
-                        {actions.can_reject && (
+                        {actions.can_reject && isCandidate && (
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleOpenReviewComposer(card, 'reject')}
-                            className="dl-status-err px-2.5 py-1 rounded-lg border transition hover:opacity-90 inline-flex items-center gap-1 font-medium disabled:opacity-45"
+                            className="dl-btn dl-btn-sm dl-status-err border"
                           >
                             <XCircle className="h-3.5 w-3.5" />
-                            <span>{card.status === 'active' ? '撤销驳回' : '驳回'}</span>
+                            <span>驳回</span>
                           </button>
                         )}
 
@@ -2418,69 +2544,11 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleStartEditCard(card)}
-                            className="px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)] transition inline-flex items-center gap-1 disabled:opacity-45"
-                            style={{ color: 'var(--dl-text-secondary)' }}
+                            className="dl-btn dl-btn-sm dl-btn-ghost"
                             title="编辑知识卡"
                           >
                             <Pencil className="h-3.5 w-3.5" />
                             <span>编辑</span>
-                          </button>
-                        )}
-
-                        {actions.can_pin && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handlePinCard(card)}
-                            className="px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)] transition inline-flex items-center gap-1 disabled:opacity-45"
-                            style={{ color: card.pinned ? 'var(--dl-accent)' : 'var(--dl-text-secondary)' }}
-                            title={card.pinned ? '取消置顶' : '置顶优先注入'}
-                          >
-                            <Pin className="h-3.5 w-3.5" />
-                            <span>{card.pinned ? '已置顶' : '置顶'}</span>
-                          </button>
-                        )}
-
-                        {card.status === 'active' && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onSendToBrainstorm(
-                                  `基于项目知识卡「${card.title}」延伸探索：${card.summary}${
-                                    card.avoid_rule ? `\n必须规避：${card.avoid_rule}` : ''
-                                  }`,
-                                )
-                              }
-                              className="px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)] transition inline-flex items-center gap-1"
-                              style={{ color: 'var(--dl-text-secondary)' }}
-                            >
-                              <Lightbulb className="h-3.5 w-3.5" />
-                              <span>头脑风暴</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onSendToPaper(`${card.title}：${card.summary}`)}
-                              className="px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)] transition inline-flex items-center gap-1"
-                              style={{ color: 'var(--dl-text-secondary)' }}
-                            >
-                              <BookOpen className="h-3.5 w-3.5" />
-                              <span>论文引用</span>
-                            </button>
-                          </>
-                        )}
-
-                        {actions.can_archive && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleToggleArchiveCard(card)}
-                            className="px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)] transition inline-flex items-center gap-1 disabled:opacity-45"
-                            style={{ color: 'var(--dl-text-secondary)' }}
-                            title="标记为已替代/归档"
-                          >
-                            <Archive className="h-3.5 w-3.5" />
-                            <span>归档</span>
                           </button>
                         )}
 
@@ -2489,8 +2557,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handleToggleArchiveCard(card)}
-                            className="px-2 py-1 rounded-lg hover:bg-[var(--dl-hover)] transition inline-flex items-center gap-1 disabled:opacity-45"
-                            style={{ color: 'var(--dl-text-secondary)' }}
+                            className="dl-btn dl-btn-sm dl-btn-outline"
                             title="恢复为活跃记忆"
                           >
                             <RotateCcw className="h-3.5 w-3.5" />
@@ -2498,17 +2565,138 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                           </button>
                         )}
 
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleDeleteCard(card)}
-                          className="p-1 rounded-lg hover:bg-[var(--dl-status-err-bg)] hover:text-[var(--dl-status-err)] transition disabled:opacity-45 ml-auto"
-                          style={{ color: 'var(--dl-text-muted)' }}
-                          title="删除知识卡"
-                          aria-label={`删除知识卡 ${card.title}`}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {card.status === 'active' && (
+                          <button
+                            type="button"
+                            onClick={() => handleSendCardToChat(card)}
+                            className="dl-btn dl-btn-sm dl-btn-outline"
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" />
+                            <span>带入研究对话</span>
+                          </button>
+                        )}
+
+                        {/* Compact overflow menu for Pin / Paper Quote / Archive / Reject / Delete */}
+                        <div className="relative" data-card-menu={card.id}>
+                          <button
+                            type="button"
+                            aria-label={`更多操作：${card.title}`}
+                            aria-haspopup="menu"
+                            aria-expanded={cardMenuId === card.id}
+                            disabled={isBusy}
+                            onClick={() => setCardMenuId((cur) => (cur === card.id ? null : card.id))}
+                            className="dl-btn dl-btn-sm dl-btn-ghost !px-1.5"
+                          >
+                            <MoreHorizontal className="h-4 w-4" />
+                          </button>
+
+                          {cardMenuId === card.id && (
+                            <div
+                              role="menu"
+                              className="dl-popover absolute right-0 bottom-full mb-1.5 w-44 rounded-lg p-1 z-40 space-y-0.5"
+                            >
+                              {actions.can_pin && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setCardMenuId(null);
+                                    void handlePinCard(card);
+                                  }}
+                                  className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12px] text-left hover:bg-[var(--dl-hover)]"
+                                  style={{ color: 'var(--dl-text)' }}
+                                >
+                                  <Pin className="h-3.5 w-3.5 opacity-75" />
+                                  <span>{card.pinned ? '取消置顶' : '置顶优先注入'}</span>
+                                </button>
+                              )}
+
+                              {card.status === 'active' && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setCardMenuId(null);
+                                    onSendToPaper(`${card.title}：${card.summary}`);
+                                  }}
+                                  className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12px] text-left hover:bg-[var(--dl-hover)]"
+                                  style={{ color: 'var(--dl-text)' }}
+                                >
+                                  <BookOpen className="h-3.5 w-3.5 opacity-75" />
+                                  <span>带入论文引用</span>
+                                </button>
+                              )}
+
+                              {card.status === 'active' && effectiveLabsEnabled && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setCardMenuId(null);
+                                    onSendToBrainstorm(
+                                      `基于项目知识卡「${card.title}」延伸探索：${card.summary}${
+                                        card.avoid_rule ? `\n必须规避：${card.avoid_rule}` : ''
+                                      }`,
+                                    );
+                                  }}
+                                  className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12px] text-left hover:bg-[var(--dl-hover)]"
+                                  style={{ color: 'var(--dl-text)' }}
+                                >
+                                  <Lightbulb className="h-3.5 w-3.5 opacity-75" />
+                                  <span>带入头脑风暴</span>
+                                </button>
+                              )}
+
+                              {actions.can_reject && !isCandidate && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setCardMenuId(null);
+                                    handleOpenReviewComposer(card, 'reject');
+                                  }}
+                                  className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12px] text-left hover:bg-[var(--dl-hover)]"
+                                  style={{ color: 'var(--dl-status-err)' }}
+                                >
+                                  <XCircle className="h-3.5 w-3.5" />
+                                  <span>撤销驳回</span>
+                                </button>
+                              )}
+
+                              {actions.can_archive && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setCardMenuId(null);
+                                    void handleToggleArchiveCard(card);
+                                  }}
+                                  className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12px] text-left hover:bg-[var(--dl-hover)]"
+                                  style={{ color: 'var(--dl-text)' }}
+                                >
+                                  <Archive className="h-3.5 w-3.5 opacity-75" />
+                                  <span>归档（不再注入）</span>
+                                </button>
+                              )}
+
+                              <div className="my-1 border-t" style={{ borderColor: 'var(--dl-border-soft)' }} />
+
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setCardMenuId(null);
+                                  void handleDeleteCard(card);
+                                }}
+                                className="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12px] text-left hover:bg-[var(--dl-status-err-bg)]"
+                                style={{ color: 'var(--dl-status-err)' }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>删除知识卡</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </article>

@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowRight,
   ArrowUp,
+  BookMarked,
   BookOpen,
   Calendar,
   Check,
@@ -11,12 +13,12 @@ import {
   Copy,
   Download,
   Eye,
-  FileCode2,
   FileSpreadsheet,
   FileText,
   Image as ImageIcon,
   Layers,
   Loader2,
+  Maximize2,
   Play,
   Plus,
   RefreshCw,
@@ -30,7 +32,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import { EmptyState, SegmentedControl, WorkspaceHeaderSlot, useDialog } from '../components/ui';
 import type {
   BibVerificationEntry,
@@ -68,6 +70,205 @@ interface Props {
 }
 
 type StudioTab = 'setup' | 'figures' | 'write' | 'audit';
+type FigureInspectorTab = 'caption' | 'vision_csv' | 'latex';
+
+const PEER_SCORE_LABELS: Record<string, string> = {
+  novelty: '创新性',
+  originality: '创新性',
+  rigor: '严谨性',
+  soundness: '严谨性',
+  methodology: '严谨性',
+  evidence: '证据充分度',
+  evidence_sufficiency: '证据充分度',
+  experiments: '证据充分度',
+  clarity: '表达清晰度',
+  presentation: '表达清晰度',
+  writing: '表达清晰度',
+  impact: '学术影响力',
+  significance: '学术影响力',
+  overall: '综合评分',
+};
+
+function formatScoreLabel(key: string): string {
+  const k = String(key || '').trim().toLowerCase();
+  return PEER_SCORE_LABELS[k] || key;
+}
+
+function formatScoreValue(val: unknown): string {
+  const n = Number(val);
+  return Number.isFinite(n) ? n.toFixed(1) : '—';
+}
+
+function findLineForToken(text: string, token: string): number {
+  if (!text || !token) return 1;
+  const lines = text.split('\n');
+  const idx = lines.findIndex((ln) => ln.includes(token));
+  return idx >= 0 ? idx + 1 : 1;
+}
+
+const EDITOR_LINE_HEIGHT = 22;
+
+interface LineNumberedEditorProps {
+  value: string;
+  onChange: (next: string) => void;
+  textareaRef?: React.MutableRefObject<HTMLTextAreaElement | null>;
+  placeholder?: string;
+  highlightedLine?: number | null;
+  onClearHighlight?: () => void;
+  ariaLabel: string;
+  testId?: string;
+}
+
+const LineNumberedEditor: React.FC<LineNumberedEditorProps> = ({
+  value,
+  onChange,
+  textareaRef,
+  placeholder,
+  highlightedLine,
+  onClearHighlight,
+  ariaLabel,
+  testId,
+}) => {
+  const internalRef = useRef<HTMLTextAreaElement | null>(null);
+  const gutterRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [cursorLine, setCursorLine] = useState<number>(1);
+
+  const setRefs = useCallback(
+    (el: HTMLTextAreaElement | null) => {
+      internalRef.current = el;
+      if (textareaRef) textareaRef.current = el;
+    },
+    [textareaRef],
+  );
+
+  const lineCount = useMemo(() => Math.max(1, (value || '').split('\n').length), [value]);
+  const linesArr = useMemo(() => Array.from({ length: lineCount }, (_, i) => i + 1), [lineCount]);
+
+  const updateCursorLine = useCallback(() => {
+    const el = internalRef.current;
+    if (!el) return;
+    const pos = el.selectionStart ?? 0;
+    const ln = el.value.slice(0, pos).split('\n').length;
+    setCursorLine(ln);
+  }, []);
+
+  useEffect(() => {
+    if (!highlightedLine || highlightedLine < 1) return;
+    const el = internalRef.current;
+    if (!el) return;
+    const lines = (value || '').split('\n');
+    const clampedLine = Math.min(highlightedLine, Math.max(1, lines.length));
+    let charStart = 0;
+    for (let i = 0; i < clampedLine - 1; i++) {
+      charStart += lines[i].length + 1;
+    }
+    const charEnd = charStart + (lines[clampedLine - 1]?.length || 0);
+    const targetScroll = Math.max(0, (clampedLine - 6) * EDITOR_LINE_HEIGHT);
+    el.focus();
+    el.setSelectionRange(charStart, charEnd);
+    el.scrollTop = targetScroll;
+    if (gutterRef.current) gutterRef.current.scrollTop = targetScroll;
+    setScrollTop(targetScroll);
+    setCursorLine(clampedLine);
+  }, [highlightedLine]);
+
+  const handleScroll = (e: React.UIEvent<HTMLTextAreaElement>) => {
+    const top = e.currentTarget.scrollTop;
+    setScrollTop(top);
+    if (gutterRef.current) gutterRef.current.scrollTop = top;
+  };
+
+  const activeHighlightLine = highlightedLine && highlightedLine >= 1 ? highlightedLine : null;
+  const highlightTopPx = activeHighlightLine ? 16 + (activeHighlightLine - 1) * EDITOR_LINE_HEIGHT - scrollTop : -999;
+
+  return (
+    <div
+      data-testid={testId}
+      className="relative flex w-full h-[540px] min-h-[420px] overflow-hidden"
+      style={{ background: 'var(--dl-bg)' }}
+    >
+      {/* Synced Line-Number Gutter */}
+      <div
+        ref={gutterRef}
+        aria-hidden="true"
+        className="w-[48px] shrink-0 overflow-hidden select-none border-r py-4 text-right font-mono text-[12px] dl-tabular"
+        style={{
+          background: 'var(--dl-wash-bg)',
+          borderColor: 'var(--dl-border-soft)',
+          color: 'var(--dl-text-muted)',
+        }}
+      >
+        {linesArr.map((ln) => {
+          const isTarget = activeHighlightLine === ln;
+          const isCursor = cursorLine === ln;
+          return (
+            <div
+              key={ln}
+              className="pr-2.5"
+              style={{
+                height: `${EDITOR_LINE_HEIGHT}px`,
+                lineHeight: `${EDITOR_LINE_HEIGHT}px`,
+                backgroundColor: isTarget
+                  ? 'var(--dl-status-warn-bg)'
+                  : isCursor
+                    ? 'var(--dl-hover)'
+                    : 'transparent',
+                color: isTarget
+                  ? 'var(--dl-status-warn)'
+                  : isCursor
+                    ? 'var(--dl-text)'
+                    : 'var(--dl-text-muted)',
+                fontWeight: isTarget || isCursor ? 600 : 400,
+              }}
+            >
+              {ln}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Code Textarea with Synced Highlight Band */}
+      <div className="relative flex-1 min-w-0 h-full overflow-hidden">
+        {activeHighlightLine && highlightTopPx >= -EDITOR_LINE_HEIGHT && highlightTopPx <= 600 && (
+          <div
+            aria-hidden="true"
+            data-testid="editor-highlighted-line-band"
+            className="pointer-events-none absolute left-0 right-0 border-y"
+            style={{
+              top: `${highlightTopPx}px`,
+              height: `${EDITOR_LINE_HEIGHT}px`,
+              backgroundColor: 'var(--dl-status-warn-bg)',
+              borderColor: 'var(--dl-status-warn-border)',
+              opacity: 0.65,
+            }}
+          />
+        )}
+        <textarea
+          ref={setRefs}
+          aria-label={ariaLabel}
+          value={value}
+          onChange={(e) => {
+            onChange(e.target.value);
+            if (activeHighlightLine && onClearHighlight) onClearHighlight();
+            updateCursorLine();
+          }}
+          onClick={updateCursorLine}
+          onKeyUp={updateCursorLine}
+          onScroll={handleScroll}
+          spellCheck={false}
+          wrap="off"
+          placeholder={placeholder}
+          className="dl-input-bare relative z-10 w-full h-full py-4 px-3.5 font-mono text-[12.5px] outline-none resize-none overflow-auto bg-transparent"
+          style={{
+            color: 'var(--dl-text)',
+            lineHeight: `${EDITOR_LINE_HEIGHT}px`,
+          }}
+        />
+      </div>
+    </div>
+  );
+};
 
 /** Brace-balanced BibTeX entry replacer (immune to nested {{...}}, indentation, or single-line blocks). */
 function replaceBibEntry(bibText: string, key: string, replacement: string): string {
@@ -167,17 +368,23 @@ export const PaperStudio: React.FC<Props> = ({
   } | null>(null);
   const [savingFig, setSavingFig] = useState(false);
   const [dragOverFig, setDragOverFig] = useState(false);
+  const [figSubTab, setFigSubTab] = useState<FigureInspectorTab>('caption');
+  const [lightboxFigure, setLightboxFigure] = useState<PaperFigure | null>(null);
 
   // ---- Joint LaTeX Writer State ----
   const [editorDoc, setEditorDoc] = useState<'tex' | 'bib'>('tex');
   const [texDraft, setTexDraft] = useState('');
   const [bibDraft, setBibDraft] = useState('');
+  const [highlightedTexLine, setHighlightedTexLine] = useState<number | null>(null);
+  const [jumpLineNote, setJumpLineNote] = useState('');
   const [writerModelId, setWriterModelId] = useState('primary');
   const [writerInstr, setWriterInstr] = useState('');
   const [drafting, setDrafting] = useState<string | null>(null);
   const [savingPaper, setSavingPaper] = useState(false);
   const [compiling, setCompiling] = useState(false);
   const [compileResult, setCompileResult] = useState<PaperCompileResult | null>(null);
+  const [importingLibBib, setImportingLibBib] = useState(false);
+  const [exportingDocx, setExportingDocx] = useState(false);
   const [bibSearchQ, setBibSearchQ] = useState('');
   const [bibSearching, setBibSearching] = useState(false);
   const [bibHits, setBibHits] = useState<PaperBibSearchHit[]>([]);
@@ -648,6 +855,64 @@ export const PaperStudio: React.FC<Props> = ({
     }
   };
 
+  const handleImportLibraryBib = async () => {
+    if (!activePaper || importingLibBib) return;
+    setImportingLibBib(true);
+    try {
+      await api.updatePaper(activePaper.id, { manuscript_tex: texDraft, references_bib: bibDraft });
+      const res = await api.importPaperBibFromLibrary(activePaper.id, {});
+      if (res?.references_bib != null) {
+        setBibDraft(res.references_bib);
+      }
+      if (res?.paper) {
+        setActivePaper(res.paper);
+      }
+      setEditorDoc('bib');
+      onShowToast(
+        res?.message ||
+          `已从项目文献库导入 ${res?.imported ?? 0} 条 BibTeX（当前共 ${res?.total_entries ?? 0} 条）`,
+      );
+    } catch (err: any) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 405 || err.status === 501)) {
+        onShowToast('当前后端版本尚未启用「从文献库导入 BibTeX」接口，可在文献库导出 .bib 后粘贴至 references.bib。');
+      } else {
+        onShowToast(err?.message || '从文献库导入 BibTeX 失败');
+      }
+    } finally {
+      setImportingLibBib(false);
+    }
+  };
+
+  const handleExportDocx = async () => {
+    if (!activePaper || exportingDocx) return;
+    setExportingDocx(true);
+    try {
+      await api.updatePaper(activePaper.id, { manuscript_tex: texDraft, references_bib: bibDraft });
+      const res = await api.exportPaperDocx(activePaper.id, activePaper.title.slice(0, 40) || 'manuscript');
+      onShowToast(`已导出 Word 文档：${res.filename}`);
+    } catch (err: any) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 405 || err.status === 501)) {
+        onShowToast('当前后端尚未启用 LaTeX 转 Word (.docx) 转换接口，暂不导出原始 LaTeX 源码；可先下载投稿包 (ZIP)。');
+      } else {
+        onShowToast(err?.message || 'Word (.docx) 导出失败');
+      }
+    } finally {
+      setExportingDocx(false);
+    }
+  };
+
+  const jumpToTexLine = useCallback((line: number, note?: string) => {
+    const safeLine = Math.max(1, Math.floor(Number(line) || 1));
+    setEditorDoc('tex');
+    setTab('write');
+    // Force re-trigger even when jumping to the same line twice
+    setHighlightedTexLine(null);
+    setJumpLineNote(note || `已定位至 main.tex 第 L${safeLine} 行`);
+    window.requestAnimationFrame(() => {
+      setHighlightedTexLine(safeLine);
+    });
+  }, []);
+
   const handleSearchBib = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activePaper || !bibSearchQ.trim()) return;
@@ -808,6 +1073,70 @@ export const PaperStudio: React.FC<Props> = ({
   const reviewDet = activePaper?.review_report?.deterministic;
   const peerReview = activePaper?.review_report?.peer_review;
   const bibReport = activePaper?.bib_report;
+
+  // Defensive P0 normalizers: partial/legacy review_report or bib_report must NEVER crash to white screen
+  const detReadinessScore =
+    typeof reviewDet?.readiness_score === 'number' && Number.isFinite(reviewDet.readiness_score)
+      ? reviewDet.readiness_score
+      : null;
+  const detGroundTruthCount =
+    typeof reviewDet?.ground_truth_count === 'number' && Number.isFinite(reviewDet.ground_truth_count)
+      ? reviewDet.ground_truth_count
+      : 0;
+  const detStatIssues = Array.isArray(reviewDet?.stat_sanity_issues) ? reviewDet.stat_sanity_issues : [];
+  const detUngroundedNums = useMemo(() => {
+    if (Array.isArray(reviewDet?.ungrounded_numbers) && reviewDet.ungrounded_numbers.length > 0) {
+      return reviewDet.ungrounded_numbers;
+    }
+    if (Array.isArray(reviewDet?.numeric_alerts) && reviewDet.numeric_alerts.length > 0) {
+      return reviewDet.numeric_alerts.map((a) => ({
+        line: typeof a.line === 'number' ? a.line : 1,
+        value: String(a.value ?? ''),
+        excerpt: String(a.excerpt ?? a.message ?? ''),
+        reason: String(a.reason ?? a.message ?? ''),
+      }));
+    }
+    return [];
+  }, [reviewDet]);
+  const detDanglingFigRefs = Array.isArray(reviewDet?.dangling_fig_refs) ? reviewDet.dangling_fig_refs : [];
+  const detUnreferencedFigs = Array.isArray(reviewDet?.unreferenced_figs) ? reviewDet.unreferenced_figs : [];
+  const detDanglingCites = Array.isArray(reviewDet?.dangling_cites) ? reviewDet.dangling_cites : [];
+  const detLayoutIssues = Array.isArray(reviewDet?.layout_issues) ? reviewDet.layout_issues : [];
+  const peerScoresEntries = useMemo(() => {
+    if (!peerReview?.scores || typeof peerReview.scores !== 'object') return [];
+    return Object.entries(peerReview.scores);
+  }, [peerReview]);
+  const peerMajorIssues = Array.isArray(peerReview?.major_issues) ? peerReview.major_issues : [];
+  const peerMinorIssues = Array.isArray(peerReview?.minor_issues) ? peerReview.minor_issues : [];
+  const bibEntries = Array.isArray(bibReport?.entries) ? bibReport.entries : [];
+  const bibMissingInBib = Array.isArray(bibReport?.missing_in_bib) ? bibReport.missing_in_bib : [];
+  const bibCounts = useMemo(() => {
+    if (bibReport?.counts && typeof bibReport.counts === 'object') {
+      return {
+        verified: Number(bibReport.counts.verified ?? 0),
+        mismatch: Number(bibReport.counts.mismatch ?? 0),
+        retracted: Number(bibReport.counts.retracted ?? 0),
+        fabricated: Number(bibReport.counts.fabricated ?? 0),
+      };
+    }
+    if (bibEntries.length === 0 && bibMissingInBib.length === 0) return null;
+    return {
+      verified: bibEntries.filter((e) => e?.status === 'verified').length,
+      mismatch: bibEntries.filter((e) => e?.status === 'mismatch').length,
+      retracted: bibEntries.filter((e) => e?.status === 'retracted').length,
+      fabricated: bibEntries.filter((e) => e?.status !== 'verified' && e?.status !== 'mismatch' && e?.status !== 'retracted').length,
+    };
+  }, [bibReport, bibEntries, bibMissingInBib.length]);
+  const hasReviewReport = Boolean(reviewDet || peerReview);
+
+  useEffect(() => {
+    if (!lightboxFigure) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxFigure(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxFigure]);
   const bibKeysInDraft = useMemo(() => {
     const out: string[] = [];
     const re = /@[A-Za-z]+\s*\{\s*([^,\s]+)\s*,/g;
@@ -885,15 +1214,6 @@ export const PaperStudio: React.FC<Props> = ({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setShowAddVenue(true)}
-                className="dl-btn dl-btn-sm dl-btn-outline shrink-0"
-                title="添加自定义会议或期刊模板"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>自定义会议/期刊</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => {
                   setCreatingMode(true);
                   setNewTitle('');
@@ -946,14 +1266,6 @@ export const PaperStudio: React.FC<Props> = ({
             >
               <Plus className="h-3.5 w-3.5" />
               <span>新建论文</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowAddVenue(true)}
-              className="dl-btn dl-btn-sm dl-btn-outline"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>自定义会议/期刊</span>
             </button>
           </div>
         </div>
@@ -1107,29 +1419,39 @@ export const PaperStudio: React.FC<Props> = ({
                       {venues.length} 个模板
                     </span>
                   </div>
-                  <div
-                    className="flex items-center gap-1.5 rounded-lg border px-2.5 h-[30px] w-full sm:w-60 focus-within:border-[var(--dl-border-strong)]"
-                    style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
-                  >
-                    <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
-                    <input
-                      value={venueQuery}
-                      onChange={(e) => setVenueQuery(e.target.value)}
-                      placeholder="搜索 ACL / CVPR / Nature…"
-                      className="dl-input-bare flex-1 bg-transparent text-[12.5px] outline-none min-w-0"
-                      style={{ color: 'var(--dl-text)' }}
-                    />
-                    {venueQuery && (
-                      <button
-                        type="button"
-                        aria-label="清空搜索"
-                        onClick={() => setVenueQuery('')}
-                        className="p-0.5 rounded hover:bg-[var(--dl-hover)]"
-                        style={{ color: 'var(--dl-text-muted)' }}
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div
+                      className="flex items-center gap-1.5 rounded-lg border px-2.5 h-[30px] w-full sm:w-56 focus-within:border-[var(--dl-border-strong)]"
+                      style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)' }}
+                    >
+                      <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+                      <input
+                        value={venueQuery}
+                        onChange={(e) => setVenueQuery(e.target.value)}
+                        placeholder="搜索 ACL / CVPR / Nature…"
+                        className="dl-input-bare flex-1 bg-transparent text-[12.5px] outline-none min-w-0"
+                        style={{ color: 'var(--dl-text)' }}
+                      />
+                      {venueQuery && (
+                        <button
+                          type="button"
+                          aria-label="清空搜索"
+                          onClick={() => setVenueQuery('')}
+                          className="p-0.5 rounded hover:bg-[var(--dl-hover)]"
+                          style={{ color: 'var(--dl-text-muted)' }}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddVenue(true)}
+                      className="dl-btn dl-btn-sm dl-btn-outline h-[30px] shrink-0"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>自定义会议/期刊</span>
+                    </button>
                   </div>
                 </div>
 
@@ -1349,7 +1671,7 @@ export const PaperStudio: React.FC<Props> = ({
                     onClick={() => setShowAddVenue(true)}
                     className="dl-btn dl-btn-sm dl-btn-outline shrink-0"
                   >
-                    <Plus className="h-3.5 w-3.5" /> 自定义会场
+                    <Plus className="h-3.5 w-3.5" /> 自定义会议/期刊
                   </button>
                 </div>
               </div>
@@ -1580,356 +1902,444 @@ export const PaperStudio: React.FC<Props> = ({
                   })}
                 </div>
 
-                {/* Right Column: Detailed Figure Inspector + Vision FDV + Subfigures + LaTeX */}
+                {/* Right Column: Refactored Figure Inspector (Pinned Save Header + Lightbox + 3 Sub-Tabs) */}
                 {selectedFigure && figDraft && (
-                  <div className="lg:col-span-8 dl-card rounded-xl p-5 space-y-5">
-                    {/* Preview & Vision Reading Bar */}
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                  <div className="lg:col-span-8 dl-card rounded-xl overflow-hidden flex flex-col">
+                    {/* Pinned Right-Pane Header with Top-Right Save Button */}
+                    <div
+                      className="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2.5"
+                      style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-wash-bg)' }}
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <span
+                          className="text-[12px] font-semibold px-2 py-0.5 rounded-[5px] shrink-0"
+                          style={{ backgroundColor: 'var(--dl-card)', color: 'var(--dl-accent)', border: '1px solid var(--dl-border)' }}
+                        >
+                          Fig. {selectedFigure.order_index}
+                        </span>
+                        <span className="text-[13.5px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
+                          {figDraft.title || selectedFigure.title}
+                        </span>
+                        <span className="hidden sm:inline text-[11.5px] font-mono shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+                          {selectedFigure.file_kind.toUpperCase()}
+                          {selectedFigure.width_px > 0 ? ` · ${selectedFigure.width_px}×${selectedFigure.height_px}` : ''}
+                          {selectedFigure.dpi > 0 ? ` · ${selectedFigure.dpi} DPI` : ''}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="paper-save-figure-btn"
+                        disabled={savingFig}
+                        onClick={() => void handleSaveFigure()}
+                        className="dl-btn dl-btn-primary dl-btn-sm shrink-0"
+                      >
+                        {savingFig ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                        <span>保存图件标注</span>
+                      </button>
+                    </div>
+
+                    <div className="p-4 sm:p-5 space-y-4">
+                      {/* Preview Strip with Click-to-Lightbox Zoom */}
                       <div
-                        className="md:col-span-5 rounded-lg p-3 flex flex-col items-center justify-center min-h-[210px] relative"
-                        style={{ background: 'var(--dl-wash-bg)' }}
+                        className="rounded-lg p-3 flex flex-col items-center justify-center min-h-[190px] relative border"
+                        style={{ background: 'var(--dl-wash-bg)', borderColor: 'var(--dl-border-soft)' }}
                       >
                         {selectedFigure.file_kind === 'pdf' ? (
-                          <div className="text-center space-y-2 py-8">
-                            <FileText className="h-10 w-10 mx-auto" style={{ color: 'var(--dl-accent)' }} />
+                          <div className="text-center space-y-2 py-6">
+                            <FileText className="h-9 w-9 mx-auto" style={{ color: 'var(--dl-accent)' }} />
                             <div className="text-[12.5px] font-mono break-all">{selectedFigure.file_path}</div>
                             <a
                               href={api.paperFigureAssetUrl(activePaper.id, selectedFigure.id, false)}
                               target="_blank"
                               rel="noreferrer"
-                              className="text-[12px] underline"
-                              style={{ color: 'var(--dl-accent)' }}
+                              className="dl-btn dl-btn-outline dl-btn-sm inline-flex"
                             >
                               新窗口预览矢量 PDF
                             </a>
                           </div>
                         ) : (
-                          <img
-                            src={api.paperFigureAssetUrl(activePaper.id, selectedFigure.id, true)}
-                            alt={selectedFigure.title}
-                            className="max-h-[230px] w-full object-contain rounded-md"
-                          />
-                        )}
-                        <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                          <span>{selectedFigure.file_kind.toUpperCase()}</span>
-                          {selectedFigure.width_px > 0 && (
-                            <span>
-                              {selectedFigure.width_px}×{selectedFigure.height_px}px
+                          <button
+                            type="button"
+                            data-testid="paper-figure-zoom-btn"
+                            onClick={() => setLightboxFigure(selectedFigure)}
+                            title="点击放大查看坐标轴与细节"
+                            className="group relative w-full flex items-center justify-center cursor-zoom-in rounded-md"
+                          >
+                            <img
+                              src={api.paperFigureAssetUrl(activePaper.id, selectedFigure.id, true)}
+                              alt={selectedFigure.title}
+                              className="max-h-[220px] w-full object-contain rounded-md"
+                            />
+                            <span
+                              className="dl-hover-reveal absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11.5px] font-medium"
+                              style={{
+                                backgroundColor: 'var(--dl-card)',
+                                borderColor: 'var(--dl-border)',
+                                color: 'var(--dl-text)',
+                              }}
+                            >
+                              <Maximize2 className="h-3 w-3" /> 放大检查
                             </span>
-                          )}
-                          {selectedFigure.dpi > 0 && <span>{selectedFigure.dpi} DPI</span>}
-                        </div>
+                          </button>
+                        )}
                       </div>
 
-                      {/* Vision Reading + Raw CSV Panel */}
-                      <div className="md:col-span-7 space-y-3">
-                        <div className="rounded-lg p-3.5 space-y-2.5" style={{ background: 'var(--dl-wash-bg)' }}>
-                          <div className="text-[13px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-                            <Eye className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
-                            视觉读图与图注提取（FDV · 隐私护盾保护）
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <select
-                              value={visionModelId}
-                              onChange={(e) => setVisionModelId(e.target.value)}
-                              className="flex-1 min-w-[160px] rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none"
-                              style={{ background: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                            >
-                              {modelChoices.map((m) => (
-                                <option key={m.id} value={m.id}>
-                                  {m.label}
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              disabled={analyzingFigId === selectedFigure.id}
-                              onClick={() => void handleAnalyzeFigure(selectedFigure)}
-                              className="dl-btn dl-btn-sm dl-btn-primary disabled:opacity-50"
-                            >
-                              {analyzingFigId === selectedFigure.id ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <FileText className="h-3.5 w-3.5" />
-                              )}
-                              视觉读图提取结论
-                            </button>
-                          </div>
-                          <input
-                            value={visionPrompt}
-                            onChange={(e) => setVisionPrompt(e.target.value)}
-                            placeholder="可选补充关注点（如：请对比红蓝曲线峰值与 p 值显著性）"
-                            className="w-full rounded-lg border px-3 py-1.5 text-[12.5px] outline-none"
-                            style={{ background: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                          />
-                          {selectedFigure.vision_analysis?.chart_type && (
-                            <div className="text-[12px] space-y-1.5 pt-2 border-t" style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}>
-                              <div className="flex items-center justify-between gap-2">
-                                <div>
-                                  <strong>识别类型：</strong>
-                                  {selectedFigure.vision_analysis.chart_type} ·{' '}
-                                  <span className="font-mono">{selectedFigure.vision_analysis.model}</span>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={applyVisionToDraft}
-                                  className="dl-btn dl-btn-sm dl-btn-outline text-[11.5px] px-2 py-0.5 shrink-0"
-                                >
-                                  应用 FDV 建议
-                                </button>
-                              </div>
-                              {selectedFigure.vision_analysis.note && (
-                                <div className="text-[11.5px]" style={{ color: 'var(--dl-status-warn)' }}>
-                                  {selectedFigure.vision_analysis.note}
-                                </div>
-                              )}
-                              {(selectedFigure.vision_analysis.quality_warnings || []).length > 0 && (
-                                <div style={{ color: 'var(--dl-status-warn)' }}>
-                                  <strong>排版提醒：</strong>
-                                  {selectedFigure.vision_analysis.quality_warnings?.join('；')}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Raw CSV Attachment */}
-                        <div className="rounded-lg p-3.5 space-y-2" style={{ background: 'var(--dl-wash-bg)' }}>
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="text-[13px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-                              <FileSpreadsheet className="h-4 w-4" style={{ color: 'var(--dl-status-ok)' }} />
-                              绑定原始实验数据表（CSV / TSV 真相源）
-                            </div>
-                            <label className="dl-btn dl-btn-sm dl-btn-outline cursor-pointer shrink-0">
-                              {uploadingData ? <Loader2 className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3" />}
-                              {selectedFigure.data_file_path ? '替换 CSV' : '上传 CSV'}
-                              <input
-                                type="file"
-                                accept=".csv,.tsv"
-                                disabled={uploadingData}
-                                className="hidden"
-                                onChange={(e) => {
-                                  const f = e.currentTarget.files?.[0];
-                                  if (f) void handleAttachCsv(f);
-                                  e.currentTarget.value = '';
-                                }}
-                              />
-                            </label>
-                          </div>
-                          {selectedFigure.data_summary?.columns && selectedFigure.data_summary.columns.length > 0 ? (
-                            <div className="space-y-1.5">
-                              <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                                {selectedFigure.data_summary.file_name} · {selectedFigure.data_summary.row_count} 行 · 已提取{' '}
-                                <strong>{selectedFigure.data_summary.ground_truth_numbers?.length || 0}</strong> 个核验数值
-                              </div>
-                              <div className="flex flex-wrap gap-1.5">
-                                {selectedFigure.data_summary.columns.slice(0, 6).map((c) => (
-                                  <span
-                                    key={c.name}
-                                    className="dl-pill-quiet text-[11.5px] font-mono px-2 py-0.5 rounded-[5px]"
-                                  >
-                                    {c.name}: {c.numeric ? `${c.mean}±${c.std} [${c.min}..${c.max}]` : `${c.categories?.length || 0} 类`}
-                                  </span>
-                                ))}
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                              绑定原始实验表后，起草正文与独立审稿核验将严格比对真实均值、标准差与极值，杜绝数值幻觉。
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Editable Metadata, Subfigures (a/b/c), Caption & Quantitative Findings */}
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                      <div className="space-y-1">
-                        <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
-                          LaTeX 标签 (\label)
-                        </label>
-                        <input
-                          value={figDraft.label}
-                          onChange={(e) => setFigDraft({ ...figDraft, label: e.target.value })}
-                          className="w-full rounded-lg border px-3 py-1.5 text-[13px] font-mono outline-none"
-                          style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
-                          图件标题
-                        </label>
-                        <input
-                          value={figDraft.title}
-                          onChange={(e) => setFigDraft({ ...figDraft, title: e.target.value })}
-                          className="w-full rounded-lg border px-3 py-1.5 text-[13px] outline-none"
-                          style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
-                          双栏排版跨度
-                        </label>
-                        <SegmentedControl<'single' | 'double'>
+                      {/* Lightweight Secondary Sub-Tabs */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <SegmentedControl<FigureInspectorTab>
                           size="sm"
-                          fullWidth
-                          mode="radiogroup"
-                          ariaLabel="双栏排版跨度"
-                          value={figDraft.layout_span}
-                          onChange={(span) =>
-                            setFigDraft({
-                              ...figDraft,
-                              layout_span: span,
-                              width_spec: span === 'single' ? '0.96\\linewidth' : '0.92\\textwidth',
-                            })
-                          }
+                          mode="tablist"
+                          ariaLabel="图件编辑分区"
+                          value={figSubTab}
+                          onChange={setFigSubTab}
                           options={[
-                            { value: 'single', label: '单栏 figure' },
-                            { value: 'double', label: '跨双栏 figure*' },
+                            { value: 'caption', label: '图注与子图' },
+                            { value: 'vision_csv', label: '读图与 CSV 真相' },
+                            { value: 'latex', label: 'LaTeX 片段' },
                           ]}
                         />
+                        {selectedFigure.data_file_path && (
+                          <span className="dl-status-ok text-[11.5px] px-2 py-0.5 rounded-[5px] border">
+                            CSV 真相源已绑定 ({selectedFigure.data_summary?.ground_truth_numbers?.length || 0} 项数值)
+                          </span>
+                        )}
                       </div>
-                    </div>
 
-                    {/* Subfigure Panels (a/b/c) */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <label className="text-[12.5px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-                          <Layers className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
-                          子图面板标注（a / b / c）
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const nextLetter = String.fromCharCode(97 + figDraft.subfigures.length);
-                            setFigDraft({
-                              ...figDraft,
-                              subfigures: [...figDraft.subfigures, { panel: nextLetter, title: '', finding: '' }],
-                            });
-                          }}
-                          className="inline-flex items-center gap-1 text-[12px] px-2.5 py-1 rounded-lg border hover:bg-[var(--dl-hover)]"
-                          style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                        >
-                          <Plus className="h-3 w-3" /> 添加子图
-                        </button>
-                      </div>
-                      {figDraft.subfigures.length > 0 && (
-                        <div className="space-y-1.5">
-                          {figDraft.subfigures.map((sf, i) => (
-                            <div key={i} className="grid grid-cols-12 gap-2 items-center">
+                      {/* Sub-Tab 1: Caption, Full-Width Title, Label, Span & Subfigures */}
+                      {figSubTab === 'caption' && (
+                        <div className="space-y-3.5 dl-tab-swap">
+                          {/* Full-width Figure Title */}
+                          <div className="space-y-1">
+                            <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                              图件标题
+                            </label>
+                            <input
+                              value={figDraft.title}
+                              onChange={(e) => setFigDraft({ ...figDraft, title: e.target.value })}
+                              placeholder="填写完整学术图件标题…"
+                              className="w-full rounded-lg border px-3 py-1.5 text-[13px] outline-none focus:border-[var(--dl-border-strong)]"
+                              style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                            />
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div className="space-y-1">
+                              <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                                LaTeX 标签 (\label)
+                              </label>
                               <input
-                                value={sf.panel}
-                                onChange={(e) => {
-                                  const next = [...figDraft.subfigures];
-                                  next[i] = { ...next[i], panel: e.target.value };
-                                  setFigDraft({ ...figDraft, subfigures: next });
-                                }}
-                                placeholder="a"
-                                className="col-span-1 rounded-lg border px-2 py-1 text-[12.5px] font-mono text-center outline-none"
+                                value={figDraft.label}
+                                onChange={(e) => setFigDraft({ ...figDraft, label: e.target.value })}
+                                className="w-full rounded-lg border px-3 py-1.5 text-[13px] font-mono outline-none focus:border-[var(--dl-border-strong)]"
                                 style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                               />
-                              <input
-                                value={sf.title}
-                                onChange={(e) => {
-                                  const next = [...figDraft.subfigures];
-                                  next[i] = { ...next[i], title: e.target.value };
-                                  setFigDraft({ ...figDraft, subfigures: next });
-                                }}
-                                placeholder="子图标题（如 Accuracy vs. Epochs）"
-                                className="col-span-4 rounded-lg border px-2.5 py-1 text-[12.5px] outline-none"
-                                style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                              />
-                              <input
-                                value={sf.finding}
-                                onChange={(e) => {
-                                  const next = [...figDraft.subfigures];
-                                  next[i] = { ...next[i], finding: e.target.value };
-                                  setFigDraft({ ...figDraft, subfigures: next });
-                                }}
-                                placeholder="核心定量结论（如 94.2% vs. Baseline 88.6%）"
-                                className="col-span-6 rounded-lg border px-2.5 py-1 text-[12.5px] outline-none"
-                                style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                              />
-                              <button
-                                type="button"
-                                onClick={() =>
+                            </div>
+                            <div className="space-y-1">
+                              <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                                双栏排版跨度
+                              </label>
+                              <SegmentedControl<'single' | 'double'>
+                                size="sm"
+                                fullWidth
+                                mode="radiogroup"
+                                ariaLabel="双栏排版跨度"
+                                value={figDraft.layout_span}
+                                onChange={(span) =>
                                   setFigDraft({
                                     ...figDraft,
-                                    subfigures: figDraft.subfigures.filter((_, j) => j !== i),
+                                    layout_span: span,
+                                    width_spec: span === 'single' ? '0.96\\linewidth' : '0.92\\textwidth',
                                   })
                                 }
-                                className="col-span-1 h-7 rounded-lg flex items-center justify-center hover:bg-[var(--dl-status-err-bg)] hover:text-[var(--dl-status-err)]"
+                                options={[
+                                  { value: 'single', label: '单栏 figure' },
+                                  { value: 'double', label: '跨双栏 figure*' },
+                                ]}
+                              />
+                            </div>
+                          </div>
+
+                          {/* Subfigure Panels (a/b/c) */}
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between">
+                              <label className="text-[12.5px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
+                                <Layers className="h-3.5 w-3.5" style={{ color: 'var(--dl-accent)' }} />
+                                子图面板标注（a / b / c）
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextLetter = String.fromCharCode(97 + figDraft.subfigures.length);
+                                  setFigDraft({
+                                    ...figDraft,
+                                    subfigures: [...figDraft.subfigures, { panel: nextLetter, title: '', finding: '' }],
+                                  });
+                                }}
+                                className="dl-btn dl-btn-sm dl-btn-outline"
                               >
-                                <X className="h-3.5 w-3.5" />
+                                <Plus className="h-3 w-3" /> 添加子图
                               </button>
                             </div>
-                          ))}
+                            {figDraft.subfigures.length > 0 && (
+                              <div className="space-y-1.5">
+                                {figDraft.subfigures.map((sf, i) => (
+                                  <div key={i} className="grid grid-cols-12 gap-2 items-center">
+                                    <input
+                                      value={sf.panel}
+                                      onChange={(e) => {
+                                        const next = [...figDraft.subfigures];
+                                        next[i] = { ...next[i], panel: e.target.value };
+                                        setFigDraft({ ...figDraft, subfigures: next });
+                                      }}
+                                      placeholder="a"
+                                      className="col-span-1 rounded-lg border px-2 py-1 text-[12.5px] font-mono text-center outline-none"
+                                      style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                                    />
+                                    <input
+                                      value={sf.title}
+                                      onChange={(e) => {
+                                        const next = [...figDraft.subfigures];
+                                        next[i] = { ...next[i], title: e.target.value };
+                                        setFigDraft({ ...figDraft, subfigures: next });
+                                      }}
+                                      placeholder="子图标题（如 Accuracy vs. Epochs）"
+                                      className="col-span-4 rounded-lg border px-2.5 py-1 text-[12.5px] outline-none"
+                                      style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                                    />
+                                    <input
+                                      value={sf.finding}
+                                      onChange={(e) => {
+                                        const next = [...figDraft.subfigures];
+                                        next[i] = { ...next[i], finding: e.target.value };
+                                        setFigDraft({ ...figDraft, subfigures: next });
+                                      }}
+                                      placeholder="核心定量结论（如 94.2% vs. Baseline 88.6%）"
+                                      className="col-span-6 rounded-lg border px-2.5 py-1 text-[12.5px] outline-none"
+                                      style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                                    />
+                                    <button
+                                      type="button"
+                                      aria-label="删除子图"
+                                      onClick={() =>
+                                        setFigDraft({
+                                          ...figDraft,
+                                          subfigures: figDraft.subfigures.filter((_, j) => j !== i),
+                                        })
+                                      }
+                                      className="col-span-1 h-7 rounded-lg flex items-center justify-center hover:bg-[var(--dl-status-err-bg)] hover:text-[var(--dl-status-err)]"
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            <div className="space-y-1">
+                              <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                                发表级图注（LaTeX \caption）
+                              </label>
+                              <textarea
+                                rows={3}
+                                value={figDraft.caption}
+                                onChange={(e) => setFigDraft({ ...figDraft, caption: e.target.value })}
+                                placeholder="撰写自包含英文或中文学术图注…"
+                                className="w-full rounded-lg border px-3 py-2 text-[13px] outline-none resize-none"
+                                style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                                定量核心结论（每行一条，用于写作与审稿核验）
+                              </label>
+                              <textarea
+                                rows={3}
+                                value={figDraft.key_findings_text}
+                                onChange={(e) => setFigDraft({ ...figDraft, key_findings_text: e.target.value })}
+                                placeholder="例如：Our method reaches 94.2% F1 (+5.6% over baseline, p < 0.001)."
+                                className="w-full rounded-lg border px-3 py-2 text-[13px] outline-none resize-none"
+                                style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                              />
+                            </div>
+                          </div>
                         </div>
                       )}
-                    </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <div className="space-y-1">
-                        <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
-                          发表级图注（LaTeX \caption）
-                        </label>
-                        <textarea
-                          rows={3}
-                          value={figDraft.caption}
-                          onChange={(e) => setFigDraft({ ...figDraft, caption: e.target.value })}
-                          placeholder="撰写自包含英文或中文学术图注…"
-                          className="w-full rounded-xl border px-3 py-2 text-[13px] outline-none resize-none"
-                          style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
-                          定量核心结论（每行一条，用于正文写作与审稿数值核验）
-                        </label>
-                        <textarea
-                          rows={3}
-                          value={figDraft.key_findings_text}
-                          onChange={(e) => setFigDraft({ ...figDraft, key_findings_text: e.target.value })}
-                          placeholder="例如：Our method reaches 94.2% F1 (+5.6% over baseline, p < 0.001)."
-                          className="w-full rounded-xl border px-3 py-2 text-[13px] outline-none resize-none"
-                          style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
-                        />
-                      </div>
-                    </div>
+                      {/* Sub-Tab 2: Vision FDV + Raw CSV Truth */}
+                      {figSubTab === 'vision_csv' && (
+                        <div className="space-y-3.5 dl-tab-swap">
+                          <div className="rounded-lg p-3.5 space-y-2.5" style={{ background: 'var(--dl-wash-bg)' }}>
+                            <div className="text-[13px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
+                              <Eye className="h-4 w-4" style={{ color: 'var(--dl-accent)' }} />
+                              视觉读图与图注提取（FDV · 隐私护盾保护）
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <select
+                                value={visionModelId}
+                                onChange={(e) => setVisionModelId(e.target.value)}
+                                className="flex-1 min-w-[160px] h-[28px] rounded-md border px-2.5 text-[12.5px] outline-none"
+                                style={{ background: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                              >
+                                {modelChoices.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={analyzingFigId === selectedFigure.id}
+                                onClick={() => void handleAnalyzeFigure(selectedFigure)}
+                                className="dl-btn dl-btn-sm dl-btn-primary"
+                              >
+                                {analyzingFigId === selectedFigure.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <FileText className="h-3.5 w-3.5" />
+                                )}
+                                视觉读图提取结论
+                              </button>
+                            </div>
+                            <input
+                              value={visionPrompt}
+                              onChange={(e) => setVisionPrompt(e.target.value)}
+                              placeholder="可选补充关注点（如：请对比红蓝曲线峰值与 p 值显著性）"
+                              className="w-full rounded-lg border px-3 py-1.5 text-[12.5px] outline-none"
+                              style={{ background: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                            />
+                            {selectedFigure.vision_analysis?.chart_type && (
+                              <div
+                                className="text-[12px] space-y-1.5 pt-2 border-t"
+                                style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div>
+                                    <strong>识别类型：</strong>
+                                    {selectedFigure.vision_analysis.chart_type} ·{' '}
+                                    <span className="font-mono">{selectedFigure.vision_analysis.model}</span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      applyVisionToDraft();
+                                      setFigSubTab('caption');
+                                    }}
+                                    className="dl-btn dl-btn-sm dl-btn-outline shrink-0"
+                                  >
+                                    应用 FDV 建议
+                                  </button>
+                                </div>
+                                {selectedFigure.vision_analysis.note && (
+                                  <div className="text-[11.5px]" style={{ color: 'var(--dl-status-warn)' }}>
+                                    {selectedFigure.vision_analysis.note}
+                                  </div>
+                                )}
+                                {(selectedFigure.vision_analysis.quality_warnings || []).length > 0 && (
+                                  <div style={{ color: 'var(--dl-status-warn)' }}>
+                                    <strong>排版提醒：</strong>
+                                    {selectedFigure.vision_analysis.quality_warnings?.join('；')}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
 
-                    {/* Live LaTeX Preview + Save */}
-                    <div className="rounded-lg p-3.5 space-y-2" style={{ background: 'var(--dl-wash-bg)' }}>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text-secondary)' }}>
-                          <Code2 className="h-3.5 w-3.5" /> 自动生成 LaTeX 图件代码
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              navigator.clipboard?.writeText(selectedFigure.latex_snippet || '');
-                              onShowToast('已复制 LaTeX figure 代码');
-                            }}
-                            className="inline-flex items-center gap-1 text-[12px] px-2.5 py-1 rounded-lg border hover:bg-[var(--dl-hover)]"
-                            style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-card)', color: 'var(--dl-text)' }}
-                          >
-                            <Copy className="h-3 w-3" /> 复制代码
-                          </button>
-                          <button
-                            type="button"
-                            disabled={savingFig}
-                            onClick={() => void handleSaveFigure()}
-                            className="inline-flex items-center gap-1 text-[12.5px] font-medium px-3.5 py-1 rounded-lg transition hover:opacity-90 disabled:opacity-50"
-                            style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
-                          >
-                            {savingFig ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
-                            保存图件标注
-                          </button>
+                          <div className="rounded-lg p-3.5 space-y-2" style={{ background: 'var(--dl-wash-bg)' }}>
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="text-[13px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
+                                <FileSpreadsheet className="h-4 w-4" style={{ color: 'var(--dl-status-ok)' }} />
+                                绑定原始实验数据表（CSV / TSV 真相源）
+                              </div>
+                              <label className="dl-btn dl-btn-sm dl-btn-outline cursor-pointer shrink-0">
+                                {uploadingData ? <Loader2 className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3" />}
+                                {selectedFigure.data_file_path ? '替换 CSV' : '上传 CSV'}
+                                <input
+                                  type="file"
+                                  accept=".csv,.tsv"
+                                  disabled={uploadingData}
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const f = e.currentTarget.files?.[0];
+                                    if (f) void handleAttachCsv(f);
+                                    e.currentTarget.value = '';
+                                  }}
+                                />
+                              </label>
+                            </div>
+                            {selectedFigure.data_summary?.columns && selectedFigure.data_summary.columns.length > 0 ? (
+                              <div className="space-y-1.5">
+                                <div className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                  {selectedFigure.data_summary.file_name} · {selectedFigure.data_summary.row_count} 行 · 已提取{' '}
+                                  <strong>{selectedFigure.data_summary.ground_truth_numbers?.length || 0}</strong> 个核验数值
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {selectedFigure.data_summary.columns.slice(0, 8).map((c) => (
+                                    <span
+                                      key={c.name}
+                                      className="dl-pill-quiet text-[11.5px] font-mono px-2 py-0.5 rounded-[5px]"
+                                    >
+                                      {c.name}:{' '}
+                                      {c.numeric ? `${c.mean}±${c.std} [${c.min}..${c.max}]` : `${c.categories?.length || 0} 类`}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                绑定原始实验表后，起草正文与独立审稿核验将严格比对真实均值、标准差与极值，杜绝数值幻觉。
+                              </div>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                      <pre className="text-[11.5px] font-mono overflow-x-auto whitespace-pre-wrap leading-relaxed" style={{ color: 'var(--dl-text)' }}>
-                        {selectedFigure.latex_snippet}
-                      </pre>
+                      )}
+
+                      {/* Sub-Tab 3: Generated LaTeX Snippet */}
+                      {figSubTab === 'latex' && (
+                        <div className="rounded-lg p-3.5 space-y-2.5 dl-tab-swap" style={{ background: 'var(--dl-wash-bg)' }}>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span
+                              className="text-[12.5px] font-semibold flex items-center gap-1.5"
+                              style={{ color: 'var(--dl-text-secondary)' }}
+                            >
+                              <Code2 className="h-3.5 w-3.5" /> 自动生成 LaTeX 图件代码
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(selectedFigure.latex_snippet || '');
+                                  onShowToast('已复制 LaTeX figure 代码');
+                                }}
+                                className="dl-btn dl-btn-sm dl-btn-outline"
+                              >
+                                <Copy className="h-3 w-3" /> 复制代码
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  insertAtTexCursor(`\n${selectedFigure.latex_snippet || ''}\n`);
+                                  setTab('write');
+                                }}
+                                className="dl-btn dl-btn-sm dl-btn-primary"
+                              >
+                                插入正文并写作
+                              </button>
+                            </div>
+                          </div>
+                          <pre
+                            className="text-[12px] font-mono overflow-x-auto whitespace-pre-wrap leading-relaxed rounded-md p-3 border"
+                            style={{
+                              color: 'var(--dl-text)',
+                              backgroundColor: 'var(--dl-card)',
+                              borderColor: 'var(--dl-border-soft)',
+                            }}
+                          >
+                            {selectedFigure.latex_snippet || '% 保存图件标注后自动生成 LaTeX figure 块'}
+                          </pre>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -1938,15 +2348,16 @@ export const PaperStudio: React.FC<Props> = ({
           </div>
         ) : tab === 'write' ? (
           /* ===================== TAB 3: JOINT LATEX WRITING STUDIO ===================== */
-          <div className="max-w-7xl mx-auto px-6 py-5 space-y-4">
-            {/* Generation & Export Action Bar */}
-            <div className="dl-card rounded-xl p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex flex-wrap items-center gap-2">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 space-y-3.5">
+            {/* Unified Action Bar (consistent dl-btn dl-btn-sm geometry) */}
+            <div className="dl-card rounded-xl p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <select
+                    aria-label="写作模型选择"
                     value={writerModelId}
                     onChange={(e) => setWriterModelId(e.target.value)}
-                    className="rounded-xl border px-3 py-1.5 text-[13px] outline-none"
+                    className="h-[28px] rounded-md border px-2.5 text-[12px] outline-none"
                     style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                   >
                     {modelChoices.map((m) => (
@@ -1960,8 +2371,7 @@ export const PaperStudio: React.FC<Props> = ({
                     type="button"
                     disabled={drafting !== null}
                     onClick={() => void handleDraft('results_discussion')}
-                    className="inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-[13px] font-medium transition hover:opacity-90 disabled:opacity-50"
-                    style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                    className="dl-btn dl-btn-primary dl-btn-sm"
                   >
                     {drafting === 'results_discussion' ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1975,8 +2385,7 @@ export const PaperStudio: React.FC<Props> = ({
                     type="button"
                     disabled={drafting !== null}
                     onClick={() => void handleDraft('full')}
-                    className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[13px] hover:bg-[var(--dl-hover)] disabled:opacity-50"
-                    style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+                    className="dl-btn dl-btn-outline dl-btn-sm"
                   >
                     {drafting === 'full' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileText className="h-3.5 w-3.5" />}
                     起草全文 LaTeX
@@ -1986,15 +2395,14 @@ export const PaperStudio: React.FC<Props> = ({
                     type="button"
                     disabled={drafting !== null}
                     onClick={() => void handleDraft('adapt')}
-                    className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[13px] hover:bg-[var(--dl-hover)] disabled:opacity-50"
-                    style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+                    className="dl-btn dl-btn-outline dl-btn-sm"
                   >
                     {drafting === 'adapt' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                     跨会场改排
                   </button>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     disabled={savingPaper}
@@ -2019,26 +2427,26 @@ export const PaperStudio: React.FC<Props> = ({
                     type="button"
                     disabled={compiling}
                     onClick={() => void handleCompileCheck()}
-                    className="inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-[12.5px] font-medium hover:bg-[var(--dl-hover)]"
-                    style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                    className="dl-btn dl-btn-sm dl-btn-outline"
                   >
                     {compiling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                     编译检查
                   </button>
                   <a
                     href={api.paperExportZipUrl(activePaper.id)}
-                    className="inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-[12.5px] font-medium hover:bg-[var(--dl-hover)]"
-                    style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                    className="dl-btn dl-btn-sm dl-btn-outline"
                   >
                     <Download className="h-3.5 w-3.5" /> 投稿包 (ZIP)
                   </a>
                   <button
                     type="button"
-                    onClick={() => void api.exportMarkdown(texDraft, 'docx', activePaper.title.slice(0, 40) || 'manuscript')}
-                    className="inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-[12.5px] font-medium hover:bg-[var(--dl-hover)]"
-                    style={{ borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
+                    data-testid="paper-export-docx-btn"
+                    disabled={exportingDocx}
+                    onClick={() => void handleExportDocx()}
+                    className="dl-btn dl-btn-sm dl-btn-outline"
                   >
-                    <Download className="h-3.5 w-3.5" /> Word (.docx)
+                    {exportingDocx ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                    Word (.docx)
                   </button>
                 </div>
               </div>
@@ -2047,12 +2455,12 @@ export const PaperStudio: React.FC<Props> = ({
                 value={writerInstr}
                 onChange={(e) => setWriterInstr(e.target.value)}
                 placeholder="可选补充写作指令（例如：英文顶刊风格，重点分析 Fig. 1 与 Fig. 2 的消融对比并讨论局限性…）"
-                className="w-full rounded-xl border px-3.5 py-2 text-[13px] outline-none"
+                className="w-full h-[32px] rounded-lg border px-3 text-[12.5px] outline-none focus:border-[var(--dl-border-strong)]"
                 style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
               />
 
               {draftNotice && (
-                <div className="dl-status-warn rounded-lg border px-3.5 py-2 text-[12px] flex items-center justify-between gap-2">
+                <div className="dl-status-warn rounded-lg border px-3 py-2 text-[12px] flex items-center justify-between gap-2">
                   <span>{draftNotice}</span>
                   <button type="button" onClick={() => setDraftNotice('')} className="opacity-70 hover:opacity-100">
                     <X className="h-3.5 w-3.5" />
@@ -2062,12 +2470,12 @@ export const PaperStudio: React.FC<Props> = ({
 
               {compileResult && (
                 <div
-                  className={`rounded-lg border px-3.5 py-2.5 text-[12.5px] space-y-1 ${
+                  className={`rounded-lg border px-3 py-2 text-[12px] space-y-1 ${
                     compileResult.compiled ? 'dl-status-ok' : 'dl-status-warn'
                   }`}
                 >
                   <div className="font-medium">{compileResult.message}</div>
-                  {compileResult.errors.length > 0 && (
+                  {Array.isArray(compileResult.errors) && compileResult.errors.length > 0 && (
                     <pre className="text-[11.5px] font-mono whitespace-pre-wrap" style={{ color: 'var(--dl-status-err)' }}>
                       {compileResult.errors.join('\n')}
                     </pre>
@@ -2076,91 +2484,122 @@ export const PaperStudio: React.FC<Props> = ({
               )}
             </div>
 
-            {/* Editor + Quick Insert Sidebar */}
+            {/* Line-Numbered Editor + Quick Insert Sidebar */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
               <div className="lg:col-span-8 dl-card rounded-xl overflow-hidden flex flex-col">
                 <div
-                  className="px-3 py-2 border-b flex items-center justify-between"
-                  style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-subtle)' }}
+                  className="px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2"
+                  style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-wash-bg)' }}
                 >
-                  <SegmentedControl<'tex' | 'bib'>
-                    size="sm"
-                    ariaLabel="编辑器文件"
-                    value={editorDoc}
-                    onChange={setEditorDoc}
-                    options={[
-                      { value: 'tex', label: 'main.tex' },
-                      { value: 'bib', label: `references.bib (${bibKeysInDraft.length})` },
-                    ]}
-                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <SegmentedControl<'tex' | 'bib'>
+                      size="sm"
+                      ariaLabel="编辑器文件"
+                      value={editorDoc}
+                      onChange={setEditorDoc}
+                      options={[
+                        { value: 'tex', label: 'main.tex' },
+                        { value: 'bib', label: `references.bib (${bibKeysInDraft.length})` },
+                      ]}
+                    />
+                    {editorDoc === 'tex' && highlightedTexLine && (
+                      <span
+                        data-testid="paper-jump-line-badge"
+                        className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11.5px] dl-status-warn"
+                      >
+                        <span>{jumpLineNote || `已定位第 L${highlightedTexLine} 行`}</span>
+                        <button
+                          type="button"
+                          aria-label="清除行定位高亮"
+                          onClick={() => {
+                            setHighlightedTexLine(null);
+                            setJumpLineNote('');
+                          }}
+                          className="opacity-70 hover:opacity-100"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    )}
+                    {editorDoc === 'bib' && (
+                      <button
+                        type="button"
+                        data-testid="paper-import-library-bib-header-btn"
+                        disabled={importingLibBib}
+                        onClick={() => void handleImportLibraryBib()}
+                        className="dl-btn dl-btn-sm dl-btn-outline"
+                      >
+                        {importingLibBib ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <BookMarked className="h-3.5 w-3.5" />}
+                        从项目文献库导入 BibTeX
+                      </button>
+                    )}
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setTab('audit')}
-                    className="text-[12px] font-medium hover:underline"
-                    style={{ color: 'var(--dl-accent)' }}
+                    onClick={() => void switchTabSafe('audit')}
+                    className="dl-btn dl-btn-ghost dl-btn-sm shrink-0"
                   >
-                    进入审稿与引文核验 →
+                    进入审稿与引文核验 <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
                 {editorDoc === 'tex' ? (
-                  <textarea
-                    ref={texAreaRef}
+                  <LineNumberedEditor
+                    testId="paper-tex-editor"
+                    ariaLabel="main.tex 源码编辑器"
                     value={texDraft}
-                    onChange={(e) => setTexDraft(e.target.value)}
-                    spellCheck={false}
-                    className="w-full min-h-[540px] p-4 font-mono text-[12.5px] leading-relaxed outline-none resize-y"
-                    style={{ background: 'var(--dl-bg)', color: 'var(--dl-text)' }}
+                    onChange={setTexDraft}
+                    textareaRef={texAreaRef}
+                    highlightedLine={highlightedTexLine}
+                    onClearHighlight={() => {
+                      setHighlightedTexLine(null);
+                      setJumpLineNote('');
+                    }}
                   />
                 ) : (
-                  <textarea
+                  <LineNumberedEditor
+                    testId="paper-bib-editor"
+                    ariaLabel="references.bib 源码编辑器"
                     value={bibDraft}
-                    onChange={(e) => setBibDraft(e.target.value)}
-                    spellCheck={false}
-                    placeholder="@article{vaswani2017attention,&#10;  title = {{Attention Is All You Need}},&#10;  author = {Ashish Vaswani and ...},&#10;  year = {2017},&#10;  doi = {10.48550/arXiv.1706.03762}&#10;}"
-                    className="w-full min-h-[540px] p-4 font-mono text-[12.5px] leading-relaxed outline-none resize-y"
-                    style={{ background: 'var(--dl-bg)', color: 'var(--dl-text)' }}
+                    onChange={setBibDraft}
+                    placeholder={'@article{vaswani2017attention,\n  title = {{Attention Is All You Need}},\n  author = {Ashish Vaswani and ...},\n  year = {2017},\n  doi = {10.48550/arXiv.1706.03762}\n}'}
                   />
                 )}
               </div>
 
               {/* Right Quick-Insert Panel */}
-              <div className="lg:col-span-4 space-y-4">
+              <div className="lg:col-span-4 space-y-3.5">
                 {/* Insert Figures */}
-                <div className="dl-card rounded-xl p-4 space-y-2.5">
-                  <div className="text-[13.5px] font-semibold flex items-center justify-between" style={{ color: 'var(--dl-text)' }}>
+                <div className="dl-card rounded-xl p-3.5 space-y-2.5">
+                  <div className="text-[13px] font-semibold flex items-center justify-between" style={{ color: 'var(--dl-text)' }}>
                     <span>一键插入图件引用 / LaTeX 块</span>
                     <span className="text-[11.5px] font-normal" style={{ color: 'var(--dl-text-muted)' }}>
                       {activeFigures.length} 张图
                     </span>
                   </div>
                   {activeFigures.length === 0 ? (
-                    <div className="text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                      请先在「科研图件库」上传实验图件。
+                    <div className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                      请先在「2. 图件」上传实验图件。
                     </div>
                   ) : (
-                    <div className="dl-hairline-list max-h-[260px] overflow-y-auto pr-1">
+                    <div className="dl-hairline-list max-h-[240px] overflow-y-auto pr-1">
                       {activeFigures.map((fig) => (
-                        <div key={fig.id} className="py-2.5 space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[12.5px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
-                              Fig. {fig.order_index} · {fig.title}
-                            </span>
+                        <div key={fig.id} className="py-2 space-y-1.5">
+                          <div className="text-[12.5px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                            Fig. {fig.order_index} · {fig.title}
                           </div>
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => insertAtTexCursor(`Figure~\\ref{${fig.label}}`)}
-                              className="flex-1 text-[11.5px] font-mono py-1 px-2 rounded-md hover:bg-[var(--dl-hover)] truncate text-left"
-                              style={{ background: 'var(--dl-wash-bg)', color: 'var(--dl-accent)' }}
+                              className="dl-btn dl-btn-sm dl-btn-outline flex-1 justify-start font-mono truncate"
                             >
                               + \ref&#123;{fig.label}&#125;
                             </button>
                             <button
                               type="button"
                               onClick={() => insertAtTexCursor(`\n${fig.latex_snippet || ''}\n`)}
-                              className="text-[11.5px] py-1 px-2 rounded-md hover:bg-[var(--dl-hover)] shrink-0"
-                              style={{ background: 'var(--dl-wash-bg)', color: 'var(--dl-text)' }}
+                              className="dl-btn dl-btn-sm dl-btn-secondary shrink-0"
                             >
                               + figure 块
                             </button>
@@ -2171,35 +2610,43 @@ export const PaperStudio: React.FC<Props> = ({
                   )}
                 </div>
 
-                {/* Live Verified Literature Search -> Insert BibTeX */}
-                <div className="dl-card rounded-xl p-4 space-y-2.5">
-                  <div className="text-[13.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                    检索真实文献并导入 BibTeX
+                {/* Live Verified Literature Search + One-Click Import From Project Library */}
+                <div className="dl-card rounded-xl p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[13px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                      参考文献与 BibTeX 导入
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="paper-import-library-bib-btn"
+                      disabled={importingLibBib}
+                      onClick={() => void handleImportLibraryBib()}
+                      className="dl-btn dl-btn-sm dl-btn-outline shrink-0"
+                    >
+                      {importingLibBib ? <Loader2 className="h-3 w-3 animate-spin" /> : <BookMarked className="h-3 w-3" />}
+                      从文献库导入
+                    </button>
                   </div>
                   <form onSubmit={handleSearchBib} className="flex gap-1.5">
                     <input
                       value={bibSearchQ}
                       onChange={(e) => setBibSearchQ(e.target.value)}
-                      placeholder="输入英文关键词或 DOI…"
-                      className="flex-1 rounded-xl border px-3 py-1.5 text-[12.5px] outline-none"
+                      placeholder="输入英文关键词或 DOI 检索…"
+                      className="flex-1 h-[28px] rounded-md border px-2.5 text-[12px] outline-none"
                       style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                     />
                     <button
                       type="submit"
                       disabled={bibSearching || !bibSearchQ.trim()}
-                      className="rounded-xl px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-45"
-                      style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                      className="dl-btn dl-btn-sm dl-btn-primary shrink-0"
                     >
                       {bibSearching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '检索'}
                     </button>
                   </form>
                   {bibHits.length > 0 && (
-                    <div className="dl-hairline-list max-h-[220px] overflow-y-auto pr-1">
+                    <div className="dl-hairline-list max-h-[210px] overflow-y-auto pr-1">
                       {bibHits.map((hit) => (
-                        <div
-                          key={hit.cite_key + hit.title}
-                          className="py-2.5 space-y-1 text-[12px]"
-                        >
+                        <div key={hit.cite_key + hit.title} className="py-2 space-y-1 text-[12px]">
                           <div className="font-medium line-clamp-2" style={{ color: 'var(--dl-text)' }}>
                             {hit.title}
                           </div>
@@ -2210,8 +2657,7 @@ export const PaperStudio: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => appendBibEntry(hit.bibtex, hit.cite_key)}
-                              className="text-[11.5px] px-2 py-0.5 rounded-md hover:bg-[var(--dl-hover)]"
-                              style={{ background: 'var(--dl-wash-bg)', color: 'var(--dl-text)' }}
+                              className="dl-btn dl-btn-sm dl-btn-secondary"
                             >
                               + 加入 .bib
                             </button>
@@ -2221,8 +2667,7 @@ export const PaperStudio: React.FC<Props> = ({
                                 appendBibEntry(hit.bibtex, hit.cite_key);
                                 insertAtTexCursor(`\\cite{${hit.cite_key}}`);
                               }}
-                              className="text-[11.5px] font-mono px-2 py-0.5 rounded-md hover:bg-[var(--dl-hover)]"
-                              style={{ background: 'var(--dl-wash-bg)', color: 'var(--dl-accent)' }}
+                              className="dl-btn dl-btn-sm dl-btn-outline font-mono"
                             >
                               + \cite&#123;{hit.cite_key}&#125;
                             </button>
@@ -2233,11 +2678,11 @@ export const PaperStudio: React.FC<Props> = ({
                   )}
 
                   {bibKeysInDraft.length > 0 && (
-                    <div className="pt-2 border-t space-y-1.5" style={{ borderColor: 'var(--dl-border)' }}>
+                    <div className="pt-2 border-t space-y-1.5" style={{ borderColor: 'var(--dl-border-soft)' }}>
                       <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                         已登记引文键（点击插入正文）：
                       </div>
-                      <div className="flex flex-wrap gap-1.5">
+                      <div className="flex flex-wrap gap-1">
                         {bibKeysInDraft.map((k) => (
                           <button
                             key={k}
@@ -2257,27 +2702,26 @@ export const PaperStudio: React.FC<Props> = ({
             </div>
           </div>
         ) : (
-          /* ===================== TAB 4: INDEPENDENT REVIEW & BIBTEX AUDIT ===================== */
-          <div className="max-w-7xl mx-auto px-6 py-6 grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+          /* ===================== TAB 4: INDEPENDENT REVIEW & BIBTEX AUDIT (P0 CRASH-SAFE + JUMP-TO-LINE) ===================== */
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
             {/* Left Card: Independent Review Agent & Numerical Consistency Auditor */}
-            <section className="dl-card rounded-xl p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-[16px] font-semibold flex items-center gap-2" style={{ color: 'var(--dl-text)' }}>
-                    <Shield className="h-4.5 w-4.5" style={{ color: 'var(--dl-accent)' }} />
-                    独立审稿核验与数值一致性拦截
-                  </h2>
-                  <p className="text-[12.5px] mt-0.5" style={{ color: 'var(--dl-text-secondary)' }}>
-                    逐条比对正文数值与图件 / 原始 CSV 真相池，拦截无依据数值、统计越界与悬空图引用。
-                  </p>
-                </div>
+            <section data-testid="paper-audit-review-card" className="dl-card rounded-xl p-5 space-y-4">
+              <div className="space-y-1">
+                <h2 className="text-[15.5px] font-semibold flex items-center gap-2" style={{ color: 'var(--dl-text)' }}>
+                  <Shield className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+                  独立审稿核验与数值一致性拦截
+                </h2>
+                <p className="text-[12.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                  逐条比对正文数值与图件 / 原始 CSV 真相池，拦截无依据数值、统计越界与悬空图引用。
+                </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
                 <select
+                  aria-label="独立审稿模型选择"
                   value={reviewerModelId}
                   onChange={(e) => setReviewerModelId(e.target.value)}
-                  className="flex-1 min-w-[180px] rounded-xl border px-3 py-2 text-[13px] outline-none"
+                  className="flex-1 min-w-[180px] h-[30px] rounded-md border px-2.5 text-[12.5px] outline-none"
                   style={{ background: 'var(--dl-subtle)', borderColor: 'var(--dl-border)', color: 'var(--dl-text)' }}
                 >
                   {modelChoices.map((m) => (
@@ -2290,15 +2734,14 @@ export const PaperStudio: React.FC<Props> = ({
                   type="button"
                   disabled={reviewing}
                   onClick={() => void handleRunReview()}
-                  className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-[13.5px] font-medium transition hover:opacity-90 disabled:opacity-50"
-                  style={{ background: 'var(--dl-accent)', color: 'var(--dl-accent-fg)' }}
+                  className="dl-btn dl-btn-primary h-[30px] shrink-0 whitespace-nowrap"
                 >
-                  {reviewing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Shield className="h-4 w-4" />}
+                  {reviewing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Shield className="h-3.5 w-3.5" />}
                   启动独立审稿核验
                 </button>
               </div>
 
-              {reviewDet ? (
+              {hasReviewReport ? (
                 <div className="space-y-4">
                   {/* Scorecard */}
                   <div className="grid grid-cols-3 gap-2.5">
@@ -2310,15 +2753,17 @@ export const PaperStudio: React.FC<Props> = ({
                         className="text-[22px] font-bold mt-0.5 dl-tabular"
                         style={{
                           color:
-                            reviewDet.readiness_score >= 85
-                              ? 'var(--dl-status-ok)'
-                              : reviewDet.readiness_score >= 65
-                                ? 'var(--dl-status-warn)'
-                                : 'var(--dl-status-err)',
+                            detReadinessScore == null
+                              ? 'var(--dl-text-muted)'
+                              : detReadinessScore >= 85
+                                ? 'var(--dl-status-ok)'
+                                : detReadinessScore >= 65
+                                  ? 'var(--dl-status-warn)'
+                                  : 'var(--dl-status-err)',
                         }}
                       >
-                        {reviewDet.readiness_score}
-                        <span className="text-[12px] font-normal opacity-60">/100</span>
+                        {detReadinessScore ?? '—'}
+                        {detReadinessScore != null && <span className="text-[12px] font-normal opacity-60">/100</span>}
                       </div>
                     </div>
                     <div className="rounded-lg p-3 text-center" style={{ background: 'var(--dl-wash-bg)' }}>
@@ -2327,9 +2772,9 @@ export const PaperStudio: React.FC<Props> = ({
                       </div>
                       <div
                         className="text-[22px] font-bold mt-0.5 dl-tabular"
-                        style={{ color: reviewDet.ungrounded_numbers.length > 0 ? 'var(--dl-status-err)' : 'var(--dl-status-ok)' }}
+                        style={{ color: detUngroundedNums.length > 0 ? 'var(--dl-status-err)' : 'var(--dl-status-ok)' }}
                       >
-                        {reviewDet.ungrounded_numbers.length}
+                        {detUngroundedNums.length}
                       </div>
                     </div>
                     <div className="rounded-lg p-3 text-center" style={{ background: 'var(--dl-wash-bg)' }}>
@@ -2337,122 +2782,194 @@ export const PaperStudio: React.FC<Props> = ({
                         审稿评级
                       </div>
                       <div className="text-[13px] font-semibold mt-1.5 leading-snug" style={{ color: 'var(--dl-text)' }}>
-                        {peerReview?.verdict === 'Ready for Submission'
-                          ? '可投稿 (Ready)'
-                          : peerReview?.verdict === 'Minor Revision'
-                            ? '小修 (Minor)'
-                            : peerReview?.verdict === 'Major Revision'
-                              ? '大修 (Major)'
-                              : peerReview?.verdict || '—'}
+                        {(() => {
+                          const raw = String(peerReview?.verdict || '').trim();
+                          const norm = raw.toLowerCase().replace(/[\s-]+/g, '_');
+                          if (norm === 'ready_for_submission' || norm === 'accept' || norm === 'accepted') return '可投稿 (Ready)';
+                          if (norm === 'minor_revision' || norm === 'minor') return '小修 (Minor)';
+                          if (norm === 'major_revision' || norm === 'major') return '大修 (Major)';
+                          if (norm === 'reject' || norm === 'rejected') return '拒稿 (Reject)';
+                          return raw || '—';
+                        })()}
                       </div>
                     </div>
                   </div>
 
                   {/* Critical Stat Sanity Issues */}
-                  {reviewDet.stat_sanity_issues.length > 0 && (
-                    <div className="dl-status-err rounded-lg border p-3.5 space-y-1.5">
+                  {detStatIssues.length > 0 && (
+                    <div className="dl-status-err rounded-lg border p-3.5 space-y-2">
                       <div className="text-[13px] font-semibold flex items-center gap-1.5">
-                        <ShieldAlert className="h-4 w-4" /> 统计学数学越界错误（必须修复）
+                        <ShieldAlert className="h-4 w-4 shrink-0" /> 统计学数学越界错误（必须修复）
                       </div>
-                      {reviewDet.stat_sanity_issues.map((it, idx) => (
-                        <div key={idx} className="text-[12.5px] space-y-0.5">
-                          <div className="font-medium">
-                            L{it.line} · {it.message}
+                      {detStatIssues.map((it, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-md px-3 py-2 text-[12px] flex items-start justify-between gap-2"
+                          style={{ background: 'var(--dl-card)' }}
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="font-medium" style={{ color: 'var(--dl-status-err)' }}>
+                              L{it.line ?? 1} · {it.message}
+                            </div>
+                            {it.excerpt && (
+                              <div className="font-mono text-[11.5px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                                {it.excerpt}
+                              </div>
+                            )}
                           </div>
-                          <div className="font-mono text-[11.5px] opacity-80 truncate">{it.excerpt}</div>
+                          <button
+                            type="button"
+                            onClick={() => jumpToTexLine(it.line ?? 1, `定位统计异常 L${it.line ?? 1}：${it.message}`)}
+                            className="dl-btn dl-btn-sm dl-btn-outline shrink-0 font-mono"
+                          >
+                            定位 L{it.line ?? 1} →
+                          </button>
                         </div>
                       ))}
                     </div>
                   )}
 
-                  {/* Ungrounded Numbers Interceptor */}
-                  {reviewDet.ungrounded_numbers.length > 0 ? (
-                    <div className="dl-status-warn rounded-lg border p-3.5 space-y-2">
-                      <div className="text-[13px] font-semibold flex items-center gap-1.5">
-                        <AlertTriangle className="h-4 w-4" /> 拦截到无依据正文数值（共 {reviewDet.ungrounded_numbers.length} 处 · 已比对 {reviewDet.ground_truth_count} 项真相数值）
+                  {/* Ungrounded Numbers Interceptor with Jump-to-Line */}
+                  {reviewDet && (
+                    detUngroundedNums.length > 0 ? (
+                      <div className="dl-status-warn rounded-lg border p-3.5 space-y-2">
+                        <div className="text-[13px] font-semibold flex items-center gap-1.5">
+                          <AlertTriangle className="h-4 w-4 shrink-0" /> 拦截到无依据正文数值（共 {detUngroundedNums.length} 处 · 已比对 {detGroundTruthCount} 项真相数值）
+                        </div>
+                        <div className="space-y-1.5 max-h-[220px] overflow-y-auto pr-1">
+                          {detUngroundedNums.map((item, idx) => {
+                            const ln = typeof item.line === 'number' && item.line > 0 ? item.line : 1;
+                            return (
+                              <div
+                                key={idx}
+                                className="rounded-md px-3 py-2 text-[12px] flex items-start justify-between gap-2"
+                                style={{ background: 'var(--dl-card)' }}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="font-mono font-semibold" style={{ color: 'var(--dl-status-warn)' }}>
+                                    L{ln} · 数值「{item.value || '—'}」
+                                  </div>
+                                  {item.excerpt && (
+                                    <div className="font-mono text-[11.5px] truncate mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
+                                      {item.excerpt}
+                                    </div>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  data-testid={`audit-jump-line-${ln}`}
+                                  onClick={() => jumpToTexLine(ln, `核查无依据数值 L${ln}：${item.value}`)}
+                                  className="dl-btn dl-btn-sm dl-btn-outline shrink-0 font-mono"
+                                >
+                                  定位 L{ln} →
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
-                      <div className="space-y-1.5 max-h-[200px] overflow-y-auto pr-1">
-                        {reviewDet.ungrounded_numbers.map((item, idx) => (
-                          <div
-                            key={idx}
-                            className="rounded-md px-3 py-2 text-[12px]"
-                            style={{ background: 'var(--dl-card)' }}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-mono font-semibold" style={{ color: 'var(--dl-status-warn)' }}>
-                                L{item.line} · 数值「{item.value}」
-                              </span>
-                            </div>
-                            <div className="font-mono text-[11.5px] truncate mt-0.5" style={{ color: 'var(--dl-text-muted)' }}>
-                              {item.excerpt}
-                            </div>
-                          </div>
-                        ))}
+                    ) : (
+                      <div className="dl-status-ok rounded-lg border px-3.5 py-2.5 text-[12.5px] flex items-center gap-2">
+                        <CheckCircle2 className="h-4 w-4 shrink-0" />
+                        正文数值与已上传图表/CSV 真相池（{detGroundTruthCount} 项）一致，未发现明显无依据数值。
                       </div>
-                    </div>
-                  ) : (
-                    <div className="dl-status-ok rounded-lg border px-3.5 py-2.5 text-[12.5px] flex items-center gap-2">
-                      <CheckCircle2 className="h-4 w-4 shrink-0" />
-                      正文数值与已上传图表/CSV 真相池（{reviewDet.ground_truth_count} 项）一致，未发现明显无依据数值。
-                    </div>
+                    )
                   )}
 
-                  {/* Figure Cross-Ref & Layout Checks */}
-                  {(reviewDet.dangling_fig_refs.length > 0 ||
-                    reviewDet.unreferenced_figs.length > 0 ||
-                    reviewDet.dangling_cites.length > 0 ||
-                    reviewDet.layout_issues.length > 0) && (
+                  {/* Figure Cross-Ref & Layout Checks with Jump-to-Line */}
+                  {(detDanglingFigRefs.length > 0 ||
+                    detUnreferencedFigs.length > 0 ||
+                    detDanglingCites.length > 0 ||
+                    detLayoutIssues.length > 0) && (
                     <div className="rounded-lg p-3.5 space-y-2 text-[12.5px]" style={{ background: 'var(--dl-wash-bg)' }}>
                       <div className="font-semibold" style={{ color: 'var(--dl-text)' }}>
                         图表引用与排版合规核查
                       </div>
-                      {reviewDet.dangling_fig_refs.length > 0 && (
-                        <div style={{ color: 'var(--dl-status-err)' }}>
-                          • 悬空图引用（\ref 目标不存在）：{reviewDet.dangling_fig_refs.join(', ')}
+                      {detDanglingFigRefs.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[12px] font-medium" style={{ color: 'var(--dl-status-err)' }}>
+                            悬空图引用（\ref 目标不存在）：
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {detDanglingFigRefs.map((refKey) => {
+                              const ln = findLineForToken(texDraft, `\\ref{${refKey}}`);
+                              return (
+                                <button
+                                  key={refKey}
+                                  type="button"
+                                  onClick={() => jumpToTexLine(ln, `修复悬空图引用 \\ref{${refKey}} (L${ln})`)}
+                                  className="dl-btn dl-btn-sm dl-btn-outline font-mono"
+                                  style={{ color: 'var(--dl-status-err)' }}
+                                >
+                                  {refKey} · 定位 L{ln} →
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       )}
-                      {reviewDet.unreferenced_figs.length > 0 && (
+                      {detUnreferencedFigs.length > 0 && (
                         <div style={{ color: 'var(--dl-status-warn)' }}>
-                          • 尚未在正文通过 \ref 讨论的图件：{reviewDet.unreferenced_figs.join(', ')}
+                          • 尚未在正文通过 \ref 讨论的图件：{detUnreferencedFigs.join(', ')}
                         </div>
                       )}
-                      {reviewDet.dangling_cites.length > 0 && (
-                        <div style={{ color: 'var(--dl-status-err)' }}>
-                          • 正文 \cite 缺失于 references.bib：{reviewDet.dangling_cites.join(', ')}
+                      {detDanglingCites.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[12px] font-medium" style={{ color: 'var(--dl-status-err)' }}>
+                            正文 \cite 缺失于 references.bib：
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {detDanglingCites.map((ck) => {
+                              const ln = findLineForToken(texDraft, ck);
+                              return (
+                                <button
+                                  key={ck}
+                                  type="button"
+                                  onClick={() => jumpToTexLine(ln, `修复缺失引文 \\cite{${ck}} (L${ln})`)}
+                                  className="dl-btn dl-btn-sm dl-btn-outline font-mono"
+                                  style={{ color: 'var(--dl-status-err)' }}
+                                >
+                                  {ck} · 定位 L{ln} →
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       )}
-                      {reviewDet.layout_issues.map((li, i) => (
+                      {detLayoutIssues.map((li, i) => (
                         <div key={i} style={{ color: 'var(--dl-text-secondary)' }}>
-                          • [{li.figure}] {li.message}
+                          • [{li?.figure || 'Layout'}] {li?.message || ''}
                         </div>
                       ))}
                     </div>
                   )}
 
-                  {/* Independent Reviewer Summary & Issues */}
+                  {/* Independent Reviewer Summary, Localized 5-Dim Scores (.toFixed(1)) & Issues */}
                   {peerReview && (
                     <div className="rounded-lg p-4 space-y-3" style={{ background: 'var(--dl-wash-bg)' }}>
-                      <div className="flex items-center justify-between text-[13px]">
+                      <div className="flex items-center justify-between gap-2 text-[13px]">
                         <span className="font-semibold" style={{ color: 'var(--dl-text)' }}>
                           独立审稿人意见
                         </span>
-                        <span className="font-mono text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                          {peerReview.reviewer_model}
-                        </span>
+                        {peerReview.reviewer_model && (
+                          <span className="font-mono text-[11.5px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                            {peerReview.reviewer_model}
+                          </span>
+                        )}
                       </div>
-                      {Object.keys(peerReview.scores || {}).length > 0 && (
-                        <div className="grid grid-cols-5 gap-1.5">
-                          {Object.entries(peerReview.scores).map(([k, v]) => (
+                      {peerScoresEntries.length > 0 && (
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                          {peerScoresEntries.map(([k, v]) => (
                             <div
                               key={k}
                               className="rounded-md p-2 text-center"
                               style={{ background: 'var(--dl-card)' }}
                             >
-                              <div className="text-[11.5px] uppercase truncate" style={{ color: 'var(--dl-text-muted)' }}>
-                                {k}
+                              <div className="text-[11.5px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                                {formatScoreLabel(k)}
                               </div>
                               <div className="text-[15px] font-bold dl-tabular" style={{ color: 'var(--dl-accent)' }}>
-                                {v}
+                                {formatScoreValue(v)}
                               </div>
                             </div>
                           ))}
@@ -2463,21 +2980,25 @@ export const PaperStudio: React.FC<Props> = ({
                           {peerReview.summary}
                         </p>
                       )}
-                      {peerReview.major_issues.length > 0 && (
+                      {peerMajorIssues.length > 0 && (
                         <div className="space-y-1">
-                          <div className="text-[12px] font-semibold" style={{ color: 'var(--dl-status-err)' }}>Major Issues</div>
+                          <div className="text-[12px] font-semibold" style={{ color: 'var(--dl-status-err)' }}>
+                            主要问题（Major Issues）
+                          </div>
                           <ul className="list-disc pl-4 space-y-1 text-[12.5px]" style={{ color: 'var(--dl-text)' }}>
-                            {peerReview.major_issues.map((m, i) => (
+                            {peerMajorIssues.map((m, i) => (
                               <li key={i}>{m}</li>
                             ))}
                           </ul>
                         </div>
                       )}
-                      {peerReview.minor_issues.length > 0 && (
+                      {peerMinorIssues.length > 0 && (
                         <div className="space-y-1">
-                          <div className="text-[12px] font-semibold" style={{ color: 'var(--dl-status-warn)' }}>Minor Issues</div>
+                          <div className="text-[12px] font-semibold" style={{ color: 'var(--dl-status-warn)' }}>
+                            次要建议（Minor Issues）
+                          </div>
                           <ul className="list-disc pl-4 space-y-1 text-[12.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
-                            {peerReview.minor_issues.map((m, i) => (
+                            {peerMinorIssues.map((m, i) => (
                               <li key={i}>{m}</li>
                             ))}
                           </ul>
@@ -2497,58 +3018,78 @@ export const PaperStudio: React.FC<Props> = ({
               )}
             </section>
 
-            {/* Right Card: Live BibTeX Hallucination & Metadata Verifier */}
-            <section className="dl-card rounded-xl p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-[16px] font-semibold flex items-center gap-2" style={{ color: 'var(--dl-text)' }}>
-                    <CheckCircle2 className="h-4.5 w-4.5" style={{ color: 'var(--dl-accent)' }} />
-                    BibTeX 参考文献真伪与撤稿校验
+            {/* Right Card: Live BibTeX Hallucination & Metadata Verifier (Non-wrapping Header CTA) */}
+            <section data-testid="paper-audit-bib-card" className="dl-card rounded-xl p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-[15.5px] font-semibold flex items-center gap-2" style={{ color: 'var(--dl-text)' }}>
+                    <CheckCircle2 className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-accent)' }} />
+                    <span>BibTeX 参考文献真伪与撤稿校验</span>
                   </h2>
-                  <p className="text-[12.5px] mt-0.5" style={{ color: 'var(--dl-text-secondary)' }}>
-                    直连 CrossRef + OpenAlex 双源核查 DOI、题名、作者与年份，拦截大模型编造引文并支持一键修复。
+                  <p className="text-[12.5px] mt-1 leading-5" style={{ color: 'var(--dl-text-secondary)' }}>
+                    直连 CrossRef + OpenAlex 双源核查 DOI、题名、作者与年份，拦截编造引文并支持一键修复。
                   </p>
                 </div>
                 <button
                   type="button"
                   disabled={verifyingBib}
                   onClick={() => void handleVerifyBib()}
-                  className="dl-btn dl-btn-primary disabled:opacity-50"
+                  className="dl-btn dl-btn-primary h-[30px] shrink-0 whitespace-nowrap"
                 >
-                  {verifyingBib ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                  {verifyingBib ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
                   校验全部 BibTeX
                 </button>
               </div>
 
-              {bibReport?.counts ? (
+              {bibCounts ? (
                 <div className="space-y-3.5">
                   <div className="grid grid-cols-4 gap-2">
                     <div className="rounded-lg p-2.5 text-center" style={{ background: 'var(--dl-wash-bg)' }}>
-                      <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>已核实</div>
-                      <div className="text-[19px] font-bold dl-tabular" style={{ color: 'var(--dl-status-ok)' }}>{bibReport.counts.verified}</div>
+                      <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                        已核实
+                      </div>
+                      <div className="text-[19px] font-bold dl-tabular" style={{ color: 'var(--dl-status-ok)' }}>
+                        {bibCounts.verified}
+                      </div>
                     </div>
                     <div className="rounded-lg p-2.5 text-center" style={{ background: 'var(--dl-wash-bg)' }}>
-                      <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>字段冲突</div>
-                      <div className="text-[19px] font-bold dl-tabular" style={{ color: 'var(--dl-status-warn)' }}>{bibReport.counts.mismatch}</div>
+                      <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                        字段冲突
+                      </div>
+                      <div className="text-[19px] font-bold dl-tabular" style={{ color: 'var(--dl-status-warn)' }}>
+                        {bibCounts.mismatch}
+                      </div>
                     </div>
                     <div className="rounded-lg p-2.5 text-center" style={{ background: 'var(--dl-wash-bg)' }}>
-                      <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>已撤稿</div>
-                      <div className="text-[19px] font-bold dl-tabular" style={{ color: 'var(--dl-status-err)' }}>{bibReport.counts.retracted}</div>
+                      <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                        已撤稿
+                      </div>
+                      <div className="text-[19px] font-bold dl-tabular" style={{ color: 'var(--dl-status-err)' }}>
+                        {bibCounts.retracted}
+                      </div>
                     </div>
                     <div className="rounded-lg p-2.5 text-center" style={{ background: 'var(--dl-wash-bg)' }}>
-                      <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>疑似伪造</div>
-                      <div className="text-[19px] font-bold dl-tabular" style={{ color: 'var(--dl-status-err)' }}>{bibReport.counts.fabricated}</div>
+                      <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                        疑似伪造
+                      </div>
+                      <div className="text-[19px] font-bold dl-tabular" style={{ color: 'var(--dl-status-err)' }}>
+                        {bibCounts.fabricated}
+                      </div>
                     </div>
                   </div>
 
-                  {(bibReport.missing_in_bib || []).length > 0 && (
+                  {bibMissingInBib.length > 0 && (
                     <div className="dl-status-warn rounded-lg border px-3.5 py-2 text-[12.5px]">
-                      正文引用了但 references.bib 缺失的键：{bibReport.missing_in_bib?.join(', ')}
+                      正文引用了但 references.bib 缺失的键：{bibMissingInBib.join(', ')}
                     </div>
                   )}
 
-                  <div className="dl-hairline-list rounded-lg max-h-[460px] overflow-y-auto px-3" style={{ background: 'var(--dl-wash-bg)' }}>
-                    {(bibReport.entries || []).map((entry) => {
+                  <div
+                    className="dl-hairline-list rounded-lg max-h-[460px] overflow-y-auto px-3"
+                    style={{ background: 'var(--dl-wash-bg)' }}
+                  >
+                    {bibEntries.map((entry) => {
+                      const entryIssues = Array.isArray(entry?.issues) ? entry.issues : [];
                       const badge =
                         entry.status === 'verified'
                           ? { text: '已核实', cls: 'dl-status-ok', Icon: CheckCircle2 }
@@ -2566,7 +3107,9 @@ export const PaperStudio: React.FC<Props> = ({
                                 <span className="font-mono text-[12.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
                                   {entry.key}
                                 </span>
-                                <span className={`inline-flex items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[11.5px] font-medium ${badge.cls}`}>
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[11.5px] font-medium ${badge.cls}`}
+                                >
                                   <Icon className="h-3 w-3" /> {badge.text}
                                 </span>
                               </div>
@@ -2574,7 +3117,7 @@ export const PaperStudio: React.FC<Props> = ({
                                 {entry.title || '（无题名）'}
                               </div>
                               <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                                {entry.year || '年份缺失'} · {entry.doi || '无 DOI'} · 核验源：{entry.source}
+                                {entry.year || '年份缺失'} · {entry.doi || '无 DOI'} · 核验源：{entry.source || '—'}
                               </div>
                             </div>
                             {entry.status === 'mismatch' && entry.fixed_bibtex && (
@@ -2587,9 +3130,9 @@ export const PaperStudio: React.FC<Props> = ({
                               </button>
                             )}
                           </div>
-                          {entry.issues.length > 0 && (
+                          {entryIssues.length > 0 && (
                             <ul className="list-disc pl-4 space-y-0.5 text-[12px]" style={{ color: 'var(--dl-status-err)' }}>
-                              {entry.issues.map((iss, i) => (
+                              {entryIssues.map((iss, i) => (
                                 <li key={i}>{iss}</li>
                               ))}
                             </ul>
@@ -2597,9 +3140,9 @@ export const PaperStudio: React.FC<Props> = ({
                         </div>
                       );
                     })}
-                    {(bibReport.entries || []).length === 0 && (
+                    {bibEntries.length === 0 && (
                       <div className="text-center py-8 text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
-                        当前 references.bib 为空。请在「图文联合写作 → references.bib」粘贴或检索真实文献后校验。
+                        当前 references.bib 为空。请在「3. 写作 → references.bib」一键从文献库导入或检索添加。
                       </div>
                     )}
                   </div>
@@ -2617,6 +3160,58 @@ export const PaperStudio: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* Restrained Figure Lightbox Zoom Modal (solid dark scrim) */}
+      {lightboxFigure && activePaper && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`放大查看图件 ${lightboxFigure.title}`}
+          data-testid="paper-figure-lightbox"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 sm:p-8 dl-overlay-in"
+          onClick={() => setLightboxFigure(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="dl-popover max-w-[92vw] max-h-[90vh] rounded-xl overflow-hidden flex flex-col"
+          >
+            <div
+              className="px-4 py-2.5 border-b flex items-center justify-between gap-3"
+              style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+            >
+              <div className="min-w-0 flex items-center gap-2">
+                <span className="text-[12px] font-semibold" style={{ color: 'var(--dl-accent)' }}>
+                  Fig. {lightboxFigure.order_index}
+                </span>
+                <span className="text-[13px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                  {lightboxFigure.title}
+                </span>
+                {lightboxFigure.width_px > 0 && (
+                  <span className="text-[11.5px] font-mono shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+                    {lightboxFigure.width_px}×{lightboxFigure.height_px}px
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                aria-label="关闭大图预览"
+                onClick={() => setLightboxFigure(null)}
+                className="p-1 rounded hover:bg-[var(--dl-hover)]"
+                style={{ color: 'var(--dl-text-muted)' }}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-4 overflow-auto flex items-center justify-center" style={{ backgroundColor: 'var(--dl-bg)' }}>
+              <img
+                src={api.paperFigureAssetUrl(activePaper.id, lightboxFigure.id, false)}
+                alt={lightboxFigure.title}
+                className="max-w-full max-h-[76vh] object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add Custom Venue Modal */}
       {showAddVenue && (

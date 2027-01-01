@@ -49,6 +49,7 @@ import type {
   McpServerItem,
   MessageItem,
   MetaResponse,
+  PaperBibImportLibraryResponse,
   PaperBibSearchHit,
   PaperCompileResult,
   PaperFigure,
@@ -650,10 +651,47 @@ export const api = {
       body: JSON.stringify({ query, limit }),
     }),
 
+  importPaperBibFromLibrary: (paperId: string, payload: { paper_ids?: string[] } = {}) =>
+    req<PaperBibImportLibraryResponse>(`/api/papers/${encodeURIComponent(paperId)}/bib/import-library`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
   compilePaperLatex: (paperId: string) =>
     req<PaperCompileResult>(`/api/papers/${encodeURIComponent(paperId)}/compile`, { method: 'POST' }),
 
   paperExportZipUrl: (paperId: string) => `/api/papers/${encodeURIComponent(paperId)}/export-zip`,
+
+  exportPaperDocx: async (paperId: string, fallbackTitle = 'manuscript'): Promise<{ ok: boolean; filename: string }> => {
+    const resp = await fetch(`/api/papers/${encodeURIComponent(paperId)}/export-docx`, {
+      method: 'POST',
+    });
+    if (!resp.ok) {
+      let msg = `HTTP ${resp.status}`;
+      const txt = await resp.text();
+      try {
+        const data = JSON.parse(txt);
+        msg = data.detail || data.message || msg;
+      } catch {
+        if (txt) msg = txt.slice(0, 300);
+      }
+      throw new ApiError(resp.status, msg);
+    }
+    const blob = await resp.blob();
+    const cd = resp.headers.get('content-disposition') || '';
+    const match = cd.match(/filename\*?=(?:UTF-8''|")?([^";\r\n"]+)/i);
+    const filename = match ? decodeURIComponent(match[1]) : `${fallbackTitle}.docx`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename.endsWith('.docx') ? filename : `${filename}.docx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    return { ok: true, filename: a.download };
+  },
 
   // ---- Scientific Brainstorm Studio ----
   listBrainstorms: (projectId?: string) =>

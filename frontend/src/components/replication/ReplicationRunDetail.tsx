@@ -3,21 +3,23 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   Download,
   ExternalLink,
   FileArchive,
   FileCheck2,
+  FlaskConical,
   Info,
+  Layers,
   Loader2,
   ShieldAlert,
   ShieldCheck,
-  FlaskConical,
 } from 'lucide-react';
 import { api } from '../../api';
 import type { ReplicationRunItem, ResearchRunSummary, RunDiagnosisStep } from '../../types';
 import { EmptyState } from '../ui';
-import { DiagnosisCard } from './DiagnosisCard';
 import { LinkedResearchPanel } from './LinkedResearchPanel';
 import { VERDICT_META, formatNum, formatTimestamp, shortHash, shortPaperName } from './replicationUiHelpers';
 
@@ -25,6 +27,7 @@ interface Props {
   projectId: string;
   run: ReplicationRunItem | null;
   hasModelKey?: boolean;
+  cacheReady?: boolean;
   researchRuns?: ResearchRunSummary[];
   researchLoading?: boolean;
   researchError?: string;
@@ -39,6 +42,7 @@ export const ReplicationRunDetail: React.FC<Props> = ({
   projectId,
   run,
   hasModelKey = false,
+  cacheReady = true,
   researchRuns = [],
   researchLoading = false,
   researchError = '',
@@ -51,6 +55,7 @@ export const ReplicationRunDetail: React.FC<Props> = ({
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
   const [launchingResearch, setLaunchingResearch] = useState(false);
+  const [metaExpanded, setMetaExpanded] = useState(false);
 
   if (!run) {
     return (
@@ -125,7 +130,7 @@ export const ReplicationRunDetail: React.FC<Props> = ({
     hasModelKey && run.audit_pack_available && !['failed', 'stopped', 'read_only'].includes(run.status),
   );
   const disabledResearchReason = !hasModelKey
-    ? '尚未配置对话模型：请在「设置 → 对话大模型」填写云端 API Key，或连接用户自备的本机 OpenAI 兼容服务（如 llama.cpp / Ollama；便携包不含模型权重与推理程序）。离线复算与导出核查包无需模型。'
+    ? '尚未配置对话模型：请在「设置 → 模型配置」填写云端 API Key，或连接本机 OpenAI 兼容服务（如 llama.cpp / Ollama）。离线复算与导出核查包无需模型。'
     : !run.audit_pack_available
       ? '当前记录缺少完整校验证据清单或存在异常数值，暂不可启动多角色证据研究。'
       : ['failed', 'stopped', 'read_only'].includes(run.status)
@@ -153,159 +158,108 @@ export const ReplicationRunDetail: React.FC<Props> = ({
     }
   };
 
-  return (
-    <div data-testid="replication-run-detail" className="space-y-4 min-w-0">
-      {/* Header Summary Card */}
-      <section
-        className="dl-card rounded-lg p-4 space-y-3 min-w-0"
-        style={{ borderColor: verdict.borderColor }}
-      >
-        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 min-w-0">
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                data-testid="detail-verdict-badge"
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border text-[12px] font-semibold leading-tight ${verdict.badgeClass}`}
-              >
-                {run.status === 'passed_exact' ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                ) : run.status === 'discrepancy_rounding_explained' ? (
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                ) : (
-                  <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                )}
-                <span>{verdict.label}</span>
-              </span>
-              {meta.offline_cache && (
-                <span className="dl-status-ok inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border text-[11.5px] leading-tight">
-                  <ShieldCheck className="h-3 w-3 shrink-0" /> 离线已验证缓存（未联网）
-                </span>
-              )}
-              {run.legacy && (
-                <span className="dl-pill-quiet inline-flex items-center px-2 py-0.5 rounded-[5px] text-[11.5px] leading-tight">
-                  旧版历史记录（只读兼容）
-                </span>
-              )}
-            </div>
-            <h2 className="text-[16px] font-semibold break-words" style={{ color: 'var(--dl-text)' }}>
-              {shortPaperName(tgt.paper_identifier)}
-            </h2>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-              <span className="font-mono">运行 ID：{run.id}</span>
-              <span>时间：{formatTimestamp(run.created_at)}</span>
-              <span>
-                模型参与：
-                {meta.model_participation === 'none'
-                  ? '未调用大模型（纯确定性文本检索与本机计算）'
-                  : meta.model_participation}
-              </span>
-            </div>
-          </div>
+  const diagnosisSteps =
+    run.diagnosis && run.diagnosis.code !== 'passed_verified' && Array.isArray(run.diagnosis.next_steps)
+      ? run.diagnosis.next_steps
+      : [];
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              data-testid="download-audit-pack-btn"
-              disabled={downloading || !run.audit_pack_available}
-              title={!run.audit_pack_available ? '当前记录缺少完整校验清单或未通过文件核查，不可导出核查包' : '下载可离线核验的 ZIP 核查包'}
-              onClick={() => void handleDownloadPack()}
-              className="dl-interactive dl-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-[12.5px] font-medium disabled:opacity-45 disabled:cursor-not-allowed"
+  return (
+    <div data-testid="replication-run-detail" className="space-y-3.5 min-w-0">
+      {/* Compact Top Title & Action Bar (no bloated gray notice wall) */}
+      <div className="flex flex-wrap items-start justify-between gap-2.5 min-w-0">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              data-testid="detail-verdict-badge"
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border text-[12px] font-semibold leading-tight ${verdict.badgeClass}`}
             >
-              {downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-              <span>下载离线核查包 (.zip)</span>
-            </button>
-            <button
-              type="button"
-              data-testid="launch-grounded-research-btn"
-              disabled={launchingResearch || !canLaunchResearch}
-              title={
-                disabledResearchReason ||
-                '基于本轮白名单核查文件启动有界多角色规划、并行分析、独立评审与综合'
-              }
-              onClick={() => void handleLaunchResearch()}
-              className="dl-interactive inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-[12.5px] hover:bg-[var(--dl-hover)] disabled:opacity-45 disabled:cursor-not-allowed"
-              style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
-            >
-              {launchingResearch ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FlaskConical className="h-3.5 w-3.5" />}
-              <span>发起多角色证据研究</span>
-            </button>
-            {run.conversation_id && (
-              <button
-                type="button"
-                onClick={() => onOpenConversation(run.conversation_id)}
-                className="dl-interactive inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-[12.5px] hover:bg-[var(--dl-hover)]"
-                style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text)' }}
+              {run.status === 'passed_exact' ? (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              ) : run.status === 'discrepancy_rounding_explained' ? (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>{verdict.label}</span>
+            </span>
+            {meta.offline_cache && (
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border text-[11.5px] leading-tight ${
+                  cacheReady ? 'dl-status-ok' : 'dl-pill-quiet border-[var(--dl-border)]'
+                }`}
               >
-                <ExternalLink className="h-3.5 w-3.5" />
-                <span>回看会话过程</span>
-              </button>
+                <ShieldCheck className="h-3 w-3 shrink-0" />
+                {cacheReady ? '离线已验证缓存（未联网）' : '历史离线复算（当时未联网）'}
+              </span>
+            )}
+            {run.legacy && (
+              <span className="dl-pill-quiet inline-flex items-center px-2 py-0.5 rounded-[5px] text-[11.5px] leading-tight">
+                旧版只读兼容
+              </span>
             )}
           </div>
+          <h2 className="text-[16px] font-semibold break-words" style={{ color: 'var(--dl-text)' }}>
+            {shortPaperName(tgt.paper_identifier)}
+          </h2>
         </div>
 
-        {!canLaunchResearch && disabledResearchReason && (
-          <div
-            data-testid="launch-research-disabled-reason"
-            className="rounded-xl border px-3 py-2 text-[12px] flex flex-wrap items-center justify-between gap-2"
-            style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            data-testid="download-audit-pack-btn"
+            disabled={downloading || !run.audit_pack_available}
+            title={!run.audit_pack_available ? '当前记录缺少完整校验清单或未通过文件核查，不可导出核查包' : '下载可离线核验的 ZIP 核查包'}
+            onClick={() => void handleDownloadPack()}
+            className="dl-btn dl-btn-primary dl-btn-sm"
           >
-            <span className="break-words flex-1 min-w-[200px]">{disabledResearchReason}</span>
-            {!hasModelKey && onOpenSettings && (
-              <button
-                type="button"
-                data-testid="open-model-settings-from-replication"
-                onClick={() => onOpenSettings('chat')}
-                className="dl-interactive rounded-lg border px-2.5 py-1 text-[11.5px] font-medium hover:bg-[var(--dl-hover)] shrink-0"
-                style={{ borderColor: 'var(--dl-border-strong)', backgroundColor: 'var(--dl-card)', color: 'var(--dl-text)' }}
-              >
-                前往模型设置
-              </button>
-            )}
-          </div>
-        )}
-
-        {downloadError && (
-          <div
-            role="alert"
-            className="dl-status-err rounded-lg border px-3 py-2 text-[12.5px] flex items-start gap-2"
+            {downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+            <span>下载核查包 (.zip)</span>
+          </button>
+          <button
+            type="button"
+            data-testid="launch-grounded-research-btn"
+            disabled={launchingResearch || !canLaunchResearch}
+            title={
+              disabledResearchReason ||
+              '基于本轮白名单核查文件启动有界多角色规划、并行分析、独立评审与综合'
+            }
+            onClick={() => void handleLaunchResearch()}
+            className="dl-btn dl-btn-outline dl-btn-sm"
           >
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-            <span className="break-words">{downloadError}</span>
-          </div>
-        )}
-      </section>
+            {launchingResearch ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FlaskConical className="h-3.5 w-3.5" />}
+            <span>发起多角色研究</span>
+          </button>
+          {run.conversation_id && (
+            <button
+              type="button"
+              onClick={() => onOpenConversation(run.conversation_id)}
+              className="dl-btn dl-btn-ghost dl-btn-sm"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>回看会话</span>
+            </button>
+          )}
+        </div>
+      </div>
 
-      {/* Structured Replication Diagnosis (shown when discrepancy, blocked, failed, or stopped) */}
-      {run.diagnosis && run.diagnosis.code !== 'passed_verified' && (
-        <DiagnosisCard
-          diagnosis={run.diagnosis}
-          compact
-          onAction={onDiagnosisAction ? (step) => onDiagnosisAction(null, step) : undefined}
-        />
+      {downloadError && (
+        <div role="alert" className="dl-status-err rounded-lg border px-3 py-2 text-[12.5px] flex items-start gap-2">
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+          <span className="break-words">{downloadError}</span>
+        </div>
       )}
 
-      {/* Linked Multi-Role Research, Evidence Traceback & Automatic Diagnostics */}
-      {onInspectEvidence && (
-        <LinkedResearchPanel
-          projectId={projectId}
-          runs={researchRuns}
-          loading={researchLoading}
-          error={researchError}
-          onInspectEvidence={onInspectEvidence}
-          onOpenConversation={onOpenConversation}
-          onDiagnosisAction={(r, step) => onDiagnosisAction?.(r, step)}
-          onShowToast={onShowToast}
-        />
-      )}
-
-      {/* Section 1: Core Target vs Primary vs Independent Check */}
-      <section className="dl-card rounded-lg p-4 space-y-3 min-w-0 scroll-mt-4">
+      {/* HERO SECTION (Top of Fold!): 1. Paper Target · Primary · Independent Check + Single Unified Verdict Bar */}
+      <section
+        className="dl-card rounded-xl p-4 space-y-3 min-w-0 scroll-mt-4"
+        style={{ borderColor: verdict.borderColor }}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-[14px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
             <FileCheck2 className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
             <span>1. 论文目标 · 主算 · 独立核对</span>
           </h3>
-          <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+          <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
             {inp.metric_description}
           </span>
         </div>
@@ -332,13 +286,13 @@ export const ReplicationRunDetail: React.FC<Props> = ({
           <>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div
-                className="rounded-lg p-3 space-y-1 min-w-0"
-                style={{ backgroundColor: 'var(--dl-wash-bg)' }}
+                className="rounded-lg px-3.5 py-3 space-y-1 min-w-0 border"
+                style={{ backgroundColor: 'var(--dl-wash-bg)', borderColor: 'var(--dl-border-soft)' }}
               >
                 <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                   {hasTarget ? `论文宣称目标（精度 ${tgt.precision_digits} 位）` : '论文宣称目标'}
                 </div>
-                <div className="text-[20px] font-semibold font-mono dl-tabular" style={{ color: 'var(--dl-text)' }}>
+                <div className="text-[22px] font-semibold font-mono dl-tabular leading-tight" style={{ color: 'var(--dl-text)' }}>
                   {hasTarget ? `${tgt.target_value}${unit}` : '未登记'}
                 </div>
                 <div className="text-[11.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
@@ -347,14 +301,14 @@ export const ReplicationRunDetail: React.FC<Props> = ({
               </div>
 
               <div
-                className="rounded-lg p-3 space-y-1 min-w-0"
-                style={{ backgroundColor: 'var(--dl-wash-bg)' }}
+                className="rounded-lg px-3.5 py-3 space-y-1 min-w-0 border"
+                style={{ backgroundColor: 'var(--dl-wash-bg)', borderColor: 'var(--dl-border-soft)' }}
               >
                 <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                   主算（Path A）
                 </div>
                 <div
-                  className="text-[20px] font-semibold font-mono dl-tabular"
+                  className="text-[22px] font-semibold font-mono dl-tabular leading-tight"
                   style={{ color: comp.matches_printed_direct ? 'var(--dl-status-ok)' : 'var(--dl-status-warn)' }}
                 >
                   {formatNum(prim.value, 6)}
@@ -366,13 +320,13 @@ export const ReplicationRunDetail: React.FC<Props> = ({
               </div>
 
               <div
-                className="rounded-lg p-3 space-y-1 min-w-0"
-                style={{ backgroundColor: 'var(--dl-wash-bg)' }}
+                className="rounded-lg px-3.5 py-3 space-y-1 min-w-0 border"
+                style={{ backgroundColor: 'var(--dl-wash-bg)', borderColor: 'var(--dl-border-soft)' }}
               >
                 <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
                   独立核对（Path B）
                 </div>
-                <div className="text-[20px] font-semibold font-mono dl-tabular" style={{ color: 'var(--dl-text)' }}>
+                <div className="text-[22px] font-semibold font-mono dl-tabular leading-tight" style={{ color: 'var(--dl-text)' }}>
                   {formatNum(chk.value, 6)}
                   {unit}
                 </div>
@@ -387,7 +341,7 @@ export const ReplicationRunDetail: React.FC<Props> = ({
 
             {/* Precision & Component breakdown */}
             <div
-              className="rounded-lg px-3 py-2.5 text-[12px] space-y-1.5"
+              className="rounded-lg px-3 py-2 text-[12px] flex flex-wrap items-center justify-between gap-2"
               style={{ backgroundColor: 'var(--dl-wash-bg)' }}
             >
               <div className="flex flex-wrap gap-x-4 gap-y-1 dl-tabular">
@@ -402,7 +356,11 @@ export const ReplicationRunDetail: React.FC<Props> = ({
                   </span>
                 )}
                 <span>
-                  直接舍入：<strong className="font-mono">{prim.rounded_direct ?? '—'}{prim.rounded_direct != null ? unit : ''}</strong>
+                  直接舍入：
+                  <strong className="font-mono">
+                    {prim.rounded_direct ?? '—'}
+                    {prim.rounded_direct != null ? unit : ''}
+                  </strong>
                 </span>
                 {prim.rounded_by_parts != null && (
                   <span>
@@ -411,12 +369,9 @@ export const ReplicationRunDetail: React.FC<Props> = ({
                 )}
               </div>
               {prim.components.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-0.5 font-mono text-[11.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                <div className="flex flex-wrap gap-1 font-mono text-[11.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
                   {prim.components.map((v, idx) => (
-                    <span
-                      key={idx}
-                      className="dl-pill-quiet px-2 py-0.5 rounded-[5px]"
-                    >
+                    <span key={idx} className="dl-pill-quiet px-2 py-0.5 rounded-[5px]">
                       PC{idx + 1}: {v.toFixed(4)}%
                     </span>
                   ))}
@@ -430,10 +385,10 @@ export const ReplicationRunDetail: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Prominent Discrepancy Explanation & Remaining Gaps — NEVER masked as green success */}
+        {/* Single Unified Verdict & Discrepancy Callout Bar */}
         <div
           data-testid="discrepancy-callout"
-          className={`rounded-lg border p-3.5 space-y-2 text-[12.5px] ${
+          className={`rounded-lg border px-3.5 py-2.5 space-y-2 text-[12.5px] ${
             run.status === 'passed_exact'
               ? 'dl-status-ok'
               : run.status === 'discrepancy_rounding_explained'
@@ -441,19 +396,37 @@ export const ReplicationRunDetail: React.FC<Props> = ({
                 : 'dl-status-err'
           }`}
         >
-          <div className="font-semibold flex items-center gap-1.5">
-            {run.status === 'passed_exact' ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-            ) : (
-              <AlertTriangle className="h-4 w-4 shrink-0" />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold flex items-center gap-1.5">
+              {run.status === 'passed_exact' ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+              )}
+              <span>
+                核查裁定：{run.diagnosis && run.diagnosis.code !== 'passed_verified' ? (run.diagnosis.category_label || verdict.label) : verdict.label}
+              </span>
+            </div>
+            {diagnosisSteps.length > 0 && onDiagnosisAction && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {diagnosisSteps.slice(0, 2).map((step, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => onDiagnosisAction(null, step)}
+                    className="dl-btn dl-btn-outline dl-btn-sm"
+                  >
+                    {step.label}
+                  </button>
+                ))}
+              </div>
             )}
-            <span>差异说明与核查判断</span>
           </div>
           <p className="leading-relaxed break-words" style={{ color: 'var(--dl-text)' }}>
             {comp.discrepancy_explanation}
           </p>
           {comp.remaining_gaps.length > 0 && (
-            <div className="pt-1 border-t space-y-1" style={{ borderColor: 'var(--dl-border)' }}>
+            <div className="pt-1.5 border-t space-y-1" style={{ borderColor: 'var(--dl-border)' }}>
               <div className="text-[11.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
                 剩余缺口（未验证范围）：
               </div>
@@ -469,25 +442,121 @@ export const ReplicationRunDetail: React.FC<Props> = ({
         </div>
       </section>
 
+      {/* Collapsible Single-Line Secondary Run Metadata & Environment Verification Strip */}
+      <section className="dl-card rounded-xl overflow-hidden min-w-0">
+        <button
+          type="button"
+          aria-expanded={metaExpanded}
+          onClick={() => setMetaExpanded((v) => !v)}
+          className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left text-[12px] hover:bg-[var(--dl-hover)] transition"
+        >
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0 flex-1" style={{ color: 'var(--dl-text-secondary)' }}>
+            <span className="inline-flex items-center gap-1 font-medium" style={{ color: 'var(--dl-text)' }}>
+              <Cpu className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+              运行元数据与环境校验
+            </span>
+            <span className="font-mono text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+              {run.id}
+            </span>
+            <span className="dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
+              {formatTimestamp(run.created_at)}
+            </span>
+            <span className="font-mono text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+              Python {env.python_version} · NumPy {env.numpy_version}
+            </span>
+            {rec.artifacts_manifest.length > 0 && (
+              <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                核查清单 {rec.artifacts_manifest.length} 项
+              </span>
+            )}
+          </div>
+          <span className="inline-flex items-center gap-1 text-[11.5px] shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+            {metaExpanded ? '收起' : '展开详情'}
+            {metaExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+          </span>
+        </button>
+
+        {metaExpanded && (
+          <div
+            className="px-4 py-3 border-t space-y-3 text-[12px] dl-fade-up"
+            style={{ borderColor: 'var(--dl-border-soft)' }}
+          >
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1" style={{ color: 'var(--dl-text-secondary)' }}>
+              <span>
+                模型参与：
+                {meta.model_participation === 'none'
+                  ? '未调用大模型（纯确定性文本检索与本机计算）'
+                  : meta.model_participation}
+              </span>
+              <span className="font-mono">pypdf {env.pypdf_version}</span>
+              <span>{env.platform_system}</span>
+            </div>
+
+            {rec.artifacts_manifest.length > 0 && (
+              <div className="rounded-lg px-3 py-2 space-y-1.5" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
+                <div className="font-medium flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
+                  <FileArchive className="h-3.5 w-3.5 shrink-0" />
+                  <span>服务端允许清单文件（{rec.artifacts_manifest.length} 项 · 导出前强制逐项复验 SHA-256）</span>
+                </div>
+                <div className="space-y-1 font-mono text-[11.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                  {rec.artifacts_manifest.map((f) => (
+                    <div
+                      key={f.name}
+                      className="flex flex-wrap items-center justify-between gap-2 border-t pt-1"
+                      style={{ borderColor: 'var(--dl-border-soft)' }}
+                    >
+                      <span>{f.name}</span>
+                      <span>
+                        {f.bytes} B · {shortHash(f.sha256, 16)}…
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {rec.limitations.length > 0 && (
+              <ul className="list-disc pl-4 space-y-1 text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                {rec.limitations.map((l, idx) => (
+                  <li key={idx} className="break-words">
+                    {l}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </section>
+
       {/* Section 2: Paper Source & Bounded Original Excerpts */}
-      <section className="dl-card rounded-lg p-4 space-y-3 min-w-0">
+      <section className="dl-card rounded-xl p-4 space-y-3 min-w-0">
         <h3 className="text-[14px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
           <BookOpen className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
           <span>2. 来源与原文定位（有限片段）</span>
         </h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
           <div className="rounded-lg px-3 py-2 break-all" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
-            <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>论文标识 & PDF SHA-256</div>
-            <div className="font-medium mt-0.5 break-all" style={{ color: 'var(--dl-text)' }}>{tgt.paper_identifier}</div>
+            <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+              论文标识 & PDF SHA-256
+            </div>
+            <div className="font-medium mt-0.5 break-all" style={{ color: 'var(--dl-text)' }}>
+              {tgt.paper_identifier}
+            </div>
             <div className="font-mono text-[11.5px] mt-0.5">
-              SHA-256: {shortHash(tgt.paper_sha256, 20)}… · {tgt.pages_total} 页 / {tgt.characters_extracted.toLocaleString()} 字符
+              SHA-256: {shortHash(tgt.paper_sha256, 20)}… · {tgt.pages_total} 页 /{' '}
+              {tgt.characters_extracted.toLocaleString()} 字符
             </div>
           </div>
           <div className="rounded-lg px-3 py-2 break-all" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
-            <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>数据版本 & 样本摘要</div>
-            <div className="font-medium mt-0.5 break-all" style={{ color: 'var(--dl-text)' }}>{inp.data_label || '无数据表'}</div>
+            <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+              数据版本 & 样本摘要
+            </div>
+            <div className="font-medium mt-0.5 break-all" style={{ color: 'var(--dl-text)' }}>
+              {inp.data_label || '无数据表'}
+            </div>
             <div className="font-mono text-[11.5px] mt-0.5">
-              SHA-256: {shortHash(inp.data_sha256, 20)}… · 总 {inp.input_summary.rows_total} 行 / 有效 n={inp.input_summary.used_rows} / 缺失 {inp.input_summary.missing_cells} 格
+              SHA-256: {shortHash(inp.data_sha256, 20)}… · 总 {inp.input_summary.rows_total} 行 / 有效 n=
+              {inp.input_summary.used_rows} / 缺失 {inp.input_summary.missing_cells} 格
             </div>
           </div>
         </div>
@@ -533,7 +602,7 @@ export const ReplicationRunDetail: React.FC<Props> = ({
 
       {/* Section 3: Extra Analyses (explicitly separated from primary target) */}
       {(extra.grouped_correlations || extra.sensitivity_all_complete) && (
-        <section className="dl-card rounded-lg p-4 space-y-3 min-w-0">
+        <section className="dl-card rounded-xl p-4 space-y-3 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-[14px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
               <Info className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
@@ -615,49 +684,56 @@ export const ReplicationRunDetail: React.FC<Props> = ({
         </section>
       )}
 
-      {/* Section 4: Environment, Allowlist Manifest & Limitations */}
-      <section className="dl-card rounded-lg p-4 space-y-3 min-w-0">
-        <h3 className="text-[14px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-          <Cpu className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
-          <span>4. 环境版本、核查包清单与限制</span>
-        </h3>
-        <div className="flex flex-wrap gap-1.5 text-[11.5px] font-mono">
-          <span className="dl-pill-quiet px-2 py-0.5 rounded-[5px]">Python {env.python_version}</span>
-          <span className="dl-pill-quiet px-2 py-0.5 rounded-[5px]">NumPy {env.numpy_version}</span>
-          <span className="dl-pill-quiet px-2 py-0.5 rounded-[5px]">pypdf {env.pypdf_version}</span>
-          <span className="dl-pill-quiet px-2 py-0.5 rounded-[5px]">{env.platform_system}</span>
-        </div>
-
-        {rec.artifacts_manifest.length > 0 && (
-          <details className="rounded-lg px-3 py-2 text-[12px]" style={{ backgroundColor: 'var(--dl-wash-bg)' }}>
-            <summary className="cursor-pointer font-medium flex items-center gap-1.5" style={{ color: 'var(--dl-text)' }}>
-              <FileArchive className="h-3.5 w-3.5 shrink-0" />
-              <span>服务端允许清单文件（{rec.artifacts_manifest.length} 项 · 导出前强制逐项复验 SHA-256）</span>
-            </summary>
-            <div className="mt-2 space-y-1 font-mono text-[11.5px]" style={{ color: 'var(--dl-text-secondary)' }}>
-              {rec.artifacts_manifest.map((f) => (
-                <div key={f.name} className="flex flex-wrap items-center justify-between gap-2 border-t pt-1" style={{ borderColor: 'var(--dl-border-soft)' }}>
-                  <span>{f.name}</span>
-                  <span>
-                    {f.bytes} B · {shortHash(f.sha256, 16)}…
-                  </span>
-                </div>
-              ))}
-              <div className="pt-1 font-sans text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                安全排除：原始 PDF/CSV、全文转储、会话记录、密钥与主机绝对路径均不包含在核查包内。
-              </div>
+      {/* Linked Multi-Role Research: Hidden/collapsed to slim single-line trigger when empty! */}
+      {onInspectEvidence &&
+        (researchRuns.length > 0 || researchLoading || researchError ? (
+          <LinkedResearchPanel
+            projectId={projectId}
+            runs={researchRuns}
+            loading={researchLoading}
+            error={researchError}
+            onInspectEvidence={onInspectEvidence}
+            onOpenConversation={onOpenConversation}
+            onDiagnosisAction={(r, step) => onDiagnosisAction?.(r, step)}
+            onShowToast={onShowToast}
+          />
+        ) : (
+          <div
+            data-testid="linked-research-collapsed"
+            className="rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px]"
+            style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-wash-bg)' }}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Layers className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+              <span style={{ color: 'var(--dl-text-secondary)' }}>
+                关联多角色证据研究：暂无记录
+              </span>
             </div>
-          </details>
-        )}
-
-        <ul className="list-disc pl-4 space-y-1 text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-          {rec.limitations.map((l, idx) => (
-            <li key={idx} className="break-words">
-              {l}
-            </li>
-          ))}
-        </ul>
-      </section>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {canLaunchResearch ? (
+                <button
+                  type="button"
+                  disabled={launchingResearch}
+                  onClick={() => void handleLaunchResearch()}
+                  className="dl-btn dl-btn-outline dl-btn-sm"
+                >
+                  {launchingResearch ? <Loader2 className="h-3 w-3 animate-spin" /> : <FlaskConical className="h-3 w-3" />}
+                  发起多角色研究
+                </button>
+              ) : !hasModelKey && onOpenSettings ? (
+                <button
+                  type="button"
+                  data-testid="open-model-settings-from-replication"
+                  onClick={() => onOpenSettings('chat')}
+                  className="dl-btn dl-btn-ghost dl-btn-sm"
+                  title="在「设置 → 模型配置」填写模型后即可发起多角色证据研究"
+                >
+                  前往设置 › 模型配置
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ))}
     </div>
   );
 };

@@ -319,9 +319,9 @@ export const ReplicationStudio: React.FC<Props> = ({
                 dot
               >
                 {cacheReady
-                  ? '离线缓存已验'
+                  ? '离线样例已验'
                   : cacheStatus.state === 'missing'
-                    ? '离线缓存缺失'
+                    ? '本机样例未导入'
                     : '缓存校验失败'}
               </Badge>
             </span>
@@ -550,6 +550,7 @@ export const ReplicationStudio: React.FC<Props> = ({
                 runs={runs}
                 selectedId={selectedRun?.id || ''}
                 compareIds={compareIds}
+                showCompareControls={false}
                 onSelectRun={(id) => {
                   setSelectedRunId(id);
                   setTab('detail');
@@ -563,6 +564,7 @@ export const ReplicationStudio: React.FC<Props> = ({
                 projectId={effectivePid}
                 run={selectedRun}
                 hasModelKey={hasModelKey}
+                cacheReady={cacheReady}
                 researchRuns={linkedResearchForSelected}
                 researchLoading={researchLoading}
                 researchError={researchError}

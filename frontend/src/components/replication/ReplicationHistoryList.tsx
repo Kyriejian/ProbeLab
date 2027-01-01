@@ -8,6 +8,7 @@ interface Props {
   runs: ReplicationRunItem[];
   selectedId: string;
   compareIds: [string, string];
+  showCompareControls?: boolean;
   onSelectRun: (runId: string) => void;
   onToggleCompareId: (runId: string) => void;
 }
@@ -16,6 +17,7 @@ export const ReplicationHistoryList: React.FC<Props> = ({
   runs,
   selectedId,
   compareIds,
+  showCompareControls = false,
   onSelectRun,
   onToggleCompareId,
 }) => {
@@ -45,7 +47,7 @@ export const ReplicationHistoryList: React.FC<Props> = ({
           复算历史（{runs.length}）
         </span>
         <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-          点选查看 / 对比
+          {showCompareControls ? '点选查看 / 对比' : '点选查看详情'}
         </span>
       </div>
       <div className="dl-hairline-list">
@@ -66,11 +68,12 @@ export const ReplicationHistoryList: React.FC<Props> = ({
               className="dl-interactive px-3.5 py-2.5 space-y-1.5 cursor-pointer min-w-0 hover:bg-[var(--dl-hover)]"
               style={{
                 backgroundColor: selected ? 'var(--dl-sel)' : 'transparent',
+                boxShadow: selected ? 'inset 2.5px 0 0 var(--dl-accent)' : undefined,
               }}
               onClick={() => onSelectRun(run.id)}
             >
               <div className="flex items-start justify-between gap-2 min-w-0">
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="text-[13px] font-medium truncate" style={{ color: 'var(--dl-text)' }}>
                     {shortPaperName(run.paper_ref)}
                   </div>
@@ -78,24 +81,26 @@ export const ReplicationHistoryList: React.FC<Props> = ({
                     {run.id}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  aria-pressed={inCompare}
-                  aria-label={`选择 ${run.id} 参与对比`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onToggleCompareId(run.id);
-                  }}
-                  className="dl-interactive inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border text-[11.5px] shrink-0 hover:bg-[var(--dl-hover)]"
-                  style={{
-                    borderColor: inCompare ? 'var(--dl-accent)' : 'var(--dl-border)',
-                    backgroundColor: inCompare ? 'var(--dl-accent-soft)' : 'transparent',
-                    color: inCompare ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
-                  }}
-                >
-                  <GitCompare className="h-3 w-3 shrink-0" />
-                  <span>{inCompare ? '已选' : '对比'}</span>
-                </button>
+                {showCompareControls && (
+                  <button
+                    type="button"
+                    aria-pressed={inCompare}
+                    aria-label={`选择 ${run.id} 参与对比`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleCompareId(run.id);
+                    }}
+                    className="dl-interactive inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border text-[11.5px] shrink-0 hover:bg-[var(--dl-hover)]"
+                    style={{
+                      borderColor: inCompare ? 'var(--dl-accent)' : 'var(--dl-border)',
+                      backgroundColor: inCompare ? 'var(--dl-accent-soft)' : 'transparent',
+                      color: inCompare ? 'var(--dl-accent)' : 'var(--dl-text-secondary)',
+                    }}
+                  >
+                    <GitCompare className="h-3 w-3 shrink-0" />
+                    <span>{inCompare ? '已选' : '对比'}</span>
+                  </button>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
@@ -107,7 +112,7 @@ export const ReplicationHistoryList: React.FC<Props> = ({
                 </span>
                 {run.offline_cache && (
                   <span className="dl-status-ok inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] border leading-tight">
-                    <ShieldCheck className="h-3 w-3 shrink-0" /> 离线缓存
+                    <ShieldCheck className="h-3 w-3 shrink-0" /> 离线复算
                   </span>
                 )}
                 {run.legacy && (
