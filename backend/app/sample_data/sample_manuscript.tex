@@ -1,0 +1,29 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+
+\title{Atomically Dispersed Fe-N$_4$/C Activating Peroxymonosulfate: Kinetic Benchmarks and Non-Radical Mechanism Verification}
+\author{ProbeLab Demo Research Team}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Single-atom iron catalysts anchored on nitrogen-doped carbon (Fe-N$_4$/C) exhibit superior activity and stability in peroxymonosulfate (PMS) activation for organic pollutant abatement. Using the curated kinetic dataset (\texttt{fe\_sac\_pms\_kinetics.csv}), we demonstrate that Fe-N$_4$/C achieves an apparent pseudo-first-order rate constant of $k_{\mathrm{obs}} = 0.142\ \mathrm{min}^{-1}$ at $298\ \mathrm{K}$ and $\mathrm{pH}\ 6.8$, representing a $7.9$-fold improvement over metal-free N-C ($0.018\ \mathrm{min}^{-1}$). Arrhenius regression over $288\text{--}328\ \mathrm{K}$ yields a low apparent activation energy of $E_a = 28.4\ \mathrm{kJ\ mol^{-1}}$, consistent with a dominant non-radical $^{1}\mathrm{O}_2$ / $\mathrm{Fe(IV)=O}$ pathway~\cite{chen2025fesac,zhang2025singlet}.
+\end{abstract}
+
+\section{Introduction}
+Heterogeneous activation of peroxymonosulfate (PMS, $\mathrm{HSO}_5^-$) has attracted wide attention in advanced oxidation processes (AOPs). Conventional radical-dominated pathways suffer from severe scavenging by natural organic matter and inorganic anions such as $\mathrm{Cl}^-$ and $\mathrm{HCO}_3^-$~\cite{lin2026axial}. Atomically dispersed Fe-N$_4$ motifs embedded in conductive carbon frameworks lower the O--O bond cleavage barrier while steering selectivity toward non-radical reactive oxygen species~\cite{chen2025fesac}.
+
+\section{Experimental Kinetics and Arrhenius Analysis}
+Batch degradation experiments were compiled in \texttt{data/fe\_sac\_pms\_kinetics.csv} at $[\mathrm{PMS}]_0 = 0.50\ \mathrm{mM}$ and catalyst dosage $0.10\ \mathrm{g\ L^{-1}}$. Fitting $-\ln(C/C_0) = k_{\mathrm{obs}} t$ over $0\text{--}30\ \mathrm{min}$ at $298\ \mathrm{K}$ gives $k_{\mathrm{obs}} = 0.142\ \mathrm{min}^{-1}$ ($R^2 > 0.999$) with $88.4\%$ total organic carbon (TOC) mineralization at $60\ \mathrm{min}$. Temperature-dependent rate constants increase monotonically from $0.094\ \mathrm{min}^{-1}$ ($288\ \mathrm{K}$) to $0.394\ \mathrm{min}^{-1}$ ($328\ \mathrm{K}$), yielding $E_a \approx 28.4\ \mathrm{kJ\ mol^{-1}}$.
+
+\section{Mechanistic Discussion}
+Spectroscopic benchmarks indicate that surface-bound high-valent iron-oxo ($\mathrm{Fe(IV)=O}$) and singlet oxygen ($^{1}\mathrm{O}_2$) co-govern substrate oxidation~\cite{zhang2025singlet}. Furthermore, axial N-coordination mitigates $\mathrm{Cl}^-$ poisoning in brackish matrices~\cite{lin2026axial}, providing a falsifiable criterion for future high-salinity validation runs.
+
+\bibliographystyle{plain}
+\bibliography{references}
+\end{document}
