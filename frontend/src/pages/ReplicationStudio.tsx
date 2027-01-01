@@ -24,6 +24,8 @@ import { ReplicationCompareView } from '../components/replication/ReplicationCom
 import { ReplicationHistoryList } from '../components/replication/ReplicationHistoryList';
 import { ReplicationRunDetail } from '../components/replication/ReplicationRunDetail';
 import { SampleCacheImportPanel } from '../components/replication/SampleCacheImportPanel';
+import { SelfHealingReproPanel } from '../components/SelfHealingReproPanel';
+import { StatsFigureStudioPanel } from '../components/StatsFigureStudioPanel';
 
 interface Props {
   projectId: string;
@@ -72,7 +74,9 @@ export const ReplicationStudio: React.FC<Props> = ({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const [tab, setTab] = useState<'detail' | 'compare'>('detail');
+  const [tab, setTab] = useState<'detail' | 'compare' | 'stats_figure' | 'self_healing'>('detail');
+  const [projectPapers, setProjectPapers] = useState<Array<{ id: string; title: string }>>([]);
+  const [projectHypotheses, setProjectHypotheses] = useState<Array<{ id: string; title: string; status?: string }>>([]);
   const [compareIds, setCompareIds] = useState<[string, string]>(['', '']);
   const [compareLoading, setCompareLoading] = useState(false);
   const [compareError, setCompareError] = useState('');
@@ -98,8 +102,29 @@ export const ReplicationStudio: React.FC<Props> = ({
     setCompareResult(null);
     setCompareError('');
     setEvidenceTarget(null);
+    setProjectPapers([]);
+    setProjectHypotheses([]);
     setTab('detail');
   }, [effectivePid]);
+
+  const loadStudioContext = useCallback(async () => {
+    const reqPid = effectivePid;
+    const [papersRes, hypRes] = await Promise.all([
+      api.listPapers(reqPid).catch(() => ({ papers: [] })),
+      api.listLibraryHypotheses(reqPid).catch(() => ({ hypotheses: [] })),
+    ]);
+    if (effectivePidRef.current !== reqPid) return;
+    setProjectPapers(
+      (papersRes.papers || []).map((p) => ({ id: p.id, title: p.title || p.id })),
+    );
+    setProjectHypotheses(
+      (hypRes.hypotheses || []).map((h) => ({ id: h.id, title: h.title || h.id, status: h.status })),
+    );
+  }, [effectivePid]);
+
+  useEffect(() => {
+    void loadStudioContext();
+  }, [loadStudioContext]);
 
   const loadData = useCallback(
     async (silent = false, preferredRunId?: string) => {
@@ -295,6 +320,16 @@ export const ReplicationStudio: React.FC<Props> = ({
   );
 
   const cacheReady = Boolean(cacheStatus?.available);
+  const topTabValue: 'repro_pack' | 'stats_figure' | 'self_healing' =
+    tab === 'stats_figure' ? 'stats_figure' : tab === 'self_healing' ? 'self_healing' : 'repro_pack';
+  const topTabOptions = useMemo(
+    () => [
+      { value: 'repro_pack', label: '文献复现核查包' },
+      { value: 'stats_figure', label: '统计分析与期刊出图' },
+      { value: 'self_healing', label: '通用数据自修复复现' },
+    ],
+    [],
+  );
 
   return (
     <div
@@ -328,20 +363,21 @@ export const ReplicationStudio: React.FC<Props> = ({
           ) : undefined
         }
         center={
-          <SegmentedControl
-            options={[
-              { value: 'detail', label: '详情与核查包' },
-              {
-                value: 'compare',
-                label: '同项目对比',
-                icon: <GitCompare className="h-3 w-3" />,
-              },
-            ]}
-            value={tab}
-            onChange={(v) => setTab(v as 'detail' | 'compare')}
-            ariaLabel="复算视图切换"
-            size="sm"
-          />
+          <div className="max-w-full overflow-x-auto no-scrollbar">
+            <SegmentedControl
+              options={topTabOptions}
+              value={topTabValue}
+              onChange={(v) => {
+                if (v === 'stats_figure' || v === 'self_healing') {
+                  setTab(v);
+                } else {
+                  setTab('detail');
+                }
+              }}
+              ariaLabel="复算工作台切换"
+              size="sm"
+            />
+          </div>
         }
         actions={
           !isNarrow ? (
@@ -386,20 +422,21 @@ export const ReplicationStudio: React.FC<Props> = ({
           style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-bg)' }}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <SegmentedControl
-              options={[
-                { value: 'detail', label: '详情与核查包' },
-                {
-                  value: 'compare',
-                  label: '同项目对比',
-                  icon: <GitCompare className="h-3 w-3" />,
-                },
-              ]}
-              value={tab}
-              onChange={(v) => setTab(v as 'detail' | 'compare')}
-              ariaLabel="复算视图切换"
-              size="sm"
-            />
+            <div className="max-w-full overflow-x-auto no-scrollbar">
+              <SegmentedControl
+                options={topTabOptions}
+                value={topTabValue}
+                onChange={(v) => {
+                  if (v === 'stats_figure' || v === 'self_healing') {
+                    setTab(v);
+                  } else {
+                    setTab('detail');
+                  }
+                }}
+                ariaLabel="复算工作台切换"
+                size="sm"
+              />
+            </div>
             <IconButton
               icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
               label="刷新复算记录"
@@ -408,31 +445,33 @@ export const ReplicationStudio: React.FC<Props> = ({
               onClick={() => void loadData(false)}
             />
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              data-testid="run-offline-case-btn"
-              disabled={runningOffline || (cacheStatus !== null && !cacheReady)}
-              onClick={() => void handleRunOfflineExample()}
-              className="dl-btn dl-btn-sm dl-btn-primary"
-            >
-              {runningOffline ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-              <span>{runningOffline ? '复算中…' : '离线运行已验证案例'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onOpenReplicationLab}
-              className="dl-btn dl-btn-sm dl-btn-outline"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>自定义复算</span>
-            </button>
-          </div>
+          {topTabValue === 'repro_pack' && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="run-offline-case-btn"
+                disabled={runningOffline || (cacheStatus !== null && !cacheReady)}
+                onClick={() => void handleRunOfflineExample()}
+                className="dl-btn dl-btn-sm dl-btn-primary"
+              >
+                {runningOffline ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                <span>{runningOffline ? '复算中…' : '离线运行已验证案例'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenReplicationLab}
+                className="dl-btn dl-btn-sm dl-btn-outline"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>自定义复算</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
       {/* Slim Single-Line Collapsible Sample Import Strip (~38px by default) */}
-      {cacheStatus && !cacheStatus.available && (
+      {topTabValue === 'repro_pack' && cacheStatus && !cacheStatus.available && (
         <div
           className="border-b shrink-0"
           style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-wash-bg)' }}
@@ -516,66 +555,116 @@ export const ReplicationStudio: React.FC<Props> = ({
         data-testid="replication-scroll"
         className="flex-1 min-h-0 flex flex-col overflow-hidden"
       >
-        {loading && runs.length === 0 ? (
-          <div className="h-full flex items-center justify-center gap-2 text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-            <Loader2 className="h-4 w-4 animate-spin" /> 正在加载项目复算记录…
-          </div>
-        ) : tab === 'compare' ? (
-          <main data-testid="compare-full-width-main" className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
-            <div className="max-w-6xl mx-auto w-full min-w-0">
-              <ReplicationCompareView
+        {tab === 'stats_figure' ? (
+          <main data-testid="stats-figure-studio-main" className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
+            <div className="max-w-7xl mx-auto w-full min-w-0">
+              <StatsFigureStudioPanel
                 projectId={effectivePid}
-                runs={runs}
-                researchRuns={researchRuns}
-                runIdA={compareIds[0]}
-                runIdB={compareIds[1]}
-                loading={compareLoading}
-                error={compareError}
-                result={compareResult}
-                onChangeRunA={(id) => setCompareIds(([, b]) => [id, b])}
-                onChangeRunB={(id) => setCompareIds(([a]) => [a, id])}
-                onSwapDirection={() => setCompareIds(([a, b]) => [b, a])}
-                onRunCompare={() => void runCompare(compareIds[0], compareIds[1])}
-                onInspectEvidence={handleInspectEvidence}
+                papers={projectPapers}
+                onSavedToPaper={(_paperId, figureLabel) => {
+                  onShowToast(`已保存期刊图件 ${figureLabel} 至论文草稿`);
+                  void loadStudioContext();
+                }}
+              />
+            </div>
+          </main>
+        ) : tab === 'self_healing' ? (
+          <main data-testid="self-healing-repro-main" className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
+            <div className="max-w-7xl mx-auto w-full min-w-0">
+              <SelfHealingReproPanel
+                projectId={effectivePid}
+                hypotheses={projectHypotheses}
+                onWritebackDone={(_hypothesisId, verdict) => {
+                  onShowToast(`已回写复现证据至假说（${verdict}）`);
+                  void loadStudioContext();
+                }}
               />
             </div>
           </main>
         ) : (
-          <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden min-w-0">
-            <aside
-              className="lg:w-[300px] lg:shrink-0 lg:h-full lg:overflow-y-auto border-b lg:border-b-0 lg:border-r min-w-0 max-h-[260px] lg:max-h-none overflow-y-auto"
-              style={{ borderColor: 'var(--dl-border)' }}
+          <>
+            {/* Sub-switch inside default 文献复现核查包 tab */}
+            <div
+              className="px-4 py-1.5 border-b flex items-center justify-between gap-2 shrink-0"
+              style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-bg)' }}
             >
-              <ReplicationHistoryList
-                runs={runs}
-                selectedId={selectedRun?.id || ''}
-                compareIds={compareIds}
-                showCompareControls={false}
-                onSelectRun={(id) => {
-                  setSelectedRunId(id);
-                  setTab('detail');
-                }}
-                onToggleCompareId={handleToggleCompareId}
+              <SegmentedControl
+                options={[
+                  { value: 'detail', label: '详情与核查包' },
+                  {
+                    value: 'compare',
+                    label: '同项目对比',
+                    icon: <GitCompare className="h-3 w-3" />,
+                  },
+                ]}
+                value={tab}
+                onChange={(v) => setTab(v as 'detail' | 'compare')}
+                ariaLabel="复算核查子视图"
+                size="sm"
               />
-            </aside>
+            </div>
+            {loading && runs.length === 0 ? (
+              <div className="flex-1 min-h-0 flex items-center justify-center gap-2 text-[13.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                <Loader2 className="h-4 w-4 animate-spin" /> 正在加载项目复算记录…
+              </div>
+            ) : tab === 'compare' ? (
+              <main data-testid="compare-full-width-main" className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
+                <div className="max-w-6xl mx-auto w-full min-w-0">
+                  <ReplicationCompareView
+                    projectId={effectivePid}
+                    runs={runs}
+                    researchRuns={researchRuns}
+                    runIdA={compareIds[0]}
+                    runIdB={compareIds[1]}
+                    loading={compareLoading}
+                    error={compareError}
+                    result={compareResult}
+                    onChangeRunA={(id) => setCompareIds(([, b]) => [id, b])}
+                    onChangeRunB={(id) => setCompareIds(([a]) => [a, id])}
+                    onSwapDirection={() => setCompareIds(([a, b]) => [b, a])}
+                    onRunCompare={() => void runCompare(compareIds[0], compareIds[1])}
+                    onInspectEvidence={handleInspectEvidence}
+                  />
+                </div>
+              </main>
+            ) : (
+              <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden min-w-0">
+                <aside
+                  className="lg:w-[300px] lg:shrink-0 lg:h-full lg:overflow-y-auto border-b lg:border-b-0 lg:border-r min-w-0 max-h-[260px] lg:max-h-none overflow-y-auto"
+                  style={{ borderColor: 'var(--dl-border)' }}
+                >
+                  <ReplicationHistoryList
+                    runs={runs}
+                    selectedId={selectedRun?.id || ''}
+                    compareIds={compareIds}
+                    showCompareControls={false}
+                    onSelectRun={(id) => {
+                      setSelectedRunId(id);
+                      setTab('detail');
+                    }}
+                    onToggleCompareId={handleToggleCompareId}
+                  />
+                </aside>
 
-            <main className="flex-1 min-w-0 lg:h-full lg:overflow-y-auto px-4 py-4 lg:px-5 lg:py-4">
-              <ReplicationRunDetail
-                projectId={effectivePid}
-                run={selectedRun}
-                hasModelKey={hasModelKey}
-                cacheReady={cacheReady}
-                researchRuns={linkedResearchForSelected}
-                researchLoading={researchLoading}
-                researchError={researchError}
-                onInspectEvidence={handleInspectEvidence}
-                onDiagnosisAction={handleDiagnosisAction}
-                onOpenSettings={onOpenSettings}
-                onOpenConversation={onOpenConversation}
-                onShowToast={onShowToast}
-              />
-            </main>
-          </div>
+                <main className="flex-1 min-w-0 lg:h-full lg:overflow-y-auto px-4 py-4 lg:px-5 lg:py-4">
+                  <ReplicationRunDetail
+                    projectId={effectivePid}
+                    run={selectedRun}
+                    hasModelKey={hasModelKey}
+                    cacheReady={cacheReady}
+                    researchRuns={linkedResearchForSelected}
+                    researchLoading={researchLoading}
+                    researchError={researchError}
+                    onInspectEvidence={handleInspectEvidence}
+                    onDiagnosisAction={handleDiagnosisAction}
+                    onOpenSettings={onOpenSettings}
+                    onOpenConversation={onOpenConversation}
+                    onShowToast={onShowToast}
+                  />
+                </main>
+              </div>
+            )}
+          </>
         )}
       </div>
 

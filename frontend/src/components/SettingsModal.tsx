@@ -34,6 +34,7 @@ import {
   SecretsVaultPanel,
   ToolModelUsagePanel,
 } from './HarnessInfraPanels';
+import { CommercialWorkspaceSection } from './CommercialPanels';
 import {
   Badge,
   EmptyState,
@@ -2707,6 +2708,8 @@ export const SettingsModal: React.FC<Props> = ({
                         />
                       </SettingsGroup>
                     )}
+
+                    <CommercialWorkspaceSection appVersion={appVersion} />
 
                     <div className="space-y-5 pt-1" data-testid="settings-shortcuts-section">
                       <div className="text-[12.5px] font-medium px-0.5" style={{ color: 'var(--dl-text-muted)' }}>

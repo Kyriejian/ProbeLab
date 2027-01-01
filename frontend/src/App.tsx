@@ -65,10 +65,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from './api';
+import { getDesktopBridge } from './apiCommercial';
 import { ContextRingButton } from './components/ContextRingButton';
 import { FirstUseStartCard } from './components/FirstUseStartCard';
 import { LazyBoundary } from './components/LazyBoundary';
 import { LiteratureLibrary, type LibrarySubView } from './components/LiteratureLibrary';
+import { OnboardingBanner } from './components/OnboardingBanner';
 import { ReferencePicker } from './components/ReferencePicker';
 import { ResearchStartCards } from './components/ResearchStartCards';
 import {
@@ -409,8 +411,15 @@ export default function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>(initialTheme.mode);
   const [appearance, setAppearance] = useState<AppearanceSettings>(initialTheme.appearance);
   const [isDark, setIsDark] = useState(() => applyAppearanceToDOM(initialTheme.mode, initialTheme.appearance));
-  const [splashVisible, setSplashVisible] = useState(() => Boolean(initialTheme.appearance.splash_enabled));
+  const [splashVisible, setSplashVisible] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const qs = new URLSearchParams(window.location.search);
+      if (qs.get('native_splash') === '1') return false;
+    }
+    return Boolean(initialTheme.appearance.splash_enabled);
+  });
   const splashMountTimeRef = useRef<number>(Date.now());
+  const [backendCrashNotice, setBackendCrashNotice] = useState<string | null>(null);
   // Round 1: "实验室 / 高级编排功能" toggle (default off, persisted in localStorage)
   const [labsEnabled, setLabsEnabled] = useLabsEnabled();
 
@@ -822,7 +831,35 @@ export default function App() {
 
   // Initial bootstrap + splash transition finish
   useEffect(() => {
+    const bridge = getDesktopBridge();
+    const nativeSplashParam =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('native_splash') === '1';
+
+    if (nativeSplashParam) {
+      setSplashVisible(false);
+    } else if (bridge?.getSplashState) {
+      bridge
+        .getSplashState()
+        .then((res) => {
+          if (res?.nativeSplashShown) setSplashVisible(false);
+        })
+        .catch(() => {});
+    }
+
+    const unsubscribeCrash = bridge?.onBackendCrashed?.((payload) => {
+      const detail =
+        payload && typeof payload === 'object' && 'reason' in payload
+          ? String((payload as { reason?: unknown }).reason || '后端进程异常退出')
+          : '后端进程异常退出，可前往设置中心重启服务';
+      setBackendCrashNotice(detail);
+    });
+
     const finishSplash = () => {
+      if (nativeSplashParam) {
+        setSplashVisible(false);
+        return;
+      }
       const elapsed = Date.now() - splashMountTimeRef.current;
       const remain = Math.max(0, 1050 - elapsed);
       window.setTimeout(() => setSplashVisible(false), remain);
@@ -848,12 +885,35 @@ export default function App() {
       .catch(() => setInstance('offline'))
       .finally(finishSplash);
 
-    return () => window.clearTimeout(safetyTimer);
+    return () => {
+      window.clearTimeout(safetyTimer);
+      if (typeof unsubscribeCrash === 'function') unsubscribeCrash();
+    };
   }, []);
 
   const refreshConversations = useCallback(async () => {
     const res = await api.listConversations();
     setConversations(res.conversations);
+  }, []);
+
+  const refreshProjects = useCallback(async (selectProjectId?: string) => {
+    try {
+      const projRes = await api.listProjects();
+      setProjects(projRes.projects);
+      setExpandedProjects((prev) => {
+        const next = { ...prev };
+        for (const p of projRes.projects) {
+          if (next[p.id] === undefined) next[p.id] = p.id === 'default' || p.id === selectProjectId;
+        }
+        return next;
+      });
+      if (selectProjectId) {
+        setActiveProjectId(selectProjectId);
+        setExpandedProjects((prev) => ({ ...prev, [selectProjectId]: true }));
+      }
+    } catch {
+      // ignore transient error
+    }
   }, []);
 
   const refreshCliAgents = useCallback(async (force = false) => {
@@ -4263,6 +4323,41 @@ export default function App() {
         )}
 
         {/* Workspace Body (keyed by view so switching views always recovers any isolated boundary) */}
+        {backendCrashNotice && (
+          <div
+            role="status"
+            data-testid="backend-crash-notice"
+            className="mx-3 mt-2 px-3 py-2 rounded-lg border flex items-center justify-between gap-2 text-[12px] shrink-0"
+            style={{
+              backgroundColor: 'var(--dl-card)',
+              borderColor: 'var(--dl-status-err)',
+              color: 'var(--dl-text)',
+            }}
+          >
+            <span className="min-w-0 truncate">桌面后端服务异常：{backendCrashNotice}</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsInitialTab('workspace');
+                  setSettingsOpen(true);
+                }}
+                className="dl-btn dl-btn-sm dl-btn-outline"
+              >
+                打开设置
+              </button>
+              <button
+                type="button"
+                aria-label="忽略提示"
+                onClick={() => setBackendCrashNotice(null)}
+                className="p-1 rounded hover:bg-[var(--dl-hover)]"
+                style={{ color: 'var(--dl-text-muted)' }}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
         <ErrorBoundary key={view} fallbackTitle="当前视图加载异常">
         <div className="flex-1 min-h-0 flex overflow-hidden relative">
           {view === 'projects' ? (
@@ -4274,6 +4369,7 @@ export default function App() {
                   venues={allVenues}
                   config={config}
                   onSelectProject={(pid) => selectProject(pid)}
+                  onRefreshProjects={(pid) => void refreshProjects(pid)}
                   onCreateProject={() => void handleCreateProject(true)}
                   onNavigateView={(nextView) => switchWorkspace(nextView)}
                   onOpenConversation={(cid) => void openConversation(cid)}
@@ -4761,6 +4857,27 @@ export default function App() {
                                 }
                               }, 60);
                             }}
+                          />
+                          <OnboardingBanner
+                            compact
+                            className="w-full mt-3"
+                            onOpenDemoProject={(demoPid) => {
+                              void (async () => {
+                                await refreshProjects(demoPid);
+                                selectProject(demoPid);
+                                switchWorkspace('projects');
+                                showToast('已打开示例科研项目');
+                              })();
+                            }}
+                            onOpenLibrary={() => {
+                              setLibraryTargetSubView('papers');
+                              switchWorkspace('library');
+                            }}
+                            onOpenSettings={() => {
+                              setSettingsInitialTab('chat');
+                              setSettingsOpen(true);
+                            }}
+                            onNavigateData={() => switchWorkspace('replication')}
                           />
                         </div>
                       )}

@@ -40,6 +40,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
+import { ProjectArchiveControls } from '../components/ProjectArchiveControls';
 import {
   EmptyState,
   FilterBar,
@@ -71,6 +72,7 @@ interface ProjectHubProps {
   config: PublicConfig | null;
   labsEnabled?: boolean;
   onSelectProject: (projectId: string) => void;
+  onRefreshProjects?: (selectProjectId?: string) => void | Promise<void>;
   onCreateProject: () => void;
   onNavigateView: (view: AppView) => void;
   onOpenConversation: (conversationId: string) => void;
@@ -227,6 +229,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   config,
   labsEnabled: labsEnabledProp,
   onSelectProject,
+  onRefreshProjects,
   onCreateProject,
   onNavigateView,
   onOpenConversation,
@@ -1134,6 +1137,36 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
           </StatusBanner>
         </div>
       )}
+
+      {/* Portable `.probelab.zip` Project Archive Strip */}
+      <div
+        data-testid="project-archive-strip"
+        className="px-4 py-2 border-b shrink-0 flex flex-wrap items-center justify-between gap-2"
+        style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-wash-bg)' }}
+      >
+        <div className="flex items-center gap-2 min-w-0 text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+          <Archive className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+          <span className="font-medium shrink-0" style={{ color: 'var(--dl-text)' }}>
+            便携归档
+          </span>
+          <span className="hidden sm:inline truncate" style={{ color: 'var(--dl-text-muted)' }}>
+            导出或导入完整 .probelab.zip（含文献、假说、证据卡与校验清单）
+          </span>
+        </div>
+        <ProjectArchiveControls
+          compact
+          projectId={effectivePid}
+          projectName={projectOptions.find((p) => p.id === effectivePid)?.name}
+          onImported={(newPid, newName) => {
+            onShowToast(`已导入项目归档：${newName}`);
+            if (onRefreshProjects) {
+              void onRefreshProjects(newPid);
+            } else {
+              onSelectProject(newPid);
+            }
+          }}
+        />
+      </div>
 
       {/* Optional Live Context Injection Preview Drawer */}
       {ctxPreviewOpen && (

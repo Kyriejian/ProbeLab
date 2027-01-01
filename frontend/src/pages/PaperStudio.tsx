@@ -33,6 +33,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api, ApiError } from '../api';
+import { ClaimEntailmentPanel } from '../components/ClaimEntailmentPanel';
 import { EmptyState, SegmentedControl, WorkspaceHeaderSlot, useDialog } from '../components/ui';
 import type {
   BibVerificationEntry,
@@ -3154,6 +3155,16 @@ export const PaperStudio: React.FC<Props> = ({
                 </div>
               )}
             </section>
+
+            {/* Full-width Claim-Level Citation Entailment Audit (Round 5 Track 5C) */}
+            {activePaper && (
+              <div className="lg:col-span-2" data-testid="paper-audit-entailment-section">
+                <ClaimEntailmentPanel
+                  paperId={activePaper.id}
+                  onJumpToLine={(lineNo) => jumpToTexLine(lineNo, `已定位至引文声明第 L${lineNo} 行`)}
+                />
+              </div>
+            )}
           </div>
         )}
       </div>
