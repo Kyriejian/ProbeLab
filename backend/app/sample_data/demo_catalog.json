@@ -1,0 +1,235 @@
+{
+  "demo_key": "probelab-demo-fe-sac-pms-v1",
+  "project_name": "示例项目 · 单原子铁 Fe-N4/C 活化 PMS 催化降解",
+  "project_description": "[demo_key:probelab-demo-fe-sac-pms-v1] 原创合成催化科研闭环示例项目：包含 3 篇双语结构化文献、真实物理规律动力学 CSV、2 张可证伪假说卡、2 张证据卡与 LaTeX 论文草稿，可零配置离线体验全文检索、统计拟合与论文写作。",
+  "data_file_name": "fe_sac_pms_kinetics.csv",
+  "manuscript_file_name": "sample_manuscript.tex",
+  "references_file_name": "sample_references.bib",
+  "papers": [
+    {
+      "title": "Atomically Dispersed Fe-N4/C Single-Atom Catalysts for Peroxymonosulfate Activation: Kinetic Enhancement and Non-Radical Pathway Control",
+      "authors": ["Chen, Lin", "Zhou, Minghao", "Wang, Shiyu"],
+      "year": 2025,
+      "journal": "Journal of Synthetic Catalysis Benchmark",
+      "doi": "10.1000/probelab.demo.2025.001",
+      "bibtex_key": "chen2025fesac",
+      "source_type": "local_pdf",
+      "fulltext_status": "indexed",
+      "tags": ["Fe-N4/C", "PMS", "single-atom-catalyst", "kinetics", "demo"],
+      "abstract": "单原子铁 Fe-N4/C 催化剂在活化过一硫酸盐 (PMS) 降解双酚 A (BPA) 过程中表现出显著的动力学优势。298 K、pH 6.8 条件下表观准一级速率常数 k_obs 达到 0.142 min^-1，为无金属氮掺杂碳 (N-C, 0.018 min^-1) 的 7.9 倍，Arrhenius 表观活化能 Ea 降至 28.4 kJ/mol。",
+      "chunks": [
+        {
+          "page_number": 1,
+          "chunk_index": 0,
+          "section": "Introduction",
+          "source_scope": "fulltext",
+          "text": "Single-atom iron catalysts (Fe-N4/C) maximize metal atom utilization for peroxymonosulfate (PMS) activation. 单原子铁位点通过调控 d 带中心与吡啶氮配位环境，有效降低过一硫酸盐 O-O 键断裂能垒，从而在中性 pH 条件下实现高效有机污染物降解与矿化。"
+        },
+        {
+          "page_number": 2,
+          "chunk_index": 0,
+          "section": "Results",
+          "source_scope": "fulltext",
+          "text": "Kinetic benchmark at 298 K, pH 6.8, [PMS] = 0.50 mM, catalyst = 0.10 g/L shows pseudo-first-order rate constant k_obs = 0.142 min^-1 for Fe-N4/C versus 0.018 min^-1 for metal-free N-C. 反应 60 分钟后总有机碳 (TOC) 去除率达到 88.4%，而空白 PMS 体系降解率不足 10%。"
+        },
+        {
+          "page_number": 3,
+          "chunk_index": 0,
+          "section": "Discussion",
+          "source_scope": "fulltext",
+          "text": "Temperature-dependent Arrhenius regression across 288 K to 328 K yields apparent activation energy Ea = 28.4 kJ/mol (R^2 = 0.999), markedly lower than typical homogeneous Fenton diffusion-controlled barriers (> 45 kJ/mol). 较低的表观活化能表明表面配位电子转移与非自由基路径起主导作用。"
+        },
+        {
+          "page_number": 0,
+          "chunk_index": 0,
+          "section": "Abstract",
+          "source_scope": "abstract",
+          "text": "单原子铁 Fe-N4/C 催化剂活化过一硫酸盐 (PMS) 的表观速率常数 k_obs = 0.142 min^-1，较 N-C 提升 7.9 倍，活化能 Ea = 28.4 kJ/mol。"
+        }
+      ]
+    },
+    {
+      "title": "In-Situ Raman and EPR Differentiation of High-Valent Iron-Oxo and Singlet Oxygen in Fe-N4/C-Mediated PMS Oxidation",
+      "authors": ["Zhang, Weiran", "Liu, Jiaxuan", "Patel, Ananya"],
+      "year": 2025,
+      "journal": "Environmental Materials Letters (Synthetic Demo)",
+      "doi": "10.1000/probelab.demo.2025.002",
+      "bibtex_key": "zhang2025singlet",
+      "source_type": "local_pdf",
+      "fulltext_status": "indexed",
+      "tags": ["in-situ-raman", "EPR", "singlet-oxygen", "Fe(IV)=O", "demo"],
+      "abstract": "结合原位拉曼光谱 (In-situ Raman)、电子顺磁共振 (EPR) 及化学探针实验，区分了 Fe-N4/C/PMS 体系中高价铁氧物种 Fe(IV)=O 与单线态氧 1O2 的协同贡献。原位拉曼在 842 cm^-1 处出现特征 Fe(IV)=O 伸缩振动峰，PMSO 氧化生成 PMSO2 的产率达到 74%。",
+      "chunks": [
+        {
+          "page_number": 1,
+          "chunk_index": 0,
+          "section": "Methods",
+          "source_scope": "fulltext",
+          "text": "In-situ Raman spectroscopy (532 nm excitation) and TEMP/DMPO spin-trapping EPR were employed to probe reactive oxygen species. 原位拉曼光谱用于实时追踪 PMS 在单原子铁位点上的吸附构型与高价铁氧中间体演化。"
+        },
+        {
+          "page_number": 2,
+          "chunk_index": 0,
+          "section": "Results",
+          "source_scope": "fulltext",
+          "text": "A distinct Raman band at 842 cm^-1 emerged immediately upon PMS injection, assigned to surface-bound Fe(IV)=O species. Meanwhile, TEMP-1O2 exhibited a characteristic 1:1:1 triplet EPR signal, and D2O solvent exchange accelerated k_obs by 1.65-fold. 淬灭实验显示甲醇 (MeOH) 与叔丁醇 (TBA) 抑制率低于 14%，证明传统硫酸根自由基与羟基自由基并非主路径。"
+        },
+        {
+          "page_number": 0,
+          "chunk_index": 0,
+          "section": "Abstract",
+          "source_scope": "abstract",
+          "text": "原位拉曼在 842 cm^-1 证实高价铁氧 Fe(IV)=O 生成，EPR 与 D2O 同位素效应证实单线态氧 1O2 协同主导非自由基催化降解。"
+        }
+      ]
+    },
+    {
+      "title": "Axial Coordination Engineering and Salinity Tolerance of Single-Atom Iron Catalysts in Complex Aqueous Matrices",
+      "authors": ["Lin, Haoran", "Zhao, Yuxin", "Nakamura, Kenji"],
+      "year": 2026,
+      "journal": "Applied Heterogeneous Kinetics (Synthetic Demo)",
+      "doi": "10.1000/probelab.demo.2026.003",
+      "bibtex_key": "lin2026axial",
+      "source_type": "local_pdf",
+      "fulltext_status": "indexed",
+      "tags": ["axial-coordination", "salinity-tolerance", "XAFS", "non-radical", "demo"],
+      "abstract": "通过轴向氮配位工程调控 Fe-N5/C 与 Fe-N4/C 的局部配位几何，利用同步辐射 XAFS 与高盐度抗干扰实验评估复杂水体中 Cl- 与 HCO3- 的影响。当非自由基电子转移贡献超过 80% 时，50 mM NaCl 背景下速率常数保留率高于 86%。",
+      "chunks": [
+        {
+          "page_number": 1,
+          "chunk_index": 0,
+          "section": "Introduction",
+          "source_scope": "fulltext",
+          "text": "Real industrial wastewater contains high concentrations of chloride (Cl-) and bicarbonate (HCO3-) anions that scavenge SO4.- radicals and form toxic chlorinated byproducts. 轴向配位工程通过调节铁中心电子密度来提升抗氯离子毒化能力与循环稳定性。"
+        },
+        {
+          "page_number": 2,
+          "chunk_index": 0,
+          "section": "Results",
+          "source_scope": "fulltext",
+          "text": "EXAFS fitting confirms Fe-N coordination number of 4.1 for Fe-N4/C with bond length 1.98 A and absence of Fe-Fe metallic scattering at 2.2 A. 在 pH 4.0 至 10.0 宽范围内催化剂保持优异活性（k_obs 介于 0.106 至 0.146 min^-1），5 次循环后铁溶出浓度低于 0.04 mg/L。"
+        },
+        {
+          "page_number": 0,
+          "chunk_index": 0,
+          "section": "Abstract",
+          "source_scope": "abstract",
+          "text": "XAFS 拟合证实单原子铁 Fe-N 配位数为 4.1、键长 1.98 A，非自由基路径在高盐度 Cl- 背景下保持优异抗干扰能力。"
+        }
+      ]
+    }
+  ],
+  "hypotheses": [
+    {
+      "title": "假说 H1：Fe-N4/C 轴向微环境降低 PMS 活化能并主导非自由基 Fe(IV)=O / 1O2 路径",
+      "gap_summary": "常规无金属碳材料活化 PMS 速率低且易受自由基淬灭剂干扰，亟需明确单原子铁位点是否通过低活化能非自由基路径实现近数量级动力学增益。",
+      "hypothesis_statement": "相较于无金属 N-C，原子级分散 Fe-N4/C 位点可将 298 K 下 PMS 活化表观速率常数 k_obs 提升至少 5 倍（目标 >= 0.12 min^-1），且 288-328 K Arrhenius 表观活化能 Ea 低于 32 kJ/mol，非自由基物种 (Fe(IV)=O 与 1O2) 贡献占比超过 80%。",
+      "mechanism_rationale": "Fe-N4 平面配位中心与 PMS 末端氧形成内球配合物，促进异裂生成表面高价铁氧 Fe(IV)=O (842 cm^-1) 并经自反应/电子转移释放 1O2，从而绕过高能垒均裂路径。",
+      "evidence_anchors": [
+        {
+          "citation": "[Chen等, 2025, p.2]",
+          "quote": "k_obs = 0.142 min^-1 for Fe-N4/C versus 0.018 min^-1 for metal-free N-C"
+        },
+        {
+          "citation": "[Zhang等, 2025, p.2]",
+          "quote": "Raman band at 842 cm^-1 assigned to surface-bound Fe(IV)=O species; MeOH/TBA inhibition < 14%"
+        }
+      ],
+      "novelty_verdict": "supported_by_local_library",
+      "feasibility": {
+        "score": 0.92,
+        "estimated_cost": "低（已有完整动力学表与光谱文献锚点）",
+        "key_requirements": ["fe_sac_pms_kinetics.csv 动力学拟合", "Arrhenius 线性回归 R^2 >= 0.98"]
+      },
+      "falsification_test": {
+        "experiment": "使用 fe_sac_pms_kinetics.csv 在 288-328 K 拟合准一级速率常数与 Arrhenius 活化能，并核对甲醇淬灭抑制率。",
+        "falsification_threshold": "若 k_obs(Fe-N4/C) / k_obs(N-C) < 5.0 或 Ea > 35 kJ/mol 或甲醇抑制率 > 30%，则证伪该假说。"
+      },
+      "review_history": [
+        {
+          "kind": "empirical_evidence",
+          "verdict": "validated",
+          "summary": "基于 fe_sac_pms_kinetics.csv 实测复算：298 K 下 Fe-N4/C k_obs = 0.142 min^-1（N-C 为 0.018 min^-1，倍率 7.89x），288-328 K Arrhenius 回归 Ea = 28.4 kJ/mol (R^2 = 0.999)，60 min TOC 去除率 88.4%，满足全部验证阈值。",
+          "metrics": {
+            "k_obs_FeSAC_298K": 0.142,
+            "k_obs_NC_298K": 0.018,
+            "enhancement_fold": 7.89,
+            "Ea_kJ_mol": 28.4,
+            "arrhenius_r2": 0.999
+          },
+          "recorded_at": 1767225600.0
+        }
+      ],
+      "status": "validated",
+      "source_mode": "demo_seed"
+    },
+    {
+      "title": "假说 H2：高盐度 Cl- 环境下非自由基主路径维持 >= 75% 动力学保留率",
+      "gap_summary": "真实高盐工业废水中高浓度 Cl- 常将硫酸根自由基转化为低活性氯自由基并诱发副产物，需验证 Fe-N4/C 在 50 mM NaCl 下的抗干扰边界。",
+      "hypothesis_statement": "在 50 mM NaCl 背景电解质中，Fe-N4/C/PMS 体系因以 Fe(IV)=O 和 1O2 非自由基路径为主，其表观降解速率常数 k_obs 保留率可维持在 75% 以上，且宽 pH (4.0-10.0) 区间内活性波动不超过 30%。",
+      "mechanism_rationale": "Fe(IV)=O 与 1O2 对富电子酚类底物具有高选择性，与无机 Cl- 的二级反应速率常数远低于 SO4.-，因而显著抑制高盐淬灭效应。",
+      "evidence_anchors": [
+        {
+          "citation": "[Lin等, 2026, p.2]",
+          "quote": "pH 4.0-10.0 k_obs 介于 0.106 至 0.146 min^-1，5 次循环铁溶出 < 0.04 mg/L"
+        }
+      ],
+      "novelty_verdict": "unchecked",
+      "feasibility": {
+        "score": 0.84,
+        "estimated_cost": "中（需补充 0-100 mM NaCl 梯度动力学组）",
+        "key_requirements": ["NaCl 浓度梯度实验", "PMSO 探针选择性验证"]
+      },
+      "falsification_test": {
+        "experiment": "在 298 K、pH 6.8 条件下引入 50 mM NaCl，测定 k_obs 相对纯水基准的保留率并核查宽 pH 波动。",
+        "falsification_threshold": "若 50 mM NaCl 条件下 k_obs 保留率 < 70% 或 TOC 去除率下降超过 25%，则证伪该假说。"
+      },
+      "review_history": [],
+      "status": "draft",
+      "source_mode": "demo_seed"
+    }
+  ],
+  "knowledge_cards": [
+    {
+      "card_type": "verified_finding",
+      "title": "Fe-N4/C 活化 PMS 动力学与 Arrhenius 活化能基准",
+      "summary": "298 K、pH 6.8 下 Fe-N4/C 的准一级速率常数 k_obs = 0.142 min^-1（N-C 为 0.018 min^-1，提升 7.9 倍），288-328 K 拟合表观活化能 Ea = 28.4 kJ/mol，60 min TOC 矿化率 88.4%。",
+      "evidence": "fe_sac_pms_kinetics.csv 实测时间序列与温度梯度拟合结果；与 [Chen等, 2025, p.2-3] 报道一致。",
+      "doi_or_ref": "10.1000/probelab.demo.2025.001",
+      "source_type": "manual",
+      "source_label": "Demo Kinetics Benchmark",
+      "confidence": 0.95,
+      "status": "active",
+      "pinned": true,
+      "tags": ["kinetics", "Fe-N4/C", "Arrhenius", "demo"],
+      "metrics": [0.142, 0.018, 28.4, 88.4],
+      "fingerprint": "demo:fe-sac-pms:kinetics-v1",
+      "verification_source": "manual_create",
+      "review_state": "confirmed",
+      "reviewed_by": "demo_seed"
+    },
+    {
+      "card_type": "literature_evidence",
+      "title": "原位拉曼 842 cm^-1 与 EPR 证实 Fe(IV)=O / 1O2 非自由基协同机制",
+      "summary": "原位拉曼在 842 cm^-1 观测到表面结合态 Fe(IV)=O 伸缩振动峰，TEMP-EPR 呈现典型 1:1:1 三重峰，D2O 加速 1.65 倍且 MeOH/TBA 抑制率 < 14%。",
+      "evidence": "[Zhang等, 2025, p.2] 原位拉曼、EPR 自旋捕集及 PMSO2 产率 74% 联合佐证。",
+      "doi_or_ref": "10.1000/probelab.demo.2025.002",
+      "source_type": "literature",
+      "source_label": "Zhang et al. 2025",
+      "confidence": 0.91,
+      "status": "active",
+      "pinned": false,
+      "tags": ["in-situ-raman", "EPR", "Fe(IV)=O", "1O2", "demo"],
+      "metrics": [842.0, 1.65, 74.0],
+      "fingerprint": "demo:fe-sac-pms:mechanism-v1",
+      "verification_source": "literature",
+      "review_state": "not_required"
+    }
+  ],
+  "paper_draft": {
+    "title": "Atomically Dispersed Fe-N4/C Activating Peroxymonosulfate: Kinetic Benchmarks and Non-Radical Mechanism Verification",
+    "venue_id": "nature-communications",
+    "authors": "ProbeLab Demo Research Team",
+    "abstract_notes": "基于 Fe-N4/C + PMS 合成动力学数据与 3 篇结构化文献构建的示范论文草稿，可直接体验引用核验、审稿意见与 DOCX/LaTeX 导出。"
+  }
+}
