@@ -111,6 +111,7 @@ _PRED_LABEL_RE = re.compile(
 )
 
 _ENCODINGS_TO_TRY = ("utf-8", "gbk", "gb18030", "latin-1")
+MAX_TABULAR_FILE_BYTES = 25 * 1024 * 1024
 
 
 def compute_file_sha256(file_path: str | Path) -> str:
@@ -317,11 +318,22 @@ def _safe_float(val: float | np.floating[Any] | None) -> float | None:
     return f
 
 
-def load_clean_table(file_path: str | Path) -> dict[str, Any]:
+def load_clean_table(
+    file_path: str | Path,
+    *,
+    max_file_bytes: int | None = None,
+) -> dict[str, Any]:
     """Load a scientific CSV/TSV/delimited file with auto encoding, delimiter, and comment handling."""
     path = Path(file_path)
     if not path.is_file():
         raise FileNotFoundError(f"Dataset file not found: {path}")
+
+    limit = MAX_TABULAR_FILE_BYTES if max_file_bytes is None else int(max_file_bytes)
+    file_size = path.stat().st_size
+    if limit > 0 and file_size > limit:
+        raise ValueError(
+            f"Dataset file size ({file_size} bytes) exceeds limit ({limit} bytes)."
+        )
 
     raw_bytes = path.read_bytes()
     sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
@@ -735,14 +747,19 @@ def _recommend_analyses(
     return recommendations
 
 
-def profile_tabular_file(file_path: str | Path, max_preview_rows: int = 10) -> dict[str, Any]:
+def profile_tabular_file(
+    file_path: str | Path,
+    max_preview_rows: int = 10,
+    *,
+    table: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Profile an arbitrary scientific CSV/TSV/delimited file.
 
     Returns encoding/delimiter metadata, SHA-256 fingerprint, per-column statistics,
     unit extraction, IQR outlier indices, quality warnings, recommended analyses,
     and preview rows.
     """
-    table = load_clean_table(file_path)
+    table = table if table is not None else load_clean_table(file_path)
     columns: list[str] = table["columns"]
     rows: list[dict[str, str]] = table["rows"]
     n_rows = table["n_rows"]

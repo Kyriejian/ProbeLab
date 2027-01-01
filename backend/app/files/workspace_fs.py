@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import mimetypes
+import os
 import re
 import secrets
 import shutil
@@ -88,16 +89,46 @@ def detect_preview_kind(path: Path) -> str:
     return PREVIEW_KINDS.get(path.suffix.lower(), "binary")
 
 
+_WIN_DRIVE_RELATIVE_RE = re.compile(r"^[A-Za-z]:(?![/\\])")
+_WIN_DRIVE_ABS_RE = re.compile(r"^[A-Za-z]:[/\\]")
+
+
 def resolve_safe_path(root: str | Path, relative_or_abs: str = "") -> Path:
-    base = Path(root).expanduser().resolve()
+    raw_root = Path(root).expanduser()
+    base = raw_root.resolve()
     base.mkdir(parents=True, exist_ok=True)
-    raw = str(relative_or_abs or "").replace("\\", "/").strip()
-    if "\x00" in raw:
+    orig = str(relative_or_abs or "").strip()
+    if "\x00" in orig:
         raise ValueError("文件路径包含非法字符，请修正后重试。")
-    if not raw or raw == ".":
+    if not orig or orig == ".":
         return base
-    cand = Path(raw)
-    resolved = cand.resolve(strict=False) if cand.is_absolute() else (base / raw).resolve(strict=False)
+    # Block Windows UNC / network share / device paths BEFORE any filesystem .resolve()
+    if orig.startswith(("\\\\", "//")):
+        raise ValueError("访问被拒绝：禁止访问网络共享或设备路径（UNC）。")
+    # Block Windows drive-relative paths like "C:foo.txt" BEFORE any .resolve()
+    if _WIN_DRIVE_RELATIVE_RE.match(orig):
+        raise ValueError("访问被拒绝：禁止使用盘符相对路径。")
+    raw = orig.replace("\\", "/")
+    if raw.startswith("//"):
+        raise ValueError("访问被拒绝：禁止访问网络共享或设备路径（UNC）。")
+
+    # Pre-check lexical normalized prefix before touching the filesystem / network
+    base_norm = os.path.normcase(os.path.normpath(str(base)))
+    raw_base_norm = os.path.normcase(os.path.normpath(str(raw_root)))
+    is_abs = Path(orig).is_absolute() or bool(_WIN_DRIVE_ABS_RE.match(orig)) or raw.startswith("/")
+    if is_abs:
+        cand_norm = os.path.normcase(os.path.normpath(orig))
+        allowed_bases = (base_norm, raw_base_norm)
+        if not any(cand_norm == b or cand_norm.startswith(b + os.sep) for b in allowed_bases):
+            raise ValueError("访问被拒绝：路径超出当前工作区范围。")
+        cand = Path(orig)
+        resolved = cand.resolve(strict=False)
+    else:
+        joined_norm = os.path.normcase(os.path.normpath(os.path.join(str(base), orig)))
+        if not (joined_norm == base_norm or joined_norm.startswith(base_norm + os.sep)):
+            raise ValueError("访问被拒绝：路径超出当前工作区范围。")
+        resolved = (base / raw).resolve(strict=False)
+
     try:
         resolved.relative_to(base)
     except ValueError as exc:

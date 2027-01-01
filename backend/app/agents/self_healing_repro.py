@@ -15,6 +15,7 @@ import json
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -31,7 +32,7 @@ from .data_profiler import (
     profile_tabular_file,
 )
 
-SUPPORTED_TASK_TYPES = frozenset(
+BUILTIN_TASK_TYPES = frozenset(
     {
         "summary_stats",
         "group_diff",
@@ -40,9 +41,10 @@ SUPPORTED_TASK_TYPES = frozenset(
         "classification_eval",
         "regression_eval",
         "pca_variance",
-        "custom_script",
     }
 )
+
+SUPPORTED_TASK_TYPES = BUILTIN_TASK_TYPES | frozenset({"custom_script"})
 
 _TASK_ALIASES = {
     "summary": "summary_stats",
@@ -69,7 +71,11 @@ _FLOAT_CONV_RE = re.compile(
 )
 
 
-def _normalize_task_type(task_spec: dict[str, Any]) -> str:
+def _normalize_task_type(
+    task_spec: dict[str, Any],
+    *,
+    allow_custom_script: bool = False,
+) -> str:
     raw = str(
         task_spec.get("task_type")
         or task_spec.get("task")
@@ -77,22 +83,29 @@ def _normalize_task_type(task_spec: dict[str, Any]) -> str:
         or "summary_stats"
     ).strip().lower()
     canonical = _TASK_ALIASES.get(raw, raw)
-    if canonical not in SUPPORTED_TASK_TYPES:
+    if canonical == "custom_script" and not allow_custom_script:
         raise ValueError(
-            f"Unsupported task_type '{raw}'. Supported: {sorted(SUPPORTED_TASK_TYPES)}"
+            "Task type 'custom_script' is disabled for security. "
+            f"Allowed deterministic task types: {sorted(BUILTIN_TASK_TYPES)}"
+        )
+    allowed = SUPPORTED_TASK_TYPES if allow_custom_script else BUILTIN_TASK_TYPES
+    if canonical not in allowed:
+        raise ValueError(
+            f"Unsupported task_type '{raw}'. Supported: {sorted(allowed)}"
         )
     return canonical
 
 
 def _resolve_python_executable() -> str:
-    try:
-        from .. import config as app_config
+    from .. import config as app_config
 
-        resolved = app_config.resolve_external_python()
-        if resolved:
-            return resolved
-    except Exception:
-        pass
+    resolved = app_config.resolve_external_python()
+    if resolved:
+        return resolved
+    if getattr(app_config, "IS_FROZEN", False):
+        raise RuntimeError(
+            "当前桌面打包环境未检测到外部 Python 解释器，请在系统安装 Python 3.10+ 或设置 PROBELAB_PYTHON 后重试"
+        )
     return sys.executable
 
 
@@ -720,10 +733,16 @@ if __name__ == "__main__":
 '''
 
 
-def generate_reproduce_script(dataset_path: str | Path, task_spec: dict[str, Any]) -> str:
+def generate_reproduce_script(
+    dataset_path: str | Path,
+    task_spec: dict[str, Any],
+    *,
+    allow_custom_script: bool = False,
+    profile: dict[str, Any] | None = None,
+) -> str:
     """Generate a standalone, readable, zero-hardcoded reproduce.py for any tabular dataset."""
     path = Path(dataset_path).resolve()
-    task_type = _normalize_task_type(task_spec)
+    task_type = _normalize_task_type(task_spec, allow_custom_script=allow_custom_script)
 
     if task_type == "custom_script":
         script = str(task_spec.get("script") or task_spec.get("code") or "")
@@ -733,7 +752,7 @@ def generate_reproduce_script(dataset_path: str | Path, task_spec: dict[str, Any
             script = script.replace("{DATASET_PATH}", repr(str(path)))
         return script
 
-    profile = profile_tabular_file(path, max_preview_rows=5)
+    profile = profile if profile is not None else profile_tabular_file(path, max_preview_rows=5)
     numeric_cols = _default_numeric_columns(profile)
     cat_cols = _default_categorical_columns(profile)
     strict_numeric = bool(task_spec.get("strict_numeric", True))
@@ -1451,11 +1470,21 @@ def _unified_diff(before: str, after: str, attempt: int) -> str:
     return "\n".join(diff_lines[:120])
 
 
-def _sandbox_env(dataset_path: Path, results_path: Path) -> dict[str, str]:
+def _sandbox_env(dataset_path: Path, results_path: Path, exec_dir: Path | None = None) -> dict[str, str]:
     env: dict[str, str] = {}
-    for key in ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE"):
+    for key in ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC"):
         if key in os.environ:
             env[key] = os.environ[key]
+    base_dir = exec_dir.resolve() if exec_dir is not None else results_path.resolve().parent
+    sandbox_home = base_dir / ".sandbox_home"
+    sandbox_tmp = base_dir / ".sandbox_tmp"
+    sandbox_home.mkdir(parents=True, exist_ok=True)
+    sandbox_tmp.mkdir(parents=True, exist_ok=True)
+    env["HOME"] = str(sandbox_home)
+    env["USERPROFILE"] = str(sandbox_home)
+    env["TEMP"] = str(sandbox_tmp)
+    env["TMP"] = str(sandbox_tmp)
+    env["TMPDIR"] = str(sandbox_tmp)
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -1467,6 +1496,32 @@ def _sandbox_env(dataset_path: Path, results_path: Path) -> dict[str, str]:
     env["HTTPS_PROXY"] = "http://127.0.0.1:0"
     env["NO_PROXY"] = ""
     return env
+
+
+def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                capture_output=True,
+                timeout=10,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
 
 
 def _execute_in_sandbox(
@@ -1482,29 +1537,46 @@ def _execute_in_sandbox(
     script_path.write_text(script_code, encoding="utf-8")
 
     py_exe = _resolve_python_executable()
-    env = _sandbox_env(dataset_path, results_path)
-    t0 = time.perf_counter()
-    try:
-        proc = subprocess.run(
-            [py_exe, str(script_path), str(dataset_path.resolve()), str(results_path.resolve())],
-            cwd=str(exec_dir),
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=float(timeout_sec),
+    env = _sandbox_env(dataset_path, results_path, exec_dir=exec_dir)
+    popen_kwargs: dict[str, Any] = {
+        "cwd": str(exec_dir),
+        "env": env,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = (
+            subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
         )
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    t0 = time.perf_counter()
+    proc = subprocess.Popen(
+        [py_exe, str(script_path), str(dataset_path.resolve()), str(results_path.resolve())],
+        **popen_kwargs,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=float(timeout_sec))
         duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         returncode = proc.returncode
-        stdout = proc.stdout
-        stderr = proc.stderr
-    except subprocess.TimeoutExpired as exc:
+    except subprocess.TimeoutExpired:
+        _terminate_process_tree(proc)
+        try:
+            stdout, stderr = proc.communicate(timeout=5.0)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            stdout, stderr = "", ""
         duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         returncode = -9
-        stdout = (exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""))
-        stderr = (exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or ""))
-        stderr = (stderr + f"\nTimeoutExpired: execution timed out after {timeout_sec}s").strip()
+        stdout = stdout or ""
+        stderr = ((stderr or "") + f"\nTimeoutExpired: execution timed out after {timeout_sec}s").strip()
 
     parsed_results: dict[str, Any] | None = None
     if returncode == 0:
@@ -1547,6 +1619,8 @@ def run_self_healing_repro(
     timeout_sec: float = 30.0,
     work_dir: str | Path | None = None,
     llm_repair_fn: Callable[[str, dict[str, Any], dict[str, Any]], str | None] | None = None,
+    allow_custom_script: bool = False,
+    profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute a generated or custom reproduction script with bounded self-healing.
 
@@ -1559,9 +1633,14 @@ def run_self_healing_repro(
     if not ds_path.is_file():
         raise FileNotFoundError(f"Dataset file not found: {ds_path}")
 
-    task_type = _normalize_task_type(task_spec)
-    profile = profile_tabular_file(ds_path, max_preview_rows=5)
-    current_script = generate_reproduce_script(ds_path, task_spec)
+    task_type = _normalize_task_type(task_spec, allow_custom_script=allow_custom_script)
+    profile = profile if profile is not None else profile_tabular_file(ds_path, max_preview_rows=5)
+    current_script = generate_reproduce_script(
+        ds_path,
+        task_spec,
+        allow_custom_script=allow_custom_script,
+        profile=profile,
+    )
     safe_max_repairs = max(0, int(max_repairs))
 
     temp_ctx: tempfile.TemporaryDirectory[str] | None = None
@@ -2049,12 +2128,14 @@ def dual_algorithm_verify(
     *,
     strict_tol: float = 1e-8,
     minor_tol: float = 1e-4,
+    table: dict[str, Any] | None = None,
+    profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Recompute core metrics using a mathematically independent second algorithm and compare."""
     ds_path = Path(dataset_path).resolve()
-    task_type = _normalize_task_type(task_spec)
-    table = load_clean_table(ds_path)
-    profile = profile_tabular_file(ds_path, max_preview_rows=0)
+    task_type = _normalize_task_type(task_spec, allow_custom_script=False)
+    table = table if table is not None else load_clean_table(ds_path)
+    profile = profile if profile is not None else profile_tabular_file(ds_path, max_preview_rows=0, table=table)
     actual_sha256 = table["sha256"]
     available_cols = table["columns"]
     rows = table["rows"]
@@ -2194,19 +2275,41 @@ def run_and_verify_repro(
     timeout_sec: float = 30.0,
     work_dir: str | Path | None = None,
     llm_repair_fn: Callable[[str, dict[str, Any], dict[str, Any]], str | None] | None = None,
+    allow_custom_script: bool = False,
+    profile: dict[str, Any] | None = None,
+    table: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Convenience end-to-end runner: profile + self-healing execution + dual-algorithm verification."""
+    ds_path = Path(dataset_path).resolve()
+    if not ds_path.is_file():
+        raise FileNotFoundError(f"Dataset file not found: {ds_path}")
+    _normalize_task_type(task_spec, allow_custom_script=allow_custom_script)
+    loaded_table = table if table is not None else load_clean_table(ds_path)
+    resolved_profile = (
+        profile
+        if profile is not None
+        else profile_tabular_file(ds_path, max_preview_rows=10, table=loaded_table)
+    )
     report = run_self_healing_repro(
-        dataset_path,
+        ds_path,
         task_spec,
         max_repairs=max_repairs,
         timeout_sec=timeout_sec,
         work_dir=work_dir,
         llm_repair_fn=llm_repair_fn,
+        allow_custom_script=allow_custom_script,
+        profile=resolved_profile,
     )
+    report["profile"] = resolved_profile
     task_type = report["task_type"]
     if report["passed"] and task_type != "custom_script":
-        report["dual_verification"] = dual_algorithm_verify(dataset_path, task_spec, report)
+        report["dual_verification"] = dual_algorithm_verify(
+            ds_path,
+            task_spec,
+            report,
+            table=loaded_table,
+            profile=resolved_profile,
+        )
     else:
         report["dual_verification"] = None
     return report

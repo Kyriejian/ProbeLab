@@ -5,16 +5,18 @@ import datetime
 import getpass
 import importlib.metadata
 import io
+import ipaddress
 import json
 import os
 import platform
 import re
+import socket
 import sys
 import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
@@ -32,11 +34,13 @@ _KEY_PACKAGES: tuple[str, ...] = (
     "numpy",
     "httpx",
     "uvicorn",
-    "pymupdf",
     "pypdf",
     "python-docx",
-    "matplotlib",
-    "scipy",
+    "python-pptx",
+    "Pillow",
+    "defusedxml",
+    "pydicom",
+    "nibabel",
 )
 
 _CORE_DB_TABLES: tuple[str, ...] = (
@@ -60,16 +64,55 @@ _CORE_DB_TABLES: tuple[str, ...] = (
 )
 
 _SK_SECRET_RE = re.compile(r"\bsk-[A-Za-z0-9_\-]{6,}\b")
+_VENDOR_KEY_RE = re.compile(
+    r"\b(?:"
+    r"AIza[0-9A-Za-z_\-]{20,}|"
+    r"ghp_[0-9A-Za-z]{12,}|"
+    r"gho_[0-9A-Za-z]{12,}|"
+    r"github_pat_[0-9A-Za-z_]{16,}|"
+    r"AKIA[0-9A-Z]{12,}|"
+    r"hf_[0-9A-Za-z]{12,}|"
+    r"pplx-[0-9A-Za-z]{12,}|"
+    r"xox[baprs]-[0-9A-Za-z\-]{10,}"
+    r")\b"
+)
+_AUTH_DIGEST_RE = re.compile(
+    r'(?i)(\bAuthorization\s*[:=]\s*Digest\s+)(?:[A-Za-z0-9_\-]+\s*=\s*(?:"[^"]*"|[^\s,;]+)(?:\s*,\s*)?)+'
+)
+_AUTH_SCHEME_RE = re.compile(
+    r"(?i)(\bAuthorization\s*[:=]\s*(?:Basic|Bearer|Token|Api[-_]?Key)\s+)([^\s\"',;{}]{4,})"
+)
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-+/=]{6,}\b")
+_URL_BASIC_AUTH_RE = re.compile(
+    r"([a-zA-Z][a-zA-Z0-9+.\-]*://)([^/\s:@\"']+):([^/\s@\"']+)@"
+)
+_URL_QUERY_SECRET_RE = re.compile(
+    r"(?i)([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|passwd|key)=)([^&#\s\"'<>]+)"
+)
 _KV_SECRET_RE = re.compile(
-    r'(?i)("?(?:api[_-]?key|authorization|secret|token|password)"?\s*[:=]\s*"?)([^"\s,;]{4,})("?)'
+    r'(?i)("?(?:api[_-]?key|authorization|secret|token|password)"?\s*[:=]\s*"?)(?!\[REDACTED)(?!(?:Basic|Bearer|Token|Digest|Api[-_]?Key)\s+\[REDACTED)([^"\s,;<>&#]{4,})("?)'
 )
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 _IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
-_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n\s]+\\)*[^\\/:*?\"<>|\r\n\s]*")
-_WIN_POSIX_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:/(?:[^/:*?\"<>|\r\n\s]+/)*[^/:*?\"<>|\r\n\s]*")
+_WIN_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[A-Za-z]:\\(?:"
+    r"(?:[^\\/:*?\"<>|\r\n\s]+(?: [^\s\\/:*?\"<>|\r\n@=,;\"'()\[\]]+){0,3}\\)+"
+    r"(?:[^\\/:*?\"<>|\r\n\s.@=,;\"'()\[\]]+(?: [^\s\\/:*?\"<>|\r\n.@=,;\"'()\[\]]+){0,3}(?:\.[A-Za-z0-9]{1,8}){1,2}|[^\\/:*?\"<>|\r\n\s\"'()\[\],;]*)"
+    r"|[^\\/:*?\"<>|\r\n\s\"'()\[\],;]+"
+    r")"
+)
+_WIN_POSIX_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[A-Za-z]:/(?:"
+    r"(?:[^/:*?\"<>|\r\n\s]+(?: [^\s/:*?\"<>|\r\n@=,;\"'()\[\]]+){0,3}/)+"
+    r"(?:[^/:*?\"<>|\r\n\s.@=,;\"'()\[\]]+(?: [^\s/:*?\"<>|\r\n.@=,;\"'()\[\]]+){0,3}(?:\.[A-Za-z0-9]{1,8}){1,2}|[^/:*?\"<>|\r\n\s\"'()\[\],;]*)"
+    r"|[^/:*?\"<>|\r\n\s\"'()\[\],;]+"
+    r")"
+)
 _POSIX_SENSITIVE_PATH_RE = re.compile(
-    r"(?:^|(?<=[\s(\"'`=,:]))(/(?:Users|home|mnt|data|var|opt|srv|Volumes|tmp|private)/[^\s\"'`)>,;]+)"
+    r"(?:^|(?<=[\s(\"'`=,:]))(/(?:Users|home|mnt|data|var|opt|srv|Volumes|tmp|private)/"
+    r"(?:(?:[^/:*?\"<>|\r\n\s]+(?: [^\s/:*?\"<>|\r\n@=,;\"'()\[\]]+){0,3}/)+"
+    r"(?:[^/:*?\"<>|\r\n\s.@=,;\"'()\[\]]+(?: [^\s/:*?\"<>|\r\n.@=,;\"'()\[\]]+){0,3}(?:\.[A-Za-z0-9]{1,8}){1,2}|[^/:*?\"<>|\r\n\s\"'()\[\],;]*)"
+    r"|[^/:*?\"<>|\r\n\s\"'()\[\],;]+))"
 )
 _SEMVER_RE = re.compile(
     r"^v?(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)(?:-(?P<pre>[0-9A-Za-z.\-]+))?(?:\+[0-9A-Za-z.\-]+)?$"
@@ -138,8 +181,13 @@ def redact_diagnostic_text(text: str, cfg: config.AppConfig | None = None) -> st
         flags = re.IGNORECASE if term.isascii() else 0
         out = re.sub(re.escape(term), "[REDACTED_TERM]", out, flags=flags)
 
-    # 3. API keys, Bearer tokens, key=value secrets
+    # 3. API keys, vendor keys, Authorization headers, URL Basic-Auth & query secrets, key=value secrets
+    out = _URL_BASIC_AUTH_RE.sub(r"\1[REDACTED_USER]:[REDACTED_PASS]@", out)
+    out = _URL_QUERY_SECRET_RE.sub(r"\1[REDACTED]", out)
+    out = _AUTH_DIGEST_RE.sub(r"\1[REDACTED_CREDENTIALS]", out)
+    out = _AUTH_SCHEME_RE.sub(r"\1[REDACTED_TOKEN]", out)
     out = _SK_SECRET_RE.sub("[REDACTED_API_KEY]", out)
+    out = _VENDOR_KEY_RE.sub("[REDACTED_API_KEY]", out)
     out = _BEARER_RE.sub("Bearer [REDACTED_TOKEN]", out)
     out = _KV_SECRET_RE.sub(r"\1[REDACTED]\3", out)
 
@@ -306,6 +354,7 @@ def _collect_redacted_logs(cfg: config.AppConfig, max_lines_per_file: int = 200,
         runtime_dir,
         runtime_dir / "logs",
         data_dir / "logs",
+        data_dir / "desktop-logs",
         data_dir,
     ]
     env_log_dir = (os.environ.get("PROBELAB_LOG_DIR") or "").strip()
@@ -442,6 +491,68 @@ def evaluate_update_manifest(current_version: str, manifest: dict[str, Any]) -> 
     }
 
 
+def _is_forbidden_ssrf_host(host: str) -> bool:
+    h = (host or "").strip().lower().rstrip(".")
+    if not h:
+        return True
+    if h in {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"} or h.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+        return (
+            ip.is_loopback
+            or ip.is_private
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        )
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(h, None, proto=socket.IPPROTO_TCP)
+        for info in infos:
+            addr = info[4][0]
+            try:
+                ip = ipaddress.ip_address(addr.split("%", 1)[0])
+                if (
+                    ip.is_loopback
+                    or ip.is_private
+                    or ip.is_link_local
+                    or ip.is_multicast
+                    or ip.is_reserved
+                    or ip.is_unspecified
+                ):
+                    return True
+            except ValueError:
+                continue
+    except OSError:
+        # DNS resolution may be unavailable in pure offline unit tests for public domains;
+        # real connections will still fail cleanly in urllib.
+        return False
+    return False
+
+
+def _validate_public_https_url(url: str) -> str:
+    safe = _validate_https_url(url)
+    if not safe:
+        return ""
+    parsed = urlparse(safe)
+    host = parsed.hostname or ""
+    if _is_forbidden_ssrf_host(host):
+        raise ValueError(f"不安全的目标地址（禁止访问回环或私网主机）：{host}")
+    return safe
+
+
+class _SafeHTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block HTTP protocol downgrades and redirects to loopback/private IP targets (SSRF)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urljoin(req.full_url, newurl)
+        _validate_public_https_url(target)
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
 def check_system_version(*, allow_network: bool = False, current_version: str = APP_VERSION) -> dict[str, Any]:
     """Offline-by-default version check. Never performs network calls unless explicitly permitted."""
     cfg = config.load_config()
@@ -479,7 +590,7 @@ def check_system_version(*, allow_network: bool = False, current_version: str = 
         }
 
     try:
-        safe_url = _validate_https_url(manifest_url)
+        safe_url = _validate_public_https_url(manifest_url)
     except ValueError as exc:
         return {
             "status": "offline_skipped",
@@ -495,7 +606,8 @@ def check_system_version(*, allow_network: bool = False, current_version: str = 
         headers={"Accept": "application/json", "User-Agent": f"ProbeLab/{current_version}"},
         method="GET",
     )
-    with urllib.request.urlopen(req, timeout=5.0) as resp:
+    opener = urllib.request.build_opener(_SafeHTTPSRedirectHandler())
+    with opener.open(req, timeout=5.0) as resp:
         raw = resp.read(256 * 1024)
     manifest = json.loads(raw.decode("utf-8"))
     result = evaluate_update_manifest(current_version, manifest)

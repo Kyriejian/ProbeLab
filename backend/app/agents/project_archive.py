@@ -30,7 +30,17 @@ APP_VERSION = "1.1.0"
 MAX_ARCHIVE_ENTRIES = 2000
 MAX_SINGLE_FILE_BYTES = 50 * 1024 * 1024
 MAX_TOTAL_UNCOMPRESSED_BYTES = 250 * 1024 * 1024
+MAX_ARCHIVE_UPLOAD_BYTES = 250 * 1024 * 1024
 _STREAM_CHUNK_BYTES = 64 * 1024
+
+_WIN_RESERVED_DEVICE_NAMES: frozenset[str] = frozenset({
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
 
 SKIP_DIR_NAMES: frozenset[str] = frozenset({
     ".git",
@@ -125,7 +135,11 @@ def _should_skip_file(path: Path) -> bool:
     name_lower = path.name.lower()
     if name_lower in SKIP_FILE_NAMES:
         return True
-    if name_lower.endswith(".vault.key"):
+    if name_lower == ".env" or name_lower.startswith(".env."):
+        return True
+    if name_lower.endswith((".vault.key", ".pem", ".key")):
+        return True
+    if name_lower.startswith("id_rsa") or "credentials" in name_lower:
         return True
     for part in path.parts:
         if part in SKIP_DIR_NAMES:
@@ -133,7 +147,13 @@ def _should_skip_file(path: Path) -> bool:
     return False
 
 
-def export_project_archive_bytes(project_id: str) -> tuple[bytes, str, dict[str, Any]]:
+def export_project_archive_bytes(
+    project_id: str,
+    *,
+    max_entries: int = MAX_ARCHIVE_ENTRIES,
+    max_file_bytes: int = MAX_SINGLE_FILE_BYTES,
+    max_total_bytes: int = MAX_TOTAL_UNCOMPRESSED_BYTES,
+) -> tuple[bytes, str, dict[str, Any]]:
     """Export a single project's DB rows and workspace assets into a sanitized `.probelab.zip`."""
     storage.init_db()
     project = storage.get_project(project_id)
@@ -141,6 +161,15 @@ def export_project_archive_bytes(project_id: str) -> tuple[bytes, str, dict[str,
         raise LookupError(f"找不到项目：{project_id}")
 
     project_cwd = Path(project["cwd"]).expanduser().resolve()
+    allowed_export_roots: list[Path] = [project_cwd]
+    for base_root in (Path(config.RUNTIME_DIR), Path(config.DATA_ROOT), Path(config.WORKSPACES_DIR)):
+        proj_subdir = (base_root.expanduser().resolve() / "projects" / project_id).resolve()
+        if proj_subdir not in allowed_export_roots:
+            allowed_export_roots.append(proj_subdir)
+    ws_proj_dir = (Path(config.WORKSPACES_DIR).expanduser().resolve() / project_id).resolve()
+    if ws_proj_dir not in allowed_export_roots:
+        allowed_export_roots.append(ws_proj_dir)
+
     home_str = str(Path.home().resolve())
     host_roots = sorted(
         {
@@ -155,25 +184,54 @@ def export_project_archive_bytes(project_id: str) -> tuple[bytes, str, dict[str,
 
     files_to_pack: dict[str, bytes] = {}
     external_asset_map: dict[str, str] = {}
+    total_export_bytes = 0
+
+    def _pack_checked_file(arc_rel: str, src_path: Path) -> None:
+        nonlocal total_export_bytes
+        if len(files_to_pack) >= max_entries:
+            raise ArchiveValidationError(
+                f"项目导出文件数超过安全上限（{max_entries}），已中止导出。"
+            )
+        fsize = src_path.stat().st_size
+        if fsize > max_file_bytes:
+            raise ArchiveValidationError(
+                f"项目文件 `{src_path.name}` 大小（{fsize} 字节）超过单文件导出上限（{max_file_bytes} 字节）。"
+            )
+        if total_export_bytes + fsize > max_total_bytes:
+            raise ArchiveValidationError(
+                f"项目导出总大小超过安全上限（{max_total_bytes} 字节），已中止导出。"
+            )
+        data = src_path.read_bytes()
+        files_to_pack[arc_rel] = data
+        total_export_bytes += len(data)
 
     def _register_file_path(raw_path: str, asset_bucket: str, item_id: str) -> str:
         text = str(raw_path or "").strip()
-        if not text:
+        if not text or "\x00" in text or text.startswith(("\\\\", "//")):
             return ""
-        rel = _rel_under(text, project_cwd)
-        if rel is not None:
-            return f"workspace/{rel}" if rel != "." else "workspace"
         cand = Path(text).expanduser()
-        if cand.is_file() and not cand.is_symlink() and not _should_skip_file(cand):
-            resolved_key = str(cand.resolve())
-            if resolved_key in external_asset_map:
-                return external_asset_map[resolved_key]
-            safe_name = re.sub(r"[^A-Za-z0-9._\-]+", "_", cand.name)[:80] or "asset.bin"
-            arc_rel = f"assets/{asset_bucket}/{item_id}/{safe_name}"
-            files_to_pack[arc_rel] = cand.read_bytes()
-            external_asset_map[resolved_key] = arc_rel
-            return arc_rel
-        return ""
+        if cand.is_symlink():
+            return ""
+        try:
+            resolved = cand.resolve(strict=True)
+        except OSError:
+            return ""
+        if not resolved.is_file() or _should_skip_file(resolved) or _should_skip_file(cand):
+            return ""
+        # Strictly restrict export to project_cwd or current project's dedicated storage directories
+        if resolved.is_relative_to(project_cwd):
+            rel = resolved.relative_to(project_cwd).as_posix()
+            return f"workspace/{rel}" if rel != "." else "workspace"
+        if not any(resolved.is_relative_to(root) for root in allowed_export_roots):
+            return ""
+        resolved_key = str(resolved)
+        if resolved_key in external_asset_map:
+            return external_asset_map[resolved_key]
+        safe_name = re.sub(r"[^A-Za-z0-9._\-]+", "_", resolved.name)[:80] or "asset.bin"
+        arc_rel = f"assets/{asset_bucket}/{item_id}/{safe_name}"
+        _pack_checked_file(arc_rel, resolved)
+        external_asset_map[resolved_key] = arc_rel
+        return arc_rel
 
     # 1. Walk project workspace directory
     if project_cwd.is_dir():
@@ -188,8 +246,14 @@ def export_project_archive_bytes(project_id: str) -> tuple[bytes, str, dict[str,
                     continue
                 if _should_skip_file(fpath):
                     continue
-                rel = fpath.relative_to(project_cwd).as_posix()
-                files_to_pack[f"workspace/{rel}"] = fpath.read_bytes()
+                try:
+                    real_fp = fpath.resolve(strict=True)
+                except OSError:
+                    continue
+                if not real_fp.is_relative_to(project_cwd):
+                    continue
+                rel = real_fp.relative_to(project_cwd).as_posix()
+                _pack_checked_file(f"workspace/{rel}", real_fp)
 
     # 2. Query all project-scoped tables dynamically
     tables_dump: dict[str, list[dict[str, Any]]] = {}
@@ -361,8 +425,13 @@ def _validate_archive_member_path(raw_name: str, info: zipfile.ZipInfo) -> tuple
     for part in parts:
         if part in ("", ".", ".."):
             raise ArchiveValidationError(f"归档路径包含越界段（.. 或非法分段），已拒绝导入：{raw_name}")
-        if _DRIVE_PREFIX_RE.match(part):
-            raise ArchiveValidationError(f"归档路径包含盘符前缀，已拒绝导入：{raw_name}")
+        if _DRIVE_PREFIX_RE.match(part) or ":" in part:
+            raise ArchiveValidationError(f"归档路径包含非法冒号（盘符或 NTFS ADS），已拒绝导入：{raw_name}")
+        if part.endswith((".", " ")):
+            raise ArchiveValidationError(f"归档路径分段以点或空格结尾（Windows 兼容风险），已拒绝导入：{raw_name}")
+        stem = part.split(".", 1)[0].strip().upper()
+        if stem in _WIN_RESERVED_DEVICE_NAMES:
+            raise ArchiveValidationError(f"归档路径包含 Windows 保留设备名（{stem}），已拒绝导入：{raw_name}")
     return "/".join(parts), is_dir
 
 
@@ -423,9 +492,10 @@ def import_project_archive_bytes(
             validated_entries: list[tuple[zipfile.ZipInfo, str, bool]] = []
             for info in infos:
                 norm_path, is_dir = _validate_archive_member_path(info.filename, info)
-                if norm_path in seen_members:
-                    raise ArchiveValidationError(f"归档存在重复条目：{norm_path}")
-                seen_members.add(norm_path)
+                norm_key = norm_path.lower()
+                if norm_key in seen_members:
+                    raise ArchiveValidationError(f"归档存在重复或大小写冲突条目：{norm_path}")
+                seen_members.add(norm_key)
                 if not is_dir and info.file_size > max_file_bytes:
                     raise ArchiveValidationError(
                         f"归档内文件 `{norm_path}` 声明大小超出单文件上限（{max_file_bytes} 字节），已拒绝导入。"
@@ -840,6 +910,8 @@ def api_export_project_archive(project_id: str) -> Response:
         zip_bytes, filename, _ = export_project_archive_bytes(project_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ArchiveValidationError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"项目归档导出失败：{exc}") from exc
     return Response(
@@ -851,7 +923,18 @@ def api_export_project_archive(project_id: str) -> Response:
 
 @router.post("/archive/import")
 async def api_import_project_archive(file: UploadFile = File(...)) -> dict[str, Any]:
-    raw = await file.read()
+    buf = bytearray()
+    while True:
+        chunk = await file.read(_STREAM_CHUNK_BYTES)
+        if not chunk:
+            break
+        if len(buf) + len(chunk) > MAX_ARCHIVE_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"上传归档大小超过安全上限（{MAX_ARCHIVE_UPLOAD_BYTES} 字节），已拒绝导入。",
+            )
+        buf.extend(chunk)
+    raw = bytes(buf)
     try:
         return import_project_archive_bytes(raw)
     except ArchiveValidationError as exc:

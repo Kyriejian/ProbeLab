@@ -927,7 +927,7 @@ class ToolExecutor:
                 return f"Unknown tool: {name}", True, []
             out = infra.redact_vault_secrets(out)
             failed = name in {"run_python", "run_shell"} and out.splitlines()[0] != "Exit code: 0"
-            if name in {"fetch_paper_fulltext", "expand_citations"}:
+            if name in {"fetch_paper_fulltext", "expand_citations", "run_self_healing_analysis"}:
                 try:
                     failed = json.loads(out).get("ok") is False
                 except ValueError:
@@ -1923,6 +1923,8 @@ class ToolExecutor:
             raise ValueError("必须提供 file_path。")
         if not isinstance(task_spec, dict):
             raise ValueError("task_spec 必须是对象。")
+        # Explicitly reject custom_script (only the 7 built-in deterministic task types are permitted)
+        task_type = self_healing_repro._normalize_task_type(task_spec, allow_custom_script=False)
         max_repairs = max(0, min(int(args.get("max_repairs", 3)), 8))
 
         target = self._resolve_readable(raw_path)
@@ -1936,13 +1938,38 @@ class ToolExecutor:
         if not target.is_file():
             raise FileNotFoundError(f"工作区内找不到数据文件：{raw_path}")
 
-        profile = await asyncio.to_thread(data_profiler.profile_tabular_file, target)
-        report = await asyncio.to_thread(
-            self_healing_repro.run_and_verify_repro,
-            target,
-            task_spec,
-            max_repairs=max_repairs,
-        )
+        try:
+            rel_display = target.resolve().relative_to(self.workspace_root).as_posix()
+        except ValueError:
+            rel_display = target.name
+
+        try:
+            report = await asyncio.to_thread(
+                self_healing_repro.run_and_verify_repro,
+                target,
+                task_spec,
+                max_repairs=max_repairs,
+                allow_custom_script=False,
+            )
+        except RuntimeError as exc:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "status": "failed",
+                    "passed": False,
+                    "task_type": task_type,
+                    "file_path": rel_display,
+                    "error": str(exc),
+                    "diagnostics": {
+                        "error_class": "python_runtime_unavailable",
+                        "root_cause": str(exc),
+                    },
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+
+        profile = report.get("profile") or {}
         dual = report.get("dual_verification")
         repair_summary = [
             {
@@ -1954,10 +1981,6 @@ class ToolExecutor:
             }
             for r in (report.get("repair_log") or [])
         ]
-        try:
-            rel_display = target.resolve().relative_to(self.workspace_root).as_posix()
-        except ValueError:
-            rel_display = target.name
         payload = {
             "ok": bool(report.get("passed")),
             "status": report.get("status"),
@@ -2022,13 +2045,9 @@ class ToolExecutor:
         }
 
         cfg = load_config()
-        is_local_only = cfg.privacy.mode == "local_only"
-        llm_judge_fn = None
-        if use_llm and is_local_only:
-            def _blocked_judge(_claim: str, _ev: list[dict[str, Any]]) -> dict[str, Any]:
-                raise RuntimeError("LLM judge must never execute in local_only mode.")
-
-            llm_judge_fn = _blocked_judge
+        llm_judge_fn, is_local_only = claim_entailment.build_llm_citation_judge(
+            cfg, use_llm=use_llm
+        )
 
         report = await asyncio.to_thread(
             claim_entailment.audit_paper_citations,

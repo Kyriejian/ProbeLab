@@ -3649,6 +3649,7 @@ async def api_brainstorm_roundtable(session_id: str, req: council.BrainstormRoun
 # ---- Round 5 Scientific Engines: Statistics, Publication Figures, Self-Healing Repro & Claim Entailment ----
 
 _MAX_REPRO_UPLOAD_BYTES = 32 * 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 64 * 1024
 
 
 class StatsRunReq(BaseModel):
@@ -3732,11 +3733,17 @@ async def _parse_repro_request(
         upload = form.get("file")
         if upload is None or not hasattr(upload, "read"):
             raise HTTPException(status_code=400, detail="请通过 multipart 字段 `file` 上传 CSV/TSV 文件。")
-        raw = await upload.read()
+        buf = bytearray()
+        while True:
+            chunk = await upload.read(_UPLOAD_CHUNK_BYTES)
+            if not chunk:
+                break
+            if len(buf) + len(chunk) > _MAX_REPRO_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="上传的数据文件超过 32 MiB 限制。")
+            buf.extend(chunk)
+        raw = bytes(buf)
         if not raw:
             raise HTTPException(status_code=400, detail="上传的数据文件为空。")
-        if len(raw) > _MAX_REPRO_UPLOAD_BYTES:
-            raise HTTPException(status_code=400, detail="上传的数据文件超过 32 MiB 限制。")
         raw_name = Path(getattr(upload, "filename", None) or "dataset.csv").name
         safe_name = re.sub(r"[^A-Za-z0-9._\-]+", "_", raw_name).strip("._-") or "dataset.csv"
         tmp_dir = tempfile.TemporaryDirectory(prefix="probelab_repro_")
@@ -3894,7 +3901,9 @@ def api_figures_save_to_paper(req: FigureSaveToPaperReq) -> dict[str, Any]:
 
     existing_labels = {str(f["label"]) for f in (paper.get("figures") or [])}
     if raw_label:
-        cand = raw_label if raw_label.startswith("fig:") else f"fig:{re.sub(r'[^a-zA-Z0-9_:\\-]+', '_', raw_label)}"
+        raw_body = raw_label.removeprefix("fig:")
+        clean_body = re.sub(r"[^a-zA-Z0-9_\-]+", "_", raw_body).strip("_-") or "figure"
+        cand = f"fig:{clean_body}"
         if cand in existing_labels:
             suffix = 2
             while f"{cand}_{suffix}" in existing_labels:
@@ -3956,7 +3965,10 @@ async def api_repro_profile_csv(request: Request) -> dict[str, Any]:
     target, tmp_dir, _, _ = await _parse_repro_request(request, require_task_spec=False)
     try:
         return await asyncio.to_thread(data_profiler.profile_tabular_file, target)
-    except (ValueError, OSError) as exc:
+    except ValueError as exc:
+        code = 413 if "exceeds limit" in str(exc).lower() else 400
+        raise HTTPException(status_code=code, detail=f"表格数据剖析失败：{exc}") from exc
+    except OSError as exc:
         raise HTTPException(status_code=400, detail=f"表格数据剖析失败：{exc}") from exc
     finally:
         if tmp_dir is not None:
@@ -3968,13 +3980,16 @@ async def api_repro_self_healing_run(request: Request) -> dict[str, Any]:
     target, tmp_dir, task_spec, max_repairs = await _parse_repro_request(request, require_task_spec=True)
     assert task_spec is not None
     try:
-        profile = await asyncio.to_thread(data_profiler.profile_tabular_file, target)
+        # Explicitly disallow custom_script on REST endpoint (only 7 deterministic built-in task types allowed)
+        self_healing_repro._normalize_task_type(task_spec, allow_custom_script=False)
         report = await asyncio.to_thread(
             self_healing_repro.run_and_verify_repro,
             target,
             task_spec,
             max_repairs=max_repairs,
+            allow_custom_script=False,
         )
+        profile = report.pop("profile", None) or {}
         exec_snapshot = dict(report)
         return {
             **report,
@@ -3983,7 +3998,10 @@ async def api_repro_self_healing_run(request: Request) -> dict[str, Any]:
             "dual_verify": report.get("dual_verification"),
             "reproduce_script": report.get("final_script") or "",
         }
-    except (ValueError, KeyError, TypeError, OSError) as exc:
+    except ValueError as exc:
+        code = 413 if "exceeds limit" in str(exc).lower() else 400
+        raise HTTPException(status_code=code, detail=f"自愈复算执行失败：{exc}") from exc
+    except (KeyError, TypeError, OSError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=f"自愈复算执行失败：{exc}") from exc
     finally:
         if tmp_dir is not None:
@@ -4036,47 +4054,9 @@ async def api_audit_paper_citations(
     }
 
     cfg = load_config()
-    is_local_only = cfg.privacy.mode == "local_only"
-    has_chat_model = bool(
-        cfg.chat.api_key.strip()
-        or (privacy.is_local_url(cfg.chat.base_url) and cfg.chat.model.strip())
+    llm_judge_fn, is_local_only = claim_entailment.build_llm_citation_judge(
+        cfg, use_llm=opts.use_llm
     )
-    llm_judge_fn = None
-    if opts.use_llm:
-        if is_local_only:
-            def _blocked_judge(_claim: str, _ev: list[dict[str, Any]]) -> dict[str, Any]:
-                raise RuntimeError("LLM judge must never execute in local_only mode.")
-
-            llm_judge_fn = _blocked_judge
-        elif has_chat_model:
-            chat_cfg = cfg.chat
-
-            def _sync_llm_judge(claim_text: str, evidence_items: list[dict[str, Any]]) -> dict[str, Any]:
-                from .agents.llm_client import complete_chat
-
-                ev_lines = [
-                    f"[{idx}] ({ev.get('bib_key')}, p.{ev.get('page_number')}): {ev.get('exact_quote')}"
-                    for idx, ev in enumerate(evidence_items)
-                ]
-                prompt = (
-                    "Verify whether the manuscript claim is entailed by the cited paper quotes.\n"
-                    f"Claim: {claim_text}\n"
-                    "Quotes:\n" + "\n".join(ev_lines) + "\n"
-                    'Reply strictly with JSON: {"verdict":"supported|partial|contradicted","confidence":0.0-1.0,"quote_index":0,"rationale":"..."}'
-                )
-                resp = asyncio.run(
-                    complete_chat(
-                        cfg=chat_cfg,
-                        messages=[{"role": "user", "content": prompt}],
-                        stream=False,
-                        max_tokens=300,
-                    )
-                )
-                raw = (resp.text or "").strip()
-                m = re.search(r"\{.*\}", raw, re.S)
-                return json.loads(m.group(0) if m else raw)
-
-            llm_judge_fn = _sync_llm_judge
 
     return await asyncio.to_thread(
         claim_entailment.audit_paper_citations,

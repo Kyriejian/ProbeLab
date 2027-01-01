@@ -21,13 +21,14 @@ Pipeline:
 """
 from __future__ import annotations
 
+import asyncio
 import difflib
 import json
 import re
 from typing import Any, Callable
 
 from .. import config
-from .privacy import PrivacySession
+from .privacy import PrivacySession, is_local_url
 
 _CITE_CMD_RE = re.compile(
     r"\\(?:cite|citep|citet|autocite|textcite|parencite|citealp|citealt|citeauthor|citeyear)\*?(?:\[[^\]]*\])*\{([^}]+)\}"
@@ -885,8 +886,6 @@ def _score_candidate(
     c_lat, c_bg, c_ent = claim_tok
     e_lat, e_bg, e_ent = _tokenize_hybrid(cand_text)
 
-    if c_ent and not c_ent.issubset(e_ent):
-        return 0.0, 0.0, 0
     shared_lat = c_lat & e_lat
     shared_bg = c_bg & e_bg
     shared_ent = c_ent & e_ent
@@ -909,12 +908,19 @@ def _score_candidate(
 
     # Numeric anchor bonus (prefer exact matches, also surface same-dimension conflicts!)
     e_nums = _extract_claim_numbers(cand_text)
-    if claim_nums and e_nums:
+    if claim_nums and e_nums and (shared_terms > 0 or shared_ent or (not c_lat and not c_bg)):
         for cn in claim_nums:
             if any(_numbers_match(cn, en) for en in e_nums):
                 score += 2.2
             elif any(cn["dim"] == en["dim"] for en in e_nums):
                 score += 1.6
+
+    # Soft penalty when uppercase acronym/formula entities are not all verbatim in candidate
+    # (allows acronym-to-full-name recall like "PMS" <-> "peroxymonosulfate" while ranking exact matches higher).
+    if c_ent and not c_ent.issubset(e_ent):
+        ent_ratio = len(shared_ent) / len(c_ent)
+        soft_factor = 0.45 + 0.55 * ent_ratio
+        score *= soft_factor
     return score, lex_ov, shared_terms
 
 
@@ -1165,6 +1171,58 @@ def _strip_private_keys(ev_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # 4. Main dual-track citation entailment auditor
 # ---------------------------------------------------------------------------
+
+def build_llm_citation_judge(
+    cfg: config.AppConfig,
+    *,
+    use_llm: bool,
+) -> tuple[Callable[[str, list[dict[str, Any]]], dict[str, Any]] | None, bool]:
+    """Shared builder for optional LLM NLI citation judge respecting local_only firewall."""
+    is_local_only = cfg.privacy.mode == "local_only"
+    if not use_llm:
+        return None, is_local_only
+    if is_local_only:
+        def _blocked_judge(_claim: str, _ev: list[dict[str, Any]]) -> dict[str, Any]:
+            raise RuntimeError("LLM judge must never execute in local_only mode.")
+
+        return _blocked_judge, True
+
+    has_chat_model = bool(
+        cfg.chat.api_key.strip()
+        or (is_local_url(cfg.chat.base_url) and cfg.chat.model.strip())
+    )
+    if not has_chat_model:
+        return None, False
+
+    chat_cfg = cfg.chat
+
+    def _sync_llm_judge(claim_text: str, evidence_items: list[dict[str, Any]]) -> dict[str, Any]:
+        from .llm_client import complete_chat
+
+        ev_lines = [
+            f"[{idx}] ({ev.get('bib_key')}, p.{ev.get('page_number')}): {ev.get('exact_quote')}"
+            for idx, ev in enumerate(evidence_items)
+        ]
+        prompt = (
+            "Verify whether the manuscript claim is entailed by the cited paper quotes.\n"
+            f"Claim: {claim_text}\n"
+            "Quotes:\n" + "\n".join(ev_lines) + "\n"
+            'Reply strictly with JSON: {"verdict":"supported|partial|contradicted","confidence":0.0-1.0,"quote_index":0,"rationale":"..."}'
+        )
+        resp = asyncio.run(
+            complete_chat(
+                cfg=chat_cfg,
+                messages=[{"role": "user", "content": prompt}],
+                stream=False,
+                max_tokens=300,
+            )
+        )
+        raw = (resp.text or "").strip()
+        m = re.search(r"\{.*\}", raw, re.S)
+        return json.loads(m.group(0) if m else raw)
+
+    return _sync_llm_judge, False
+
 
 def _valid_judgment(response: Any, count: int) -> bool:
     if type(response) is not dict or set(response) != {"verdict", "confidence", "rationale", "quote_index"}:

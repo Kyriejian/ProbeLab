@@ -287,6 +287,23 @@ def align_version_and_platform_compat(stage_src: Path, version: str) -> dict[str
     launch_py.write_text(launch_txt, encoding="utf-8")
     changes.append("backend/launch.py: version aligned + cross-platform browser/psn/1.x compat")
 
+    # 2b. backend/app/agents/diagnostics_update.py (align APP_VERSION with release version)
+    diag_py = stage_src / "backend" / "app" / "agents" / "diagnostics_update.py"
+    if diag_py.is_file():
+        diag_txt = diag_py.read_text(encoding="utf-8")
+        new_diag, n_diag = re.subn(
+            r'(?m)^APP_VERSION\s*=\s*"[^"]+"',
+            f'APP_VERSION = "{version}"',
+            diag_txt,
+            count=1,
+        )
+        if n_diag != 1:
+            raise RuntimeError(
+                "Failed to align APP_VERSION in temporary copy of backend/app/agents/diagnostics_update.py"
+            )
+        diag_py.write_text(new_diag, encoding="utf-8")
+        changes.append("backend/app/agents/diagnostics_update.py: APP_VERSION aligned")
+
     # 3. backend/app/config.py (macOS standard Application Support dir while preserving legacy ~/.local/share/probelab)
     cfg_py = stage_src / "backend" / "app" / "config.py"
     cfg_txt = cfg_py.read_text(encoding="utf-8")
@@ -374,7 +391,29 @@ def _copy_whitelisted_resources(stage_src: Path, staging_resources: Path) -> dic
             raise FileNotFoundError(f"Bundled agent script missing: {src}")
         shutil.copy2(src, scripts_dst / fname)
 
-    return {"frontend_files": fe_count, "skill_files": skill_count, "bundled_scripts": len(BUNDLED_AGENT_SCRIPTS)}
+    sample_src = stage_src / "backend" / "app" / "sample_data"
+    sample_count = 0
+    if sample_src.is_dir():
+        sample_dst = staging_resources / "sample_data"
+        for item in sorted(sample_src.rglob("*")):
+            if not item.is_file():
+                continue
+            rel = item.relative_to(sample_src)
+            if any(part.startswith(".") or part == "__pycache__" for part in rel.parts):
+                continue
+            if item.suffix.lower() in (".pyc", ".pyo", ".map"):
+                continue
+            target = sample_dst / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, target)
+            sample_count += 1
+
+    return {
+        "frontend_files": fe_count,
+        "skill_files": skill_count,
+        "bundled_scripts": len(BUNDLED_AGENT_SCRIPTS),
+        "sample_data_files": sample_count,
+    }
 
 
 def _audit_tree(root_dir: Path) -> dict[str, Any]:
@@ -504,7 +543,13 @@ def build_application(
         f"{staging_res / 'bundled_scripts'}{add_sep}bundled_scripts",
         "--collect-data",
         "certifi",
+        "--collect-data",
+        "docx",
+        "--collect-data",
+        "pptx",
     ]
+    if res_counts.get("sample_data_files", 0) > 0 and (staging_res / "sample_data").is_dir():
+        cmd.extend(["--add-data", f"{staging_res / 'sample_data'}{add_sep}sample_data"])
     if target == "macos":
         cmd.extend(["--windowed", "--icon", str(icon_paths["icns"])])
     elif target == "windows":

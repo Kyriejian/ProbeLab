@@ -104,11 +104,42 @@ def _nice_ticks(lo: float, hi: float, n: int = 5) -> List[float]:
     return ticks
 
 
-def _load_font(size: int):
-    candidates = [
-        "arial.ttf", "segoeui.ttf", "DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ]
+_LATIN_FONT_CANDIDATES = (
+    "arial.ttf",
+    "segoeui.ttf",
+    "DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+)
+
+_CJK_FONT_CANDIDATES = (
+    "msyh.ttc",
+    "C:/Windows/Fonts/msyh.ttc",
+    "simhei.ttf",
+    "C:/Windows/Fonts/simhei.ttf",
+    "simsun.ttc",
+    "C:/Windows/Fonts/simsun.ttc",
+    "/System/Library/Fonts/PingFang.ttc",
+    "PingFang.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "NotoSansCJK-Regular.ttc",
+)
+
+
+def _has_cjk(text: str) -> bool:
+    for ch in text:
+        code = ord(ch)
+        if 0x2E80 <= code <= 0x9FFF or 0xF900 <= code <= 0xFAFF or 0xFF00 <= code <= 0xFFEF:
+            return True
+    return False
+
+
+def _load_font(size: int, *, prefer_cjk: bool = False):
+    candidates = (
+        (*_CJK_FONT_CANDIDATES, *_LATIN_FONT_CANDIDATES)
+        if prefer_cjk
+        else (*_LATIN_FONT_CANDIDATES, *_CJK_FONT_CANDIDATES)
+    )
     for p in candidates:
         try:
             return ImageFont.truetype(p, size)
@@ -120,13 +151,14 @@ def _load_font(size: int):
         return ImageFont.load_default()
 
 
-_FONT_CACHE: Dict[int, Any] = {}
+_FONT_CACHE: Dict[Tuple[int, bool], Any] = {}
 
 
-def _font(size: int):
-    if size not in _FONT_CACHE:
-        _FONT_CACHE[size] = _load_font(max(int(size), 6))
-    return _FONT_CACHE[size]
+def _font(size: int, *, cjk: bool = False):
+    key = (max(int(size), 6), bool(cjk))
+    if key not in _FONT_CACHE:
+        _FONT_CACHE[key] = _load_font(key[0], prefer_cjk=key[1])
+    return _FONT_CACHE[key]
 
 
 def _axis_mappers(xmin, xmax, ymin, ymax, x0, y0, w, h):
@@ -261,7 +293,7 @@ def _scene_to_svg(scene: List[Dict[str, Any]], w_mm: float, h_mm: float) -> str:
 def _text_runs_width(runs, size):
     w = 0.0
     for txt, sub, sup in runs:
-        f = _font(int(size * (0.7 if (sub or sup) else 1.0)))
+        f = _font(int(size * (0.7 if (sub or sup) else 1.0)), cjk=_has_cjk(txt))
         try:
             w += f.getlength(txt)
         except Exception:
@@ -282,7 +314,7 @@ def _draw_text(draw, x, y, runs, size, fill, anchor, scale):
     cursor = cx
     for txt, sub, sup in runs:
         fs = size_px * (0.7 if (sub or sup) else 1.0)
-        f = _font(int(fs))
+        f = _font(int(fs), cjk=_has_cjk(txt))
         dy = size_px * 0.28 if sub else (-size_px * 0.28 if sup else 0.0)
         draw.text((cursor, y + dy), txt, font=f, fill=fill, anchor="ls")
         try:
@@ -945,8 +977,8 @@ def render_publication_figure(spec: Dict[str, Any]) -> Dict[str, Any]:
 
 def render_png_preview_bytes(spec: Dict[str, Any], dpi: int = 300) -> bytes:
     dpi_i = int(dpi)
-    if dpi_i <= 0:
-        raise ValueError("dpi must be positive")
+    if not 36 <= dpi_i <= 1200:
+        raise ValueError("dpi must be between 36 and 1200")
     clean, scene, _ = _prepare(spec)
     return _scene_to_png(scene, *clean["_size"], dpi_i)
 

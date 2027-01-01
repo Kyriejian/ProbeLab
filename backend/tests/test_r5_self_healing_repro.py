@@ -332,6 +332,7 @@ out_path.write_text(json.dumps(payload), encoding="utf-8")
         ds,
         {"task_type": "custom_script", "script": custom_script},
         max_repairs=3,
+        allow_custom_script=True,
     )
     assert report["status"] == "repaired_and_passed"
     assert report["repair_attempts"] == 1
@@ -369,6 +370,7 @@ out_path.write_text(json.dumps({"metrics": {"mean_y": mean_y}}), encoding="utf-8
         ds,
         {"task_type": "custom_script", "script": naive_script},
         max_repairs=3,
+        allow_custom_script=True,
     )
     assert report["status"] == "repaired_and_passed"
     assert report["repair_attempts"] >= 1
@@ -390,6 +392,7 @@ def test_honest_failure_infinite_loop_timeout(tmp_path: Path):
         {"task_type": "custom_script", "script": loop_script},
         max_repairs=2,
         timeout_sec=1.0,
+        allow_custom_script=True,
     )
     assert report["status"] == "failed"
     assert report["passed"] is False
@@ -416,6 +419,7 @@ def test_honest_failure_max_repairs_exhausted(tmp_path: Path):
         max_repairs=2,
         timeout_sec=5.0,
         llm_repair_fn=bad_llm_repair,
+        allow_custom_script=True,
     )
     assert report["status"] == "failed"
     assert report["passed"] is False
@@ -737,6 +741,7 @@ def test_writeback_forbids_validated_on_dual_mismatch_or_failed_repro(tmp_path: 
         ds,
         {"task_type": "custom_script", "script": "raise RuntimeError('boom')"},
         max_repairs=1,
+        allow_custom_script=True,
     )
     wb_b = writeback_repro_to_hypothesis(
         pid,

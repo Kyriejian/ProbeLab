@@ -293,6 +293,26 @@ def _copy_whitelisted_scripts(dest_root: Path) -> list[str]:
     return copied
 
 
+def _copy_whitelisted_sample_data(dest_root: Path) -> list[str]:
+    sample_src = BACKEND_DIR / "app" / "sample_data"
+    if not sample_src.is_dir():
+        return []
+    copied: list[str] = []
+    for item in sorted(sample_src.rglob("*")):
+        if not item.is_file():
+            continue
+        rel = item.relative_to(sample_src)
+        if any(part.startswith(".") or part == "__pycache__" for part in rel.parts):
+            continue
+        if item.suffix.lower() in (".pyc", ".pyo", ".map"):
+            continue
+        target = dest_root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(item, target)
+        copied.append(f"sample_data/{rel.as_posix()}")
+    return copied
+
+
 def _copy_whitelisted_frontend(dest_root: Path) -> list[str]:
     if not (FRONTEND_DIST / "index.html").is_file():
         raise FileNotFoundError("frontend/dist/index.html missing; run `npm run build` in frontend/ first.")
@@ -399,6 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     fe_files = _copy_whitelisted_frontend(staging_resources / "frontend" / "dist")
     skill_files = _copy_whitelisted_skills(staging_resources / "skills")
     script_files = _copy_whitelisted_scripts(staging_resources / "bundled_scripts")
+    sample_data_files = _copy_whitelisted_sample_data(staging_resources / "sample_data")
 
     pyi_sites = _default_pyinstaller_sites()
     if not pyi_sites:
@@ -448,7 +469,13 @@ def main(argv: list[str] | None = None) -> int:
         f"{staging_resources / 'bundled_scripts'};bundled_scripts",
         "--collect-data",
         "certifi",
+        "--collect-data",
+        "docx",
+        "--collect-data",
+        "pptx",
     ]
+    if sample_data_files:
+        cmd.extend(["--add-data", f"{staging_resources / 'sample_data'};sample_data"])
     for mod in HIDDEN_IMPORTS:
         cmd.extend(["--hidden-import", mod])
     for mod in EXCLUDED_MODULES:
@@ -524,6 +551,7 @@ def main(argv: list[str] | None = None) -> int:
         "whitelisted_frontend_files": len(fe_files),
         "whitelisted_skill_files": len(skill_files),
         "whitelisted_agent_scripts": script_files,
+        "whitelisted_sample_data_files": len(sample_data_files),
         "third_party_license_bundle": {
             "runtime_count": lic_summary["runtime_count"],
             "python_count": lic_summary["python_count"],

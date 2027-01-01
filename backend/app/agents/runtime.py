@@ -27,6 +27,9 @@ from . import cli_agents, council, discovery, exploration, harness, infra, paral
 from .tools import ToolExecutor, _R5_SUMMARY_TOOLS, _tool_summary, is_destructive_command, tool_definitions
 
 
+_CODE_EXECUTION_TOOLS = frozenset({"run_python", "run_shell", "run_self_healing_analysis"})
+
+
 def _extract_tool_summary(tool_name: str, executor: ToolExecutor, output_text: str) -> str:
     """Return pre-truncation tool summary from executor, with safe JSON fallback for R5 tools."""
     existing = str(getattr(executor, "last_summary", "") or "").strip()
@@ -151,7 +154,7 @@ async def _run_react_loop(
     conv_msgs = [{"role": "system", "content": system_prompt}] + list(messages)
     tools = tool_definitions()
     if executor.document_only:
-        tools = [tool for tool in tools if tool["function"]["name"] not in {"run_python", "run_shell"}]
+        tools = [tool for tool in tools if tool["function"]["name"] not in _CODE_EXECUTION_TOOLS]
     tools = [t for t in tools if discovery.tool_allowed(run_state.progress, t["function"]["name"])]
     if run_state.progress.get("parallel") and run_state.progress["phase"] == "plan":
         tools = []
@@ -467,7 +470,7 @@ async def _run_react_loop(
             tool = {"id": tool_part_id, "type": "tool", "name": tc.name,
                     "input": tc.arguments, "stage": stage_prefix or None}
             allowed = tc.name in allowed_tools
-            if allowed and tc.name in {"run_python", "run_shell"}:
+            if allowed and tc.name in _CODE_EXECUTION_TOOLS:
                 if executor.document_only:
                     allowed = False
                 elif permission_mode == "full_access":

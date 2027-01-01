@@ -477,7 +477,12 @@ def ttest_independent(a, b, options: Dict[str, Any] | None = None) -> Dict[str, 
     width = t_ppf(.975, df_pooled) * se_pooled
     student = dict(t=t_pooled, df=df_pooled, p=p_pooled, ci95=[diff-width, diff+width])
     welch = dict(t=t_welch, df=df_welch, p=p_welch, ci95=ci)
-    use_welch = p_levene is None or p_levene < .05 or na != nb
+    opts = options if isinstance(options, dict) else {}
+    equal_var = opts.get('equal_var')
+    if isinstance(equal_var, bool):
+        use_welch = not equal_var
+    else:
+        use_welch = p_levene is None or p_levene < .05 or na != nb
     recommended = 'Welch' if use_welch else 'Student'
     selected = welch if use_welch else student
     ci = selected['ci95']
@@ -487,7 +492,8 @@ def ttest_independent(a, b, options: Dict[str, Any] | None = None) -> Dict[str, 
           f"Hedges' g={_fmt(hedges_g)}.")
     zh = (f"两组（n={na} vs n={nb}）均值分别为 {_fmt(ma)} 与 {_fmt(mb)}。"
           f"{statistic}，均值差的 95% CI [{_fmt(ci[0])}, {_fmt(ci[1])}]，Hedges' g={_fmt(hedges_g)}。")
-    repro = _repro('ttest_independent', 'ttest_independent(a, b)',
+    repro_call = f'ttest_independent(a, b, {_plain(opts)!r})' if isinstance(equal_var, bool) else 'ttest_independent(a, b)'
+    repro = _repro('ttest_independent', repro_call,
                    f'a = {a.tolist()}\nb = {b.tolist()}')
     return _wrap({
         'test': 'independent_samples', 'recommended': recommended,
@@ -1170,20 +1176,47 @@ def _fit_arrhenius(x, y, opts):
     coef, _, rank, _ = np.linalg.lstsq(design,logk,rcond=None)
     if rank < 2:
         raise ValueError('temperature range too narrow')
-    ea, loga = coef
-    factor = math.exp(loga)
-    xf = np.linspace(x.min(),x.max(),301)
-    yf = factor*np.exp(-ea/(gas*(xf+offset)))
-    residual = logk-design@coef
+    ea, loga = float(coef[0]), float(coef[1])
+    try:
+        factor = math.exp(loga)
+        if not math.isfinite(factor):
+            factor = float('nan')
+    except OverflowError:
+        factor = float('nan')
+    factor_valid = math.isfinite(factor) and factor > 0.0
+    xf = np.linspace(x.min(), x.max(), 301)
+    log_yf = loga - ea / (gas * (xf + offset))
+    with np.errstate(over='ignore', under='ignore', invalid='ignore'):
+        yf = np.exp(log_yf)
+    residual = logk - design @ coef
     notes = [f'Input unit {unit}. Residuals and fit statistics are on ln(k) scale. Ea in kJ/mol.']
-    r = _fit_report('arrhenius',x,y,opts,['Ea_kJmol','A'],[ea,factor],residual,
-                    design,True,xf,yf,notes,transform=np.diag([1.,factor]))
-    width = t_ppf(.975,len(x)-2)*r['param_se']['A']/factor
-    r['param_ci95']['A'] = [math.exp(loga-width),math.exp(loga+width)]
+    if not factor_valid:
+        notes.append('Pre-exponential factor A overflowed or underflowed float64 range; inspect ln_A instead.')
+    transform = np.diag([1., factor]) if factor_valid else None
+    r = _fit_report('arrhenius', x, y, opts, ['Ea_kJmol', 'A'], [ea, factor], residual,
+                    design, True, xf, yf, notes, transform=transform)
+    r['params']['ln_A'] = loga
+    r['ln_A'] = loga
+    if not factor_valid:
+        r['params']['A'] = None
+        r['param_se']['A'] = None
+        r['param_ci95']['A'] = None
+    else:
+        se_a = r['param_se'].get('A')
+        if se_a is not None and math.isfinite(se_a):
+            width = t_ppf(.975, len(x) - 2) * se_a / factor
+            try:
+                lo_a = math.exp(loga - width)
+                hi_a = math.exp(loga + width)
+                r['param_ci95']['A'] = [lo_a, hi_a] if (math.isfinite(lo_a) and math.isfinite(hi_a)) else None
+            except OverflowError:
+                r['param_ci95']['A'] = None
+        else:
+            r['param_ci95']['A'] = None
     r['report_snippet_en'] += ' Ea in kJ/mol. Statistics computed on ln(k).'
     r['report_snippet_zh'] += ' 活化能单位为 kJ/mol，统计量基于 ln(k) 计算。'
-    r.update(T_K=tk.tolist(),R_gas_kJmolK=gas)
-    return r
+    r.update(T_K=tk.tolist(), R_gas_kJmolK=gas)
+    return _plain(r)
 
 
 def _xy(x, y, minimum=3):

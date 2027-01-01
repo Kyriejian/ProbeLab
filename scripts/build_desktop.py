@@ -128,6 +128,7 @@ BACKEND_SCAN_PACKAGES = (
     "presentation",
     "skills",
     "sse",
+    "terminal",
 )
 
 
@@ -391,6 +392,10 @@ def _build_embedded_backend(
         str(pyi_spec),
         "--collect-data",
         "certifi",
+        "--collect-data",
+        "docx",
+        "--collect-data",
+        "pptx",
     ]
     for entry in add_data_entries:
         cmd.extend(["--add-data", entry])

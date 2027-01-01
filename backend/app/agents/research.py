@@ -1,6 +1,7 @@
 """Direct research commands and shared live events for model tools."""
 import asyncio
 import datetime as dt
+import json
 import re
 import uuid
 from typing import Any
@@ -37,6 +38,12 @@ async def request_execution(state: ActiveRunState, tool: dict, executor: ToolExe
         if target.stat().st_size > 256_000:
             raise ValueError("脚本超过预览上限，请拆分后再运行。")
         preview = target.read_text(encoding="utf-8-sig")
+    elif tool["name"] == "run_self_healing_analysis":
+        preview = json.dumps(
+            {"file_path": args.get("file_path"), "task_spec": args.get("task_spec")},
+            ensure_ascii=False,
+            indent=2,
+        )
     else:
         preview = str(args.get("command") if tool["name"] == "run_shell" else args.get("code"))
     state.approvals[tool["id"]] = future

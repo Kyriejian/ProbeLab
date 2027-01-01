@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -142,6 +143,9 @@ def ed25519_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
     a_point = _ed_point_decompress(public_key)
     if a_point is None:
         return False
+    # Reject all small-order / torsion public keys (including neutral element)
+    if _ed_point_equal(_ed_point_mul(8, a_point), _ED_NEUTRAL):
+        return False
     r_bytes = signature[:32]
     r_point = _ed_point_decompress(r_bytes)
     if r_point is None:
@@ -206,14 +210,17 @@ def entitlements_for(edition: str) -> dict[str, Any]:
     return merged
 
 
+_B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
 def _b64url_encode(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
 def _b64url_decode(text: str) -> bytes:
     cleaned = str(text or "").strip()
-    if not cleaned:
-        raise ValueError("空 Base64URL 字段。")
+    if not cleaned or not _B64URL_RE.fullmatch(cleaned) or len(cleaned) % 4 == 1:
+        raise ValueError("非法 Base64URL 字段。")
     pad = "=" * ((4 - len(cleaned) % 4) % 4)
     return base64.urlsafe_b64decode((cleaned + pad).encode("ascii"))
 
@@ -243,6 +250,8 @@ def _configured_ed25519_public_keys(extra: dict[str, bytes | str] | None = None)
     keys: dict[str, bytes] = {
         kid: _decode_key_bytes(hex_pk) for kid, hex_pk in DEFAULT_ED25519_PUBLIC_KEYS.items()
     }
+    if getattr(config, "IS_FROZEN", False):
+        return keys
     env_json = (os.environ.get("PROBELAB_LICENSE_ED25519_PUBKEYS") or "").strip()
     if env_json:
         try:
@@ -259,6 +268,8 @@ def _configured_ed25519_public_keys(extra: dict[str, bytes | str] | None = None)
 
 
 def _configured_hmac_secrets(extra: dict[str, bytes | str] | None = None) -> dict[str, bytes]:
+    if getattr(config, "IS_FROZEN", False):
+        return {}
     secrets_map: dict[str, bytes] = {}
     env_single = (os.environ.get("PROBELAB_LICENSE_HMAC_SECRET") or "").strip()
     if env_single:
@@ -286,7 +297,7 @@ def issue_ed25519_license(
     seats: int = 1,
     issued_at: str | None = None,
     expires_at: str | None = None,
-    key_id: str = "probelab-ed25519",
+    key_id: str = "probelab-prod-2027-ed25519",
 ) -> str:
     """Issue a `PL1.<payload>.<sig>` token signed with an RFC 8032 Ed25519 seed."""
     if edition not in EDITION_ENTITLEMENTS:
@@ -298,7 +309,7 @@ def issue_ed25519_license(
         "issued_at": issued_at or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "expires_at": expires_at,
         "alg": "ed25519",
-        "key_id": str(key_id or "probelab-ed25519"),
+        "key_id": str(key_id or "probelab-prod-2027-ed25519"),
     }
     payload_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode("utf-8"))
     signing_input = f"{LICENSE_PREFIX}.{payload_b64}".encode("ascii")
@@ -383,7 +394,6 @@ def verify_license_token(
     alg = str(payload.get("alg") or "").strip().lower()
     key_id = str(payload.get("key_id") or "").strip()
     licensee = str(payload.get("licensee") or "").strip()
-    seats = max(1, int(payload.get("seats") or 1))
     issued_at = payload.get("issued_at")
     expires_at = payload.get("expires_at")
     signing_input = f"{LICENSE_PREFIX}.{payload_b64}".encode("ascii")
@@ -395,8 +405,13 @@ def verify_license_token(
         if pk is not None:
             sig_valid = ed25519_verify(pk, signing_input, sig_bytes)
     elif alg == "hmac-sha256":
+        if getattr(config, "IS_FROZEN", False):
+            return _degraded_result(
+                "invalid_format",
+                "桌面发行版禁用 HMAC-SHA256 许可证验签，仅支持内置 Ed25519 公钥。",
+            )
         secrets_map = _configured_hmac_secrets(hmac_secrets)
-        sec = secrets_map.get(key_id) or secrets_map.get("default")
+        sec = secrets_map.get(key_id)
         if sec is not None:
             expected = hmac.new(sec, signing_input, hashlib.sha256).digest()
             sig_valid = hmac.compare_digest(expected, sig_bytes)
@@ -409,7 +424,27 @@ def verify_license_token(
             "许可证数字签名校验失败（密钥不匹配或内容已被篡改），已安全回退社区版并保留全部本地数据访问与导出权益。",
         )
 
-    now_dt = (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(datetime.timezone.utc)
+    raw_seats = payload.get("seats", 1)
+    if isinstance(raw_seats, bool):
+        return _degraded_result("invalid_format", "许可证席位数 seats 字段格式无效。")
+    try:
+        seats = max(1, int(1 if raw_seats is None else raw_seats))
+    except (TypeError, ValueError):
+        return _degraded_result("invalid_format", "许可证席位数 seats 字段格式无效。")
+
+    if issued_at is not None and str(issued_at).strip():
+        try:
+            _parse_iso_utc(str(issued_at))
+        except Exception:
+            return _degraded_result("invalid_format", "许可证签发时间 issued_at 格式无效。")
+
+    if now is None:
+        now_dt = datetime.datetime.now(datetime.timezone.utc)
+    elif now.tzinfo is None:
+        now_dt = now.replace(tzinfo=datetime.timezone.utc)
+    else:
+        now_dt = now.astimezone(datetime.timezone.utc)
+
     try:
         exp_dt = _parse_iso_utc(expires_at)
     except Exception:
