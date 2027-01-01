@@ -845,7 +845,18 @@ export interface PaperDeterministicAudit {
   missing_sections: string[];
   layout_issues: { severity: string; code: string; figure: string; message: string }[];
   ungrounded_numbers: { line: number; value: string; excerpt: string; reason: string }[];
+  numeric_alerts?: { line?: number; value?: string; excerpt?: string; reason?: string; message?: string }[];
   stat_sanity_issues: { severity: string; code: string; line: number; value: string; excerpt: string; message: string }[];
+}
+
+export interface PaperBibImportLibraryResponse {
+  ok: boolean;
+  imported: number;
+  total_entries: number;
+  references_bib: string;
+  bib_keys: string[];
+  paper?: PaperProject;
+  message?: string;
 }
 
 export interface PaperReviewReport {
@@ -2418,9 +2429,11 @@ export interface LibraryPaper {
   pdf_path?: string;
   has_pdf?: boolean;
   fulltext_status?: string;
+  fulltext_pages?: number | null;
   page_count?: number;
   chunk_count?: number;
   added_at?: string;
+  updated_at?: string | number;
   [key: string]: unknown;
 }
 
@@ -2486,12 +2499,24 @@ export interface LibraryQueryHit {
   source_scope?: string;
 }
 
+export interface LibraryQueryCitation {
+  index: number;
+  label: string;
+  paper_id: string;
+  title?: string;
+  year?: number | null;
+  page_number?: number | null;
+  exact_quote?: string;
+}
+
 export interface LibraryQueryResponse {
   ok: boolean;
   mode: 'rcs' | 'bm25_only' | string;
   warning?: string;
   hits: LibraryQueryHit[];
   synthesis?: string;
+  answer?: string;
+  citations?: LibraryQueryCitation[];
 }
 
 export interface LibraryMatrixCell {
@@ -2710,7 +2735,14 @@ export interface ResearchGap {
   [key: string]: unknown;
 }
 
-export type HypothesisStatus = 'draft' | 'verified' | 'selected' | 'rejected';
+export type HypothesisStatus =
+  | 'draft'
+  | 'verified'
+  | 'selected'
+  | 'rejected'
+  | 'validated'
+  | 'falsified'
+  | 'inconclusive';
 
 export interface ResearchHypothesis {
   id: string;

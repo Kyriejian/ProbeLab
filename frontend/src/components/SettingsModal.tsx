@@ -128,7 +128,23 @@ const PRIVACY_MODE_DESC: Record<PrivacyMode, string> = {
   off: '关闭脱敏改写，仅适合完全公开的文献检索与通用代码任务。',
 };
 
-const SAVABLE_TABS = new Set<SettingsTab>(['chat', 'pool', 'cli', 'privacy', 'image']);
+const SAVABLE_TABS = new Set<SettingsTab>(['chat', 'pool', 'cli', 'privacy', 'image', 'workspace', 'usage']);
+
+interface QuickVendorChip {
+  id: string;
+  label: string;
+  providerType: 'openai' | 'anthropic';
+  baseUrl: string;
+  model: string;
+}
+
+const PRIMARY_VENDOR_CHIPS: QuickVendorChip[] = [
+  { id: 'deepseek', label: 'DeepSeek', providerType: 'openai', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  { id: 'openai', label: 'OpenAI', providerType: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' },
+  { id: 'anthropic', label: 'Anthropic', providerType: 'anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-20250514' },
+  { id: 'gemini', label: 'Gemini', providerType: 'openai', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/', model: 'gemini-2.5-pro' },
+  { id: 'ollama', label: 'Ollama 本地', providerType: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b' },
+];
 
 // Round 1: default settings surface is 4 core tabs; the rest stay behind the labs toggle.
 function normalizeSettingsTab(tab: SettingsTab, labsEnabled: boolean): SettingsTab {
@@ -263,6 +279,10 @@ export const SettingsModal: React.FC<Props> = ({
   const [navSearch, setNavSearch] = useState('');
   const [rendered, setRendered] = useState(open);
   const [closing, setClosing] = useState(false);
+  const [cliBaselineJson, setCliBaselineJson] = useState('[]');
+  const [pendingNavAction, setPendingNavAction] = useState<
+    { type: 'close' } | { type: 'tab'; nextTab: SettingsTab } | null
+  >(null);
   const navSearchRef = useRef<HTMLInputElement>(null);
   const contentScrollRef = useRef<HTMLDivElement>(null);
 
@@ -310,38 +330,57 @@ export const SettingsModal: React.FC<Props> = ({
       api
         .listCliAgents()
         .then((res) => {
-          setCliAgents(
-            res.agents.map((a: CliAgentPublic) => ({
-              id: a.id,
-              name: a.name,
-              kind: a.kind,
-              executable: a.executable,
-              enabled: a.enabled,
-              default_model: a.default_model,
-              models: a.models,
-              models_text: (a.models || []).join(', '),
-              permission_mode: a.permission_mode,
-              effort: a.effort,
-              role_hint: a.role_hint,
-              api_key: '',
-              api_key_env: a.api_key_env,
-              base_url: a.base_url,
-              base_url_env: a.base_url_env,
-              extra_args: a.extra_args,
-              extra_env: a.extra_env,
-              command_template: a.command_template,
-              timeout_sec: a.timeout_sec,
-              is_local: a.is_local,
-              has_api_key: a.has_api_key,
-              api_key_preview: a.api_key_preview,
-              detected: a.detected,
-              resolved_path: a.resolved_path,
-              version: a.version,
-              install_hint: a.install_hint,
-            })),
+          const mapped: EditableCliAgent[] = res.agents.map((a: CliAgentPublic) => ({
+            id: a.id,
+            name: a.name,
+            kind: a.kind,
+            executable: a.executable,
+            enabled: a.enabled,
+            default_model: a.default_model,
+            models: a.models,
+            models_text: (a.models || []).join(', '),
+            permission_mode: a.permission_mode,
+            effort: a.effort,
+            role_hint: a.role_hint,
+            api_key: '',
+            api_key_env: a.api_key_env,
+            base_url: a.base_url,
+            base_url_env: a.base_url_env,
+            extra_args: a.extra_args,
+            extra_env: a.extra_env,
+            command_template: a.command_template,
+            timeout_sec: a.timeout_sec,
+            is_local: a.is_local,
+            has_api_key: a.has_api_key,
+            api_key_preview: a.api_key_preview,
+            detected: a.detected,
+            resolved_path: a.resolved_path,
+            version: a.version,
+            install_hint: a.install_hint,
+          }));
+          setCliAgents(mapped);
+          setCliBaselineJson(
+            JSON.stringify(
+              mapped.map((a) => ({
+                id: a.id,
+                name: a.name,
+                executable: a.executable,
+                enabled: a.enabled,
+                default_model: a.default_model,
+                models_text: a.models_text,
+                permission_mode: a.permission_mode,
+                role_hint: a.role_hint,
+                api_key: '',
+                api_key_env: a.api_key_env,
+                base_url: a.base_url,
+                command_template: a.command_template,
+                is_local: a.is_local,
+              })),
+            ),
           );
         })
         .catch(() => setLoadWarning('部分审计记录或 CLI 状态读取失败，请稍后重试。'));
+      setPendingNavAction(null);
     }
   }, [open, initialTab]);
 
@@ -381,12 +420,207 @@ export const SettingsModal: React.FC<Props> = ({
     setToolModel({ ...DEFAULT_TOOL_MODEL, ...(config.tool_model || {}) });
   }, [config, open]);
 
+  const readyCliCount = useMemo(() => cliAgents.filter((a) => a.detected && a.enabled).length, [cliAgents]);
+
+  // Unified dirty-state detection across server-persisted settings (excludes instant-apply appearance/labs toggles)
+  const formDirty = useMemo(() => {
+    if (!config) return false;
+    if (
+      providerType !== config.chat.provider_type ||
+      baseUrl !== config.chat.base_url ||
+      apiKey.trim() !== '' ||
+      model !== config.chat.model ||
+      contextWindow !== config.chat.context_window ||
+      maxTurns !== config.chat.max_turns
+    ) {
+      return true;
+    }
+    if (
+      imgReuse !== config.image.use_chat_credentials ||
+      imgBaseUrl !== config.image.base_url ||
+      imgApiKey.trim() !== '' ||
+      imgModel !== config.image.model ||
+      imgSize !== config.image.default_size
+    ) {
+      return true;
+    }
+    if (workspaceDir !== (config.default_workspace ?? '')) return true;
+
+    const basePrivacy = { ...DEFAULT_PRIVACY, ...(config.privacy || {}) };
+    if (JSON.stringify(privacy) !== JSON.stringify(basePrivacy)) return true;
+
+    const baseTool = { ...DEFAULT_TOOL_MODEL, ...(config.tool_model || {}) };
+    if (JSON.stringify(toolModel) !== JSON.stringify(baseTool)) return true;
+
+    const normalizePool = (arr: EditableModelProfile[]) =>
+      arr.map((m) => ({
+        id: m.id,
+        name: m.name,
+        vendor: m.vendor,
+        provider_type: m.provider_type,
+        base_url: m.base_url,
+        api_key: (m.api_key || '').trim(),
+        model: m.model,
+        role_hint: m.role_hint,
+        temperature: m.temperature,
+        context_window: m.context_window,
+        enabled: m.enabled,
+        is_local: m.is_local,
+      }));
+    const basePool = (config.model_pool || []).map((m) => ({
+      id: m.id,
+      name: m.name,
+      vendor: m.vendor,
+      provider_type: m.provider_type,
+      base_url: m.base_url,
+      api_key: '',
+      model: m.model,
+      role_hint: m.role_hint,
+      temperature: m.temperature,
+      context_window: m.context_window,
+      enabled: m.enabled,
+      is_local: m.is_local,
+    }));
+    if (JSON.stringify(normalizePool(modelPool)) !== JSON.stringify(basePool)) return true;
+
+    if (cliAgents.length > 0) {
+      const curCliJson = JSON.stringify(
+        cliAgents.map((a) => ({
+          id: a.id,
+          name: a.name,
+          executable: a.executable,
+          enabled: a.enabled,
+          default_model: a.default_model,
+          models_text: a.models_text,
+          permission_mode: a.permission_mode,
+          role_hint: a.role_hint,
+          api_key: (a.api_key || '').trim(),
+          api_key_env: a.api_key_env,
+          base_url: a.base_url,
+          command_template: a.command_template,
+          is_local: a.is_local,
+        })),
+      );
+      if (curCliJson !== cliBaselineJson) return true;
+    }
+
+    return false;
+  }, [
+    config,
+    providerType,
+    baseUrl,
+    apiKey,
+    model,
+    contextWindow,
+    maxTurns,
+    imgReuse,
+    imgBaseUrl,
+    imgApiKey,
+    imgModel,
+    imgSize,
+    workspaceDir,
+    privacy,
+    toolModel,
+    modelPool,
+    cliAgents,
+    cliBaselineJson,
+  ]);
+
+  const resetFormFromConfig = () => {
+    if (!config) return;
+    setProviderType(config.chat.provider_type);
+    setBaseUrl(config.chat.base_url);
+    setApiKey('');
+    setModel(config.chat.model);
+    setContextWindow(config.chat.context_window);
+    setMaxTurns(config.chat.max_turns);
+    setImgReuse(config.image.use_chat_credentials);
+    setImgBaseUrl(config.image.base_url);
+    setImgApiKey('');
+    setImgModel(config.image.model);
+    setImgSize(config.image.default_size);
+    setWorkspaceDir(config.default_workspace);
+    setModelPool(
+      (config.model_pool || []).map((m) => ({
+        id: m.id,
+        name: m.name,
+        vendor: m.vendor,
+        provider_type: m.provider_type,
+        base_url: m.base_url,
+        api_key: '',
+        model: m.model,
+        role_hint: m.role_hint,
+        temperature: m.temperature,
+        context_window: m.context_window,
+        enabled: m.enabled,
+        is_local: m.is_local,
+        has_api_key: m.has_api_key,
+        api_key_preview: m.api_key_preview,
+      })),
+    );
+    setPrivacy({ ...DEFAULT_PRIVACY, ...(config.privacy || {}) });
+    setToolModel({ ...DEFAULT_TOOL_MODEL, ...(config.tool_model || {}) });
+    try {
+      const parsedCli = JSON.parse(cliBaselineJson) as Array<Record<string, unknown>>;
+      const byId = new Map(parsedCli.map((x) => [String(x.id || ''), x]));
+      setCliAgents((prev) =>
+        prev
+          .filter((a) => byId.has(a.id))
+          .map((a) => {
+            const orig = byId.get(a.id)!;
+            return {
+              ...a,
+              name: String(orig.name ?? a.name),
+              executable: String(orig.executable ?? a.executable),
+              enabled: Boolean(orig.enabled ?? a.enabled),
+              default_model: String(orig.default_model ?? a.default_model),
+              models_text: String(orig.models_text ?? a.models_text ?? ''),
+              permission_mode: (orig.permission_mode as CliPermissionMode) || a.permission_mode,
+              role_hint: String(orig.role_hint ?? a.role_hint),
+              api_key: '',
+              api_key_env: String(orig.api_key_env ?? a.api_key_env),
+              base_url: String(orig.base_url ?? a.base_url),
+              command_template: String(orig.command_template ?? a.command_template ?? ''),
+              is_local: Boolean(orig.is_local ?? a.is_local),
+            };
+          }),
+      );
+    } catch {
+      // ignore cli reset parse failure
+    }
+  };
+
+  const requestClose = () => {
+    if (formDirty) {
+      setPendingNavAction({ type: 'close' });
+      return;
+    }
+    onClose();
+  };
+
+  const requestTabChange = (nextTab: SettingsTab) => {
+    if (nextTab === tab) return;
+    if (formDirty) {
+      setPendingNavAction({ type: 'tab', nextTab });
+      return;
+    }
+    setTab(nextTab);
+  };
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (pendingNavAction) {
+          setPendingNavAction(null);
+          return;
+        }
         if (navSearch) {
           setNavSearch('');
+          return;
+        }
+        if (formDirty) {
+          setPendingNavAction({ type: 'close' });
           return;
         }
         onClose();
@@ -401,18 +635,9 @@ export const SettingsModal: React.FC<Props> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose, navSearch]);
+  }, [open, onClose, navSearch, formDirty, pendingNavAction]);
 
-  const readyCliCount = useMemo(() => cliAgents.filter((a) => a.detected && a.enabled).length, [cliAgents]);
-
-  const workspaceDirty = workspaceDir !== (config?.default_workspace ?? '');
-  const usageDirty = useMemo(() => {
-    const base = { ...DEFAULT_TOOL_MODEL, ...(config?.tool_model || {}) };
-    return JSON.stringify(toolModel) !== JSON.stringify(base);
-  }, [toolModel, config?.tool_model]);
-
-  const showSaveButton =
-    SAVABLE_TABS.has(tab) || (tab === 'workspace' && workspaceDirty) || (tab === 'usage' && usageDirty);
+  const showSaveButton = SAVABLE_TABS.has(tab) || formDirty;
 
   const navGroups = useMemo(() => {
     const coreItems = [
@@ -805,7 +1030,7 @@ export const SettingsModal: React.FC<Props> = ({
     }
   };
 
-  const handleSave = async () => {
+  const handleSave = async (): Promise<boolean> => {
     setSaving(true);
     setFeedback(null);
     try {
@@ -876,9 +1101,33 @@ export const SettingsModal: React.FC<Props> = ({
       onSaved(res.config);
       setApiKey('');
       setImgApiKey('');
+      if (cliAgents.length > 0) {
+        setCliAgents((prev) => prev.map((a) => ({ ...a, api_key: '' })));
+        setCliBaselineJson(
+          JSON.stringify(
+            cliAgents.map((a) => ({
+              id: a.id,
+              name: a.name,
+              executable: a.executable,
+              enabled: a.enabled,
+              default_model: a.default_model,
+              models_text: a.models_text,
+              permission_mode: a.permission_mode,
+              role_hint: a.role_hint,
+              api_key: '',
+              api_key_env: a.api_key_env,
+              base_url: a.base_url,
+              command_template: a.command_template,
+              is_local: a.is_local,
+            })),
+          ),
+        );
+      }
       setFeedback({ ok: true, text: '设置已保存生效。' });
+      return true;
     } catch (e: any) {
       setFeedback({ ok: false, text: e.message || '保存失败' });
+      return false;
     } finally {
       setSaving(false);
     }
@@ -941,7 +1190,7 @@ export const SettingsModal: React.FC<Props> = ({
       className={`fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-3 sm:p-5 ${
         closing ? 'dl-overlay-out' : 'dl-overlay-in'
       }`}
-      onClick={onClose}
+      onClick={requestClose}
     >
       <div
         role="dialog"
@@ -1024,7 +1273,7 @@ export const SettingsModal: React.FC<Props> = ({
                           key={item.id}
                           type="button"
                           data-testid={`settings-tab-${item.id}`}
-                          onClick={() => setTab(item.id)}
+                          onClick={() => requestTabChange(item.id)}
                           className={`dl-interactive w-full flex flex-col justify-center px-2.5 rounded-lg text-[13px] text-left hover:bg-[var(--dl-hover)] ${
                             showHints ? 'py-1.5' : 'h-[32px] whitespace-nowrap'
                           }`}
@@ -1094,7 +1343,7 @@ export const SettingsModal: React.FC<Props> = ({
                 size="md"
                 label="关闭设置"
                 icon={<X className="h-4 w-4" />}
-                onClick={onClose}
+                onClick={requestClose}
               />
             </div>
 
@@ -1355,7 +1604,14 @@ export const SettingsModal: React.FC<Props> = ({
                         control={
                           <ToggleSwitch
                             checked={labsEnabled}
-                            onChange={(checked) => onLabsChange?.(checked)}
+                            onChange={(checked) => {
+                              onLabsChange?.(checked);
+                              try {
+                                window.dispatchEvent(new CustomEvent('probelab-labs-change', { detail: checked }));
+                              } catch {
+                                // ignore
+                              }
+                            }}
                             ariaLabel="实验室 / 高级编排功能"
                           />
                         }
@@ -1382,7 +1638,41 @@ export const SettingsModal: React.FC<Props> = ({
                 )}
 
                 {tab === 'chat' && (labsEnabled || modelSection === 'primary') && (
-                  <div className="space-y-5 pb-6">
+                  <div className="space-y-4 pb-6">
+                    {/* Quick-Fill Vendor Preset Chips */}
+                    <div
+                      data-testid="settings-vendor-quickfill"
+                      className="flex flex-wrap items-center gap-1.5 px-0.5"
+                    >
+                      <span className="text-[12px] mr-1" style={{ color: 'var(--dl-text-muted)' }}>
+                        快捷填入厂商：
+                      </span>
+                      {PRIMARY_VENDOR_CHIPS.map((chip) => {
+                        const matched =
+                          baseUrl.trim().replace(/\/+$/, '') === chip.baseUrl.replace(/\/+$/, '') &&
+                          providerType === chip.providerType;
+                        return (
+                          <button
+                            key={chip.id}
+                            type="button"
+                            data-testid={`vendor-chip-${chip.id}`}
+                            onClick={() => {
+                              setProviderType(chip.providerType);
+                              setBaseUrl(chip.baseUrl);
+                              setModel(chip.model);
+                            }}
+                            className={`dl-btn dl-btn-sm ${matched ? 'dl-btn-secondary' : 'dl-btn-outline'}`}
+                            style={{
+                              borderColor: matched ? 'var(--dl-border-strong)' : 'var(--dl-border)',
+                            }}
+                          >
+                            {matched && <Check className="h-3 w-3" />}
+                            <span>{chip.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
                     <p
                       data-testid="local-openai-hint"
                       className="px-[15px] text-[12px] leading-relaxed"
@@ -2069,17 +2359,20 @@ export const SettingsModal: React.FC<Props> = ({
                 )}
 
                 {tab === 'privacy' && (
-                  <div className="space-y-5 pb-6">
-                    <SettingsGroup title="密钥状态">
-                      <SettingsRow
-                        title="对话模型密钥"
-                        description={
-                          config?.chat.has_api_key
-                            ? '已保存在本机配置中，仅用于所配置的模型接口。'
-                            : '尚未配置，研究对话中的模型推理不可用。'
-                        }
-                        control={
-                          <div className="flex items-center gap-2">
+                  <div className="space-y-3.5 pb-6">
+                    {/* Compact Key Status & Protection Mode Row */}
+                    <SettingsGroup title="密钥状态与防护模式">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[var(--dl-border-soft)]">
+                        <div className="px-[14px] py-2.5 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-[12.5px] font-medium" style={{ color: 'var(--dl-text)' }}>
+                              对话模型密钥
+                            </div>
+                            <div className="text-[11.5px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                              {config?.chat.has_api_key ? '已保存在本机配置' : '未配置（离线核查不受影响）'}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <Badge variant={config?.chat.has_api_key ? 'ok' : 'warn'} size="sm" mono>
                               {config?.chat.has_api_key
                                 ? `已保存 ${config.chat.api_key_preview || ''}`.trim()
@@ -2087,26 +2380,28 @@ export const SettingsModal: React.FC<Props> = ({
                             </Badge>
                             <button
                               type="button"
-                              onClick={() => setTab('chat')}
+                              onClick={() => requestTabChange('chat')}
                               className="dl-btn dl-btn-sm dl-btn-outline"
                             >
-                              前往配置
+                              配置
                             </button>
                           </div>
-                        }
-                      />
-                      <SettingsRow
-                        title="本机 CLI 智能体"
-                        description="CLI 引擎默认复用本机登录态，独立密钥在模型配置中管理。"
-                        control={
-                          <Badge variant={readyCliCount > 0 ? 'ok' : 'neutral'} size="sm">
-                            {readyCliCount > 0 ? `${readyCliCount} 个 CLI 就绪` : '未检测到 CLI'}
-                          </Badge>
-                        }
-                      />
-                    </SettingsGroup>
+                        </div>
 
-                    <SettingsGroup title="防护模式">
+                        <div className="px-[14px] py-2.5 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-[12.5px] font-medium" style={{ color: 'var(--dl-text)' }}>
+                              本机 CLI 智能体
+                            </div>
+                            <div className="text-[11.5px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                              复用本机登录态，独立密钥于模型页管理
+                            </div>
+                          </div>
+                          <Badge variant={readyCliCount > 0 ? 'ok' : 'neutral'} size="sm">
+                            {readyCliCount > 0 ? `${readyCliCount} 个就绪` : '未检测到'}
+                          </Badge>
+                        </div>
+                      </div>
                       <SettingsRow
                         title="外发隐私策略"
                         description={PRIVACY_MODE_DESC[privacy.mode]}
@@ -2127,32 +2422,47 @@ export const SettingsModal: React.FC<Props> = ({
                       />
                     </SettingsGroup>
 
+                    {/* Compact 2-Column Switch Grid so Custom Terms & Live Sandbox fit above the fold */}
                     <SettingsGroup title="脱敏与防训练规则">
-                      {(
-                        [
-                          ['send_no_train_headers', '附加零存储 / 拒绝训练请求头', '随请求附加 store=false 与 X-No-Train'],
-                          ['mask_custom_terms', '伪装自定义保密词库', '替换未发表化合物、课题代号与方法名'],
-                          ['mask_file_paths', '脱敏本机绝对文件路径', '遮蔽 C:\\Users\\... 与 /home/...'],
-                          ['mask_pii', '脱敏个人与机构信息', '邮箱、手机号与非本机 IP'],
-                          ['mask_bio_sequences', '脱敏长生物序列', '≥24 位 DNA / 蛋白氨基酸序列'],
-                          ['mask_smiles', '脱敏 SMILES 分子结构式', '识别并替换化学结构串'],
-                          ['obfuscate_numbers', '脱敏高精度实验数值', '替换 ≥3 位小数的未发表测量值'],
-                          ['restore_in_response', '返回后本机无损还原', '自动把占位符还原为原始科研实体'],
-                        ] as [keyof PrivacySettings, string, string][]
-                      ).map(([key, title, desc]) => (
-                        <SettingsRow
-                          key={key}
-                          title={title}
-                          description={desc}
-                          control={
+                      <div
+                        data-testid="privacy-rules-grid"
+                        className="grid grid-cols-1 sm:grid-cols-2"
+                      >
+                        {(
+                          [
+                            ['send_no_train_headers', '零存储 / 拒绝训练请求头', '附加 store=false 与 X-No-Train'],
+                            ['mask_custom_terms', '伪装自定义保密词库', '替换未发表化合物与课题代号'],
+                            ['mask_file_paths', '脱敏本机绝对文件路径', '遮蔽 C:\\Users\\... 与 /home/...'],
+                            ['mask_pii', '脱敏个人与机构信息', '邮箱、手机号与非本机 IP'],
+                            ['mask_bio_sequences', '脱敏长生物序列', '≥24 位 DNA / 蛋白氨基酸序列'],
+                            ['mask_smiles', '脱敏 SMILES 分子结构式', '识别并替换化学结构串'],
+                            ['obfuscate_numbers', '脱敏高精度实验数值', '替换 ≥3 位小数的未发表测量值'],
+                            ['restore_in_response', '返回后本机无损还原', '自动把占位符还原为原始实体'],
+                          ] as [keyof PrivacySettings, string, string][]
+                        ).map(([key, title, desc], idx) => (
+                          <div
+                            key={key}
+                            className={`px-[14px] py-2 flex items-center justify-between gap-2.5 border-b ${
+                              idx >= 6 ? 'sm:border-b-0' : ''
+                            } ${idx === 7 ? 'border-b-0' : ''} ${idx % 2 === 0 ? 'sm:border-r' : ''}`}
+                            style={{ borderColor: 'var(--dl-border-soft)' }}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[12.5px] font-medium leading-snug truncate" style={{ color: 'var(--dl-text)' }}>
+                                {title}
+                              </div>
+                              <div className="text-[11.5px] leading-snug truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                                {desc}
+                              </div>
+                            </div>
                             <ToggleSwitch
                               checked={Boolean(privacy[key])}
                               onChange={(checked) => setPrivacy((p) => ({ ...p, [key]: checked }))}
                               ariaLabel={title}
                             />
-                          }
-                        />
-                      ))}
+                          </div>
+                        ))}
+                      </div>
                     </SettingsGroup>
 
                     <SettingsGroup
@@ -2440,18 +2750,79 @@ export const SettingsModal: React.FC<Props> = ({
               </div>
             )}
 
+            {/* Inline Unsaved-Changes Guard (never window.confirm) */}
+            {pendingNavAction && (
+              <div
+                data-testid="settings-unsaved-guard"
+                role="alert"
+                className="px-5 py-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-[12.5px] dl-status-warn shrink-0 dl-fade-up"
+              >
+                <span>当前有未保存的设置修改，离开前是否保存？</span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={async () => {
+                      const act = pendingNavAction;
+                      const ok = await handleSave();
+                      if (ok) {
+                        setPendingNavAction(null);
+                        if (act.type === 'close') onClose();
+                        else setTab(act.nextTab);
+                      }
+                    }}
+                    className="dl-btn dl-btn-primary dl-btn-sm"
+                  >
+                    保存并继续
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const act = pendingNavAction;
+                      resetFormFromConfig();
+                      setPendingNavAction(null);
+                      if (act.type === 'close') onClose();
+                      else setTab(act.nextTab);
+                    }}
+                    className="dl-btn dl-btn-danger-ghost dl-btn-sm"
+                  >
+                    放弃修改
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingNavAction(null)}
+                    className="dl-btn dl-btn-ghost dl-btn-sm"
+                  >
+                    留在此页
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Footer */}
             <div
               className="flex items-center justify-between gap-2.5 px-5 py-3 border-t shrink-0"
               style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
             >
-              <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                {showSaveButton ? '当前页表单修改需点击右侧「保存设置」生效' : '更改即时生效'}
+              <span className="text-[12px] flex items-center gap-1.5" style={{ color: 'var(--dl-text-muted)' }}>
+                {formDirty ? (
+                  <>
+                    <span
+                      className="h-1.5 w-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: 'var(--dl-status-warn)' }}
+                    />
+                    <span style={{ color: 'var(--dl-text-secondary)' }}>检测到未保存修改，点击「保存设置」生效</span>
+                  </>
+                ) : showSaveButton ? (
+                  '当前配置已同步'
+                ) : (
+                  '外观与实验室开关即时生效'
+                )}
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={requestClose}
                   className="dl-btn dl-btn-outline h-[30px]"
                 >
                   关闭
@@ -2459,9 +2830,10 @@ export const SettingsModal: React.FC<Props> = ({
                 {showSaveButton && (
                   <button
                     type="button"
-                    onClick={handleSave}
+                    data-testid="settings-save-btn"
+                    onClick={() => void handleSave()}
                     disabled={saving}
-                    className="dl-btn dl-btn-primary h-[30px] px-4"
+                    className={`dl-btn h-[30px] px-4 ${formDirty ? 'dl-btn-primary' : 'dl-btn-secondary'}`}
                   >
                     {saving ? '保存中…' : '保存设置'}
                   </button>

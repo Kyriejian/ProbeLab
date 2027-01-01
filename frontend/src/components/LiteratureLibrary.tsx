@@ -4,6 +4,8 @@ import {
   ArrowRight,
   BookMarked,
   Check,
+  ChevronDown,
+  ChevronRight,
   Download,
   ExternalLink,
   FileSearch,
@@ -24,6 +26,7 @@ import type {
   LibraryMatrixCell,
   LibraryMatrixRow,
   LibraryPaper,
+  LibraryQueryCitation,
   LibraryQueryHit,
   LibraryStats,
 } from '../types';
@@ -33,6 +36,7 @@ import { HypothesisWorkbench } from './HypothesisWorkbench';
 export type LibrarySubView = 'papers' | 'matrix' | 'query' | 'gaps';
 type SubView = LibrarySubView;
 type SourceStatus = 'fulltext' | 'abstract' | 'unverified';
+type SortKey = 'updated' | 'year' | 'citations' | 'fulltext';
 
 export interface ProvenanceTarget {
   paperId: string;
@@ -66,6 +70,43 @@ const DEFAULT_COLUMNS = [
 
 const COLLECT_LIMITS = [10, 20, 30];
 
+interface CapabilityCache {
+  libraryReady: boolean;
+  hypothesisReady: boolean;
+  precedentReady: boolean;
+}
+
+// Cache /api/meta capability probe across mounts to avoid repeated blocking waterfalls.
+let cachedCapabilities: CapabilityCache | null = null;
+let cachedCapabilitiesPromise: Promise<CapabilityCache> | null = null;
+
+function probeCapabilities(): Promise<CapabilityCache> {
+  if (cachedCapabilities) return Promise.resolve(cachedCapabilities);
+  if (!cachedCapabilitiesPromise) {
+    cachedCapabilitiesPromise = api
+      .meta()
+      .then((m) => {
+        const caps = (m && (m as { capabilities?: Record<string, unknown> }).capabilities) || {};
+        const keys = Object.keys(caps);
+        const advertised = keys.length
+          ? keys.some((k) => /librar|zotero/i.test(k))
+          : /librar|zotero/i.test(JSON.stringify(m || {}));
+        const resolved: CapabilityCache = {
+          libraryReady: advertised,
+          hypothesisReady: Boolean(caps.hypothesis_engine),
+          precedentReady: Boolean(caps.precedent_check),
+        };
+        cachedCapabilities = resolved;
+        return resolved;
+      })
+      .catch(() => {
+        cachedCapabilitiesPromise = null;
+        return { libraryReady: false, hypothesisReady: false, precedentReady: false };
+      });
+  }
+  return cachedCapabilitiesPromise;
+}
+
 function isMissingEndpoint(err: unknown): boolean {
   return err instanceof ApiError && (err.status === 404 || err.status === 405 || err.status === 501);
 }
@@ -77,13 +118,35 @@ function messageOf(err: unknown): string {
 
 function formatAuthors(paper: LibraryPaper): string {
   const a = paper.authors;
-  if (Array.isArray(a)) return a.slice(0, 3).join(', ') + (a.length > 3 ? ' 等' : '');
-  if (typeof a === 'string') return a;
+  if (Array.isArray(a)) {
+    const clean = a.map((x) => String(x || '').trim()).filter(Boolean);
+    if (!clean.length) return '作者未收录';
+    return clean.slice(0, 3).join(', ') + (clean.length > 3 ? ' 等' : '');
+  }
+  if (typeof a === 'string' && a.trim()) return a.trim();
   return '作者未收录';
 }
 
-function fulltextPages(paper: LibraryPaper): number {
-  return Number(paper.page_count || paper.chunk_count || 0);
+function explicitFulltextPages(paper: LibraryPaper): number {
+  const fp = Number(paper.fulltext_pages ?? 0);
+  if (Number.isFinite(fp) && fp > 0) return fp;
+  const pc = Number(paper.page_count ?? 0);
+  if (Number.isFinite(pc) && pc > 0) return pc;
+  return 0;
+}
+
+function indexedChunkCount(paper: LibraryPaper): number {
+  const cc = Number(paper.chunk_count ?? 0);
+  return Number.isFinite(cc) && cc > 0 ? cc : 0;
+}
+
+function isPaperFulltextIndexed(paper: LibraryPaper): boolean {
+  return (
+    explicitFulltextPages(paper) > 0 ||
+    indexedChunkCount(paper) > 0 ||
+    paper.fulltext_status === 'indexed' ||
+    paper.fulltext_status === 'fulltext'
+  );
 }
 
 function hasLocalPdf(paper: LibraryPaper): boolean {
@@ -91,18 +154,110 @@ function hasLocalPdf(paper: LibraryPaper): boolean {
 }
 
 function fulltextBadge(paper: LibraryPaper): { label: string; tone: 'ok' | 'muted' | 'warn' } {
-  const pages = fulltextPages(paper);
-  if (pages > 0 || paper.fulltext_status === 'indexed' || paper.fulltext_status === 'fulltext') {
-    return { label: `已索引全文 ${pages || '?'} 页`, tone: 'ok' };
+  const pages = explicitFulltextPages(paper);
+  const chunks = indexedChunkCount(paper);
+  if (pages > 0) {
+    return { label: `已索引全文 ${pages} 页`, tone: 'ok' };
+  }
+  if (chunks > 0) {
+    return { label: `已索引分块 ${chunks} 段`, tone: 'ok' };
+  }
+  if (paper.fulltext_status === 'indexed' || paper.fulltext_status === 'fulltext') {
+    return { label: '已索引全文', tone: 'ok' };
   }
   if ((paper.abstract || '').trim()) return { label: '仅摘要', tone: 'muted' };
   return { label: '无摘要', tone: 'warn' };
 }
 
+function parseTimestamp(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    const t = Date.parse(raw);
+    if (!Number.isNaN(t)) return t;
+  }
+  return 0;
+}
+
+function paperCitationCount(paper: LibraryPaper): number {
+  const v = paper.citation_count ?? paper.cited_by_count;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : -1;
+}
+
+function buildBibtexForPapers(items: LibraryPaper[]): string {
+  return items
+    .map((paper, idx) => {
+      const authorsArr = Array.isArray(paper.authors)
+        ? paper.authors.map((a) => String(a || '').trim()).filter(Boolean)
+        : typeof paper.authors === 'string' && paper.authors.trim()
+          ? [paper.authors.trim()]
+          : [];
+      const firstLast = (authorsArr[0] || 'paper')
+        .split(/[\s,]+/)
+        .filter(Boolean)
+        .slice(-1)[0]
+        ?.replace(/[^A-Za-z0-9]/g, '')
+        .toLowerCase() || `ref${idx + 1}`;
+      const yr = String(paper.year || '').replace(/[^0-9]/g, '') || 'nd';
+      const titleSlug = (paper.title || '')
+        .split(/\s+/)
+        .find((w) => w.replace(/[^A-Za-z0-9]/g, '').length >= 3)
+        ?.replace(/[^A-Za-z0-9]/g, '')
+        .toLowerCase() || `item${idx + 1}`;
+      const key = `${firstLast}${yr}${titleSlug}`;
+      const venue = paper.journal || paper.venue || '';
+      const lines = [
+        `@article{${key},`,
+        `  title = {{${(paper.title || 'Untitled').replace(/[{}]/g, '')}}},`,
+      ];
+      if (authorsArr.length) lines.push(`  author = {${authorsArr.join(' and ')}},`);
+      if (paper.year) lines.push(`  year = {${paper.year}},`);
+      if (venue) lines.push(`  journal = {${venue.replace(/[{}]/g, '')}},`);
+      if (paper.doi) lines.push(`  doi = {${paper.doi}},`);
+      lines.push('}');
+      return lines.join('\n');
+    })
+    .join('\n\n');
+}
+
+function sanitizeAnswerText(
+  raw: string,
+  citations: LibraryQueryCitation[],
+  papersById: Map<string, LibraryPaper>,
+): string {
+  if (!raw) return '';
+  const citeByPaperId = new Map<string, LibraryQueryCitation>();
+  citations.forEach((c) => {
+    if (c.paper_id && !citeByPaperId.has(c.paper_id)) citeByPaperId.set(c.paper_id, c);
+  });
+
+  // Replace bracketed hex IDs like [a1b2c3d4e5f67890] or bare 16+ hex IDs with human-readable citations.
+  const replaceId = (hex: string, bracketed: boolean): string => {
+    const matchedCitation = citeByPaperId.get(hex);
+    if (matchedCitation) {
+      return `[${matchedCitation.index}]`;
+    }
+    const matchedPaper = papersById.get(hex);
+    if (matchedPaper) {
+      const shortTitle =
+        matchedPaper.title.length > 26 ? `${matchedPaper.title.slice(0, 26)}…` : matchedPaper.title;
+      return bracketed ? `《${shortTitle}》` : `《${shortTitle}》`;
+    }
+    // Strip unknown bare 16-char hex IDs so internal DB hashes never leak to UI.
+    return '';
+  };
+
+  return raw
+    .replace(/\[([0-9a-f]{12,32})(?:[^\]]*)\]/gi, (_m, hex: string) => replaceId(hex, true))
+    .replace(/\b(?:paper[_:-]?)?([0-9a-f]{16,32})\b/gi, (_m, hex: string) => replaceId(hex, false))
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([，。；、,.])/g, '$1')
+    .trim();
+}
+
 function highlightParts(text: string, quote: string): Array<{ text: string; hit: boolean }> {
   const needle = quote.trim();
   if (!needle || needle.length < 3) return [{ text, hit: false }];
-  // Prefer exact match; fall back to the longest meaningful trimmed slice for punctuation drift.
   let idx = text.indexOf(needle);
   let actual = needle;
   if (idx < 0) {
@@ -139,15 +294,20 @@ function cellStatus(cell?: LibraryMatrixCell): SourceStatus {
   return cell.source_scope === 'abstract' || cell.source_scope === '摘要' ? 'abstract' : 'unverified';
 }
 
-function statusBadge(status: SourceStatus, page?: number | null): React.ReactNode {
+function statusBadge(status: SourceStatus, page?: number | null, compact = false): React.ReactNode {
   if (status === 'fulltext') {
     return (
       <span
         data-testid="provenance-status-fulltext"
-        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] font-medium shrink-0"
-        style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] font-medium shrink-0 dl-status-ok"
       >
-        <Check className="h-3 w-3" /> {page ? `p.${page} · 原文核验` : '原文核验'}
+        {compact ? (
+          <>{page ? `p.${page} ✓` : '全文 ✓'}</>
+        ) : (
+          <>
+            <Check className="h-3 w-3" /> {page ? `p.${page} · 原文核验` : '原文核验'}
+          </>
+        )}
       </span>
     );
   }
@@ -167,7 +327,8 @@ function statusBadge(status: SourceStatus, page?: number | null): React.ReactNod
       data-testid="provenance-status-unverified"
       className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] font-medium shrink-0 dl-status-warn"
     >
-      <AlertTriangle className="h-3 w-3" /> 待核查
+      {!compact && <AlertTriangle className="h-3 w-3" />}
+      待核查
     </span>
   );
 }
@@ -182,11 +343,31 @@ export const LiteratureLibrary: React.FC<Props> = ({
   onOpenSettings,
   onShowToast,
 }) => {
-  const [subView, setSubView] = useState<SubView>(initialSubView || 'papers');
+  const [subView, setSubView] = useState<SubView>(() => {
+    if (initialSubView) return initialSubView;
+    try {
+      const pending = window.sessionStorage.getItem('probelab_library_pending_subview');
+      if (pending === 'papers' || pending === 'matrix' || pending === 'query' || pending === 'gaps') {
+        window.sessionStorage.removeItem('probelab_library_pending_subview');
+        return pending;
+      }
+    } catch {
+      // ignore storage access issues
+    }
+    return 'papers';
+  });
   const [papers, setPapers] = useState<LibraryPaper[]>([]);
   const [stats, setStats] = useState<LibraryStats | null>(null);
   const [listLoading, setListLoading] = useState(false);
   const [apiUnavailable, setApiUnavailable] = useState(false);
+
+  // In-library filter, sort, selection & row expansion
+  const [paperSearch, setPaperSearch] = useState('');
+  const [sortBy, setSortBy] = useState<SortKey>('updated');
+  const [selectedPaperIds, setSelectedPaperIds] = useState<string[]>([]);
+  const [expandedPaperId, setExpandedPaperId] = useState<string | null>(null);
+  const [previewChunksByPaper, setPreviewChunksByPaper] = useState<Record<string, LibraryChunk[]>>({});
+  const [previewLoadingId, setPreviewLoadingId] = useState<string>('');
 
   const [collectQuery, setCollectQuery] = useState('');
   const [collectLimit, setCollectLimit] = useState(20);
@@ -207,6 +388,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
   const [matrix, setMatrix] = useState<LibraryMatrix | null>(null);
   const [matrixLoading, setMatrixLoading] = useState(false);
   const [matrixNotice, setMatrixNotice] = useState('');
+  const [activeCellKey, setActiveCellKey] = useState<string | null>(null);
 
   const [question, setQuestion] = useState('');
   const [queryLoading, setQueryLoading] = useState(false);
@@ -214,7 +396,8 @@ export const LiteratureLibrary: React.FC<Props> = ({
     mode: string;
     warning?: string;
     hits: LibraryQueryHit[];
-    synthesis?: string;
+    answer?: string;
+    citations: LibraryQueryCitation[];
   } | null>(null);
   const [queryNotice, setQueryNotice] = useState('');
 
@@ -226,12 +409,9 @@ export const LiteratureLibrary: React.FC<Props> = ({
 
   const showToast = useCallback((msg: string) => onShowToast?.(msg), [onShowToast]);
 
-  // Probe the backend once before calling /library/* so a pre-Track-2B/3B server
-  // never emits 404 console noise. When capabilities are advertised, cache them
-  // for the session.
-  const [libraryReady, setLibraryReady] = useState<boolean | null>(null);
-  const [hypothesisReady, setHypothesisReady] = useState<boolean | null>(null);
-  const [precedentReady, setPrecedentReady] = useState<boolean | null>(null);
+  const [libraryReady, setLibraryReady] = useState<boolean | null>(() => cachedCapabilities?.libraryReady ?? null);
+  const [hypothesisReady, setHypothesisReady] = useState<boolean | null>(() => cachedCapabilities?.hypothesisReady ?? null);
+  const [precedentReady, setPrecedentReady] = useState<boolean | null>(() => cachedCapabilities?.precedentReady ?? null);
 
   useEffect(() => {
     if (!initialSubView) return;
@@ -240,27 +420,19 @@ export const LiteratureLibrary: React.FC<Props> = ({
   }, [initialSubView, onConsumeInitialSubView]);
 
   useEffect(() => {
+    if (cachedCapabilities) {
+      setLibraryReady(cachedCapabilities.libraryReady);
+      setHypothesisReady(cachedCapabilities.hypothesisReady);
+      setPrecedentReady(cachedCapabilities.precedentReady);
+      return;
+    }
     let disposed = false;
-    api
-      .meta()
-      .then((m) => {
-        if (disposed) return;
-        const caps = (m && (m as { capabilities?: Record<string, unknown> }).capabilities) || {};
-        const keys = Object.keys(caps);
-        const advertised = keys.length
-          ? keys.some((k) => /librar|zotero/i.test(k))
-          : /librar|zotero/i.test(JSON.stringify(m || {}));
-        setLibraryReady(advertised);
-        setHypothesisReady(Boolean(caps.hypothesis_engine));
-        setPrecedentReady(Boolean(caps.precedent_check));
-      })
-      .catch(() => {
-        if (!disposed) {
-          setLibraryReady(false);
-          setHypothesisReady(false);
-          setPrecedentReady(false);
-        }
-      });
+    void probeCapabilities().then((caps) => {
+      if (disposed) return;
+      setLibraryReady(caps.libraryReady);
+      setHypothesisReady(caps.hypothesisReady);
+      setPrecedentReady(caps.precedentReady);
+    });
     return () => {
       disposed = true;
     };
@@ -274,9 +446,11 @@ export const LiteratureLibrary: React.FC<Props> = ({
     setListLoading(true);
     try {
       const res = await api.listLibraryPapers(projectId);
-      setPapers(Array.isArray(res?.papers) ? res.papers : []);
+      const list = Array.isArray(res?.papers) ? res.papers : [];
+      setPapers(list);
       setStats(res?.stats || null);
       setApiUnavailable(false);
+      setSelectedPaperIds((prev) => prev.filter((id) => list.some((p) => p.id === id)));
     } catch (err) {
       if (isMissingEndpoint(err)) {
         setApiUnavailable(true);
@@ -298,7 +472,11 @@ export const LiteratureLibrary: React.FC<Props> = ({
     setMatrixNotice('');
     setQueryResult(null);
     setSource(null);
+    setActiveCellKey(null);
     setNotice(null);
+    setSelectedPaperIds([]);
+    setExpandedPaperId(null);
+    setPaperSearch('');
     if (libraryReady) {
       api
         .listLibraryMatrices(projectId)
@@ -331,11 +509,110 @@ export const LiteratureLibrary: React.FC<Props> = ({
     return map;
   }, [papers]);
 
-  const openSource = useCallback((target: ProvenanceTarget) => {
+  const fulltextCount = useMemo(
+    () => stats?.with_fulltext ?? papers.filter((p) => isPaperFulltextIndexed(p)).length,
+    [stats, papers],
+  );
+
+  const visiblePapers = useMemo(() => {
+    const q = paperSearch.trim().toLowerCase();
+    const filtered = q
+      ? papers.filter((p) => {
+          const hay = [
+            p.title,
+            formatAuthors(p),
+            p.journal || p.venue || '',
+            p.doi || '',
+            String(p.year || ''),
+          ]
+            .join(' ')
+            .toLowerCase();
+          return hay.includes(q);
+        })
+      : papers;
+
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'year') {
+        return (Number(b.year) || 0) - (Number(a.year) || 0);
+      }
+      if (sortBy === 'citations') {
+        return paperCitationCount(b) - paperCitationCount(a);
+      }
+      if (sortBy === 'fulltext') {
+        const rank = (p: LibraryPaper) =>
+          explicitFulltextPages(p) > 0
+            ? 3
+            : isPaperFulltextIndexed(p)
+              ? 2
+              : (p.abstract || '').trim()
+                ? 1
+                : 0;
+        const diff = rank(b) - rank(a);
+        if (diff !== 0) return diff;
+        return (Number(b.year) || 0) - (Number(a.year) || 0);
+      }
+      // updated / added desc
+      const ta = parseTimestamp(a.updated_at) || parseTimestamp(a.added_at);
+      const tb = parseTimestamp(b.updated_at) || parseTimestamp(b.added_at);
+      return tb - ta;
+    });
+  }, [papers, paperSearch, sortBy]);
+
+  const allVisibleSelected = useMemo(
+    () => visiblePapers.length > 0 && visiblePapers.every((p) => selectedPaperIds.includes(p.id)),
+    [visiblePapers, selectedPaperIds],
+  );
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      const visibleSet = new Set(visiblePapers.map((p) => p.id));
+      setSelectedPaperIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedPaperIds((prev) => {
+        const set = new Set(prev);
+        visiblePapers.forEach((p) => set.add(p.id));
+        return Array.from(set);
+      });
+    }
+  };
+
+  const toggleSelectPaper = (paperId: string) => {
+    setSelectedPaperIds((prev) =>
+      prev.includes(paperId) ? prev.filter((id) => id !== paperId) : [...prev, paperId],
+    );
+  };
+
+  const toggleExpandPaper = async (paper: LibraryPaper) => {
+    if (expandedPaperId === paper.id) {
+      setExpandedPaperId(null);
+      return;
+    }
+    setExpandedPaperId(paper.id);
+    if (isPaperFulltextIndexed(paper) && !previewChunksByPaper[paper.id] && !apiUnavailable) {
+      setPreviewLoadingId(paper.id);
+      try {
+        const res = await api.getLibraryChunks(projectId, paper.id, 1);
+        const chunks = Array.isArray(res?.chunks) ? res.chunks.slice(0, 2) : [];
+        setPreviewChunksByPaper((prev) => ({ ...prev, [paper.id]: chunks }));
+      } catch {
+        // non-blocking preview fetch
+      } finally {
+        setPreviewLoadingId((cur) => (cur === paper.id ? '' : cur));
+      }
+    }
+  };
+
+  const openSource = useCallback((target: ProvenanceTarget, cellKey: string | null = null) => {
     setSource(target);
+    setActiveCellKey(cellKey);
     setPdfView(false);
     setSourceChunks([]);
     setSourceNotice('');
+  }, []);
+
+  const closeSource = useCallback(() => {
+    setSource(null);
+    setActiveCellKey(null);
   }, []);
 
   useEffect(() => {
@@ -395,7 +672,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
     } catch (err) {
       if (isMissingEndpoint(err)) {
         setApiUnavailable(true);
-        setNotice({ tone: 'warn', text: '当前运行的后端尚未提供项目文献库接口（需合入 Track 2B）。' });
+        setNotice({ tone: 'warn', text: '当前运行的后端尚未提供项目文献库接口。' });
       } else {
         setNotice({ tone: 'warn', text: `自动检索建库失败：${messageOf(err)}` });
       }
@@ -406,7 +683,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
 
   const handleFiles = async (files: FileList | File[]) => {
     if (apiUnavailable) {
-      setNotice({ tone: 'warn', text: '当前运行的后端尚未提供项目文献库接口（需合入 Track 2B）。' });
+      setNotice({ tone: 'warn', text: '当前运行的后端尚未提供项目文献库接口。' });
       return;
     }
     const pdfs = Array.from(files || []).filter((f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
@@ -483,8 +760,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
     }
   };
 
-  const handleDeletePaper = async (paper: LibraryPaper) => {
-    // Inline two-step deletion state (no blocking native dialog).
+  const handleDeletePaper = (paper: LibraryPaper) => {
     setDeletingId((cur) => (cur === paper.id ? '' : paper.id));
   };
 
@@ -493,7 +769,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
     try {
       await api.deleteLibraryPaper(projectId, paper.id);
       await reloadPapers();
-      if (source?.paperId === paper.id) setSource(null);
+      if (source?.paperId === paper.id) closeSource();
       showToast('已从项目文献库移除该文献');
     } catch (err) {
       setNotice({ tone: 'warn', text: `移除失败：${messageOf(err)}` });
@@ -509,16 +785,34 @@ export const LiteratureLibrary: React.FC<Props> = ({
     a.remove();
   };
 
-  const handleGenerateMatrix = async () => {
+  const handleExportSelectedBibtex = () => {
+    const picked = papers.filter((p) => selectedPaperIds.includes(p.id));
+    if (!picked.length) return;
+    const bib = buildBibtexForPapers(picked);
+    const blob = new Blob([bib + '\n'], { type: 'application/x-bibtex;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `library-selected-${picked.length}.bib`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1200);
+    showToast(`已导出所选 ${picked.length} 篇文献的 BibTeX`);
+  };
+
+  const handleGenerateMatrix = async (overridePaperIds?: string[]) => {
     if (apiUnavailable) {
-      setMatrixNotice('当前运行的后端尚未提供对比矩阵接口（需合入 Track 2B）。');
+      setMatrixNotice('当前运行的后端尚未提供对比矩阵接口。');
       return;
     }
     setMatrixLoading(true);
     setMatrixNotice('');
     try {
+      const targetIds = overridePaperIds && overridePaperIds.length > 0 ? overridePaperIds : undefined;
       const res = await api.generateLibraryMatrix(projectId, {
         columns: columns.filter((c) => c.trim()),
+        ...(targetIds ? { paper_ids: targetIds } : {}),
       });
       const m = res?.matrix;
       if (!m) {
@@ -538,7 +832,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
       }
     } catch (err) {
       if (isMissingEndpoint(err)) {
-        setMatrixNotice('当前运行的后端尚未提供对比矩阵接口（需合入 Track 2B）。');
+        setMatrixNotice('当前运行的后端尚未提供对比矩阵接口。');
       } else {
         setMatrixNotice(messageOf(err));
       }
@@ -547,12 +841,19 @@ export const LiteratureLibrary: React.FC<Props> = ({
     }
   };
 
+  const handleGenerateMatrixForSelected = () => {
+    if (!selectedPaperIds.length) return;
+    const ids = [...selectedPaperIds];
+    setSubView('matrix');
+    void handleGenerateMatrix(ids);
+  };
+
   const handleQuery = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = question.trim();
     if (!q || queryLoading) return;
     if (apiUnavailable) {
-      setQueryNotice('当前运行的后端尚未提供全文问答检索接口（需合入 Track 2B）。');
+      setQueryNotice('当前运行的后端尚未提供全文问答检索接口。');
       return;
     }
     setQueryLoading(true);
@@ -563,11 +864,12 @@ export const LiteratureLibrary: React.FC<Props> = ({
         mode: res?.mode || 'bm25_only',
         warning: res?.warning,
         hits: Array.isArray(res?.hits) ? res.hits : [],
-        synthesis: res?.synthesis,
+        answer: (res?.answer || res?.synthesis || '').trim(),
+        citations: Array.isArray(res?.citations) ? res.citations : [],
       });
     } catch (err) {
       if (isMissingEndpoint(err)) {
-        setQueryNotice('当前运行的后端尚未提供全文问答检索接口（需合入 Track 2B）。');
+        setQueryNotice('当前运行的后端尚未提供全文问答检索接口。');
       } else {
         setQueryNotice(`检索失败：${messageOf(err)}`);
       }
@@ -601,13 +903,33 @@ export const LiteratureLibrary: React.FC<Props> = ({
     status: hit.source_scope === 'abstract' ? 'abstract' : 'fulltext',
   });
 
+  const citationTarget = (cit: LibraryQueryCitation): ProvenanceTarget => {
+    const p = papersById.get(cit.paper_id);
+    return {
+      paperId: cit.paper_id,
+      title: cit.title || p?.title || cit.label,
+      year: cit.year ?? p?.year,
+      doi: p?.doi,
+      pageNumber: cit.page_number,
+      exactQuote: cit.exact_quote,
+      sourceScope: cit.page_number ? 'fulltext' : 'abstract',
+      status: cit.page_number ? 'fulltext' : 'abstract',
+    };
+  };
+
   const sourcePaper = source ? papersById.get(source.paperId) : undefined;
   const sourcePage = source?.pageNumber && source.pageNumber > 0 ? source.pageNumber : undefined;
   const sourcePdfUrl = source ? api.libraryPdfUrl(projectId, source.paperId, sourcePage) : '';
   const sourceStatus: SourceStatus =
-    source?.status || (sourcePaper && !fulltextPages(sourcePaper) ? 'abstract' : 'unverified');
+    source?.status || (sourcePaper && !isPaperFulltextIndexed(sourcePaper) ? 'abstract' : 'unverified');
 
-  const buildSourceTitle = (title: string) => (
+  const sanitizedAnswer = useMemo(() => {
+    if (!queryResult) return '';
+    if (queryResult.mode === 'bm25_only') return '';
+    return sanitizeAnswerText(queryResult.answer || '', queryResult.citations, papersById);
+  }, [queryResult, papersById]);
+
+  const buildSourceTitle = () => (
     <span className="flex items-center gap-2 min-w-0">
       <BookMarked className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
       <span className="truncate">文献库</span>
@@ -620,14 +942,17 @@ export const LiteratureLibrary: React.FC<Props> = ({
   return (
     <div className="flex-1 min-w-0 h-full flex overflow-hidden">
       <WorkspaceHeaderSlot
-        leading={buildSourceTitle('文献库')}
+        leading={buildSourceTitle()}
         center={
           <SegmentedControl
             mode="tablist"
             size="sm"
             ariaLabel="文献库工作视图"
             value={subView}
-            onChange={(v) => setSubView(v as SubView)}
+            onChange={(v) => {
+              setSubView(v as SubView);
+              closeSource();
+            }}
             options={[
               { value: 'papers', label: '项目文献列表', icon: <FileText className="h-3.5 w-3.5" /> },
               { value: 'matrix', label: '对比矩阵', icon: <Table2 className="h-3.5 w-3.5" /> },
@@ -639,124 +964,156 @@ export const LiteratureLibrary: React.FC<Props> = ({
       />
 
       <div data-testid="literature-library" className="h-full flex-1 flex flex-col min-w-0 overflow-hidden">
-        {/* Top minimal action bar: zero-form-friction research entry */}
-        {subView !== 'gaps' && (
-        <div className="shrink-0 border-b px-4 sm:px-6 py-3 space-y-2.5" style={{ borderColor: 'var(--dl-border-soft)' }}>
-          <form onSubmit={handleCollect} className="flex flex-wrap items-center gap-2" data-testid="library-collect-form">
-            <div
-              className="dl-interactive flex items-center gap-2 h-[34px] px-3 rounded-lg border flex-1 min-w-[220px] max-w-[640px]"
-              style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
+        {/* Collection toolbar ONLY visible on 'papers' subView so matrix/query/gaps get full vertical space */}
+        {subView === 'papers' && (
+          <div
+            className="shrink-0 border-b px-4 sm:px-6 py-3 space-y-2.5"
+            style={{ borderColor: 'var(--dl-border-soft)' }}
+          >
+            <form
+              onSubmit={handleCollect}
+              className="flex flex-wrap items-center gap-2"
+              data-testid="library-collect-form"
             >
-              <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+              <div
+                className="dl-interactive flex items-center gap-2 h-[34px] px-3 rounded-lg border flex-1 min-w-[200px] max-w-[640px]"
+                style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
+              >
+                <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+                <input
+                  data-testid="library-collect-input"
+                  type="text"
+                  value={collectQuery}
+                  onChange={(e) => setCollectQuery(e.target.value)}
+                  placeholder="输入科研需求自动检索建库，如：二维材料光催化产氢 原位表征"
+                  aria-label="输入科研需求自动检索建库"
+                  className="dl-input-bare flex-1 min-w-0 bg-transparent text-[13px] outline-none"
+                  style={{ color: 'var(--dl-text)' }}
+                />
+              </div>
+              <select
+                aria-label="检索篇数"
+                data-testid="library-collect-limit"
+                value={collectLimit}
+                onChange={(e) => setCollectLimit(Number(e.target.value))}
+                className="h-[34px] rounded-lg px-2 text-[12.5px] border outline-none"
+                style={{
+                  backgroundColor: 'var(--dl-card)',
+                  borderColor: 'var(--dl-border)',
+                  color: 'var(--dl-text-secondary)',
+                }}
+              >
+                {COLLECT_LIMITS.map((n) => (
+                  <option key={n} value={n}>
+                    {n} 篇
+                  </option>
+                ))}
+              </select>
+              <label
+                className="inline-flex items-center gap-1.5 text-[12.5px] cursor-pointer select-none"
+                style={{ color: 'var(--dl-text-secondary)' }}
+              >
+                <input
+                  type="checkbox"
+                  checked={autoFetchPdf}
+                  onChange={(e) => setAutoFetchPdf(e.target.checked)}
+                  style={{ accentColor: 'var(--dl-accent)' }}
+                />
+                自动拉取 OA 全文
+              </label>
+              <button
+                type="submit"
+                data-testid="library-collect-btn"
+                disabled={collecting || !collectQuery.trim()}
+                className="dl-btn dl-btn-primary dl-btn-sm h-[34px] shrink-0"
+              >
+                {collecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                自动检索建库
+              </button>
+            </form>
+
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+              <button
+                type="button"
+                data-testid="library-upload-btn"
+                disabled={uploading}
+                onClick={() => fileInputRef.current?.click()}
+                className="dl-btn dl-btn-outline dl-btn-sm"
+              >
+                {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                上传本地 PDF
+              </button>
               <input
-                data-testid="library-collect-input"
-                type="text"
-                value={collectQuery}
-                onChange={(e) => setCollectQuery(e.target.value)}
-                placeholder="输入科研需求自动检索建库，如：二维材料光催化产氢 原位表征"
-                aria-label="输入科研需求自动检索建库"
-                className="dl-input-bare flex-1 min-w-0 bg-transparent text-[13px] outline-none"
-                style={{ color: 'var(--dl-text)' }}
+                ref={fileInputRef}
+                type="file"
+                accept=".pdf,application/pdf"
+                multiple
+                hidden
+                onChange={(e) => {
+                  if (e.target.files) void handleFiles(e.target.files);
+                  e.target.value = '';
+                }}
               />
+              <button
+                type="button"
+                data-testid="library-bibtex-btn"
+                onClick={handleBibtex}
+                className="dl-btn dl-btn-ghost dl-btn-sm"
+              >
+                <Download className="h-3.5 w-3.5" />
+                导出 BibTeX
+              </button>
+              <button
+                type="button"
+                data-testid="library-zotero-btn"
+                disabled={importingZotero}
+                onClick={() => void handleZotero()}
+                className="dl-btn dl-btn-ghost dl-btn-sm"
+                style={{ color: 'var(--dl-text-muted)' }}
+              >
+                {importingZotero ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ExternalLink className="h-3.5 w-3.5" />
+                )}
+                从 Zotero 导入（可选）
+              </button>
+              <span className="ml-auto flex items-center gap-2.5 dl-tabular text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                <span>共 {stats?.total ?? papers.length} 篇</span>
+                <span>全文 {fulltextCount} 篇</span>
+                <span>分块 {stats?.chunk_count ?? 0}</span>
+              </span>
             </div>
-            <select
-              aria-label="检索篇数"
-              data-testid="library-collect-limit"
-              value={collectLimit}
-              onChange={(e) => setCollectLimit(Number(e.target.value))}
-              className="h-[34px] rounded-lg px-2 text-[12.5px] border outline-none"
-              style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)', color: 'var(--dl-text-secondary)' }}
-            >
-              {COLLECT_LIMITS.map((n) => (
-                <option key={n} value={n}>{n} 篇</option>
-              ))}
-            </select>
-            <label className="inline-flex items-center gap-1.5 text-[12.5px] cursor-pointer select-none" style={{ color: 'var(--dl-text-secondary)' }}>
-              <input
-                type="checkbox"
-                checked={autoFetchPdf}
-                onChange={(e) => setAutoFetchPdf(e.target.checked)}
-                style={{ accentColor: 'var(--dl-accent)' }}
-              />
-              自动拉取 OA 全文
-            </label>
-            <button
-              type="submit"
-              data-testid="library-collect-btn"
-              disabled={collecting || !collectQuery.trim()}
-              className="dl-btn dl-btn-primary dl-btn-sm h-[34px] shrink-0"
-            >
-              {collecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
-              自动检索建库
-            </button>
-          </form>
-
-          <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
-            <button
-              type="button"
-              data-testid="library-upload-btn"
-              disabled={uploading}
-              onClick={() => fileInputRef.current?.click()}
-              className="dl-btn dl-btn-outline dl-btn-sm"
-            >
-              {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-              上传本地 PDF
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".pdf,application/pdf"
-              multiple
-              hidden
-              onChange={(e) => {
-                if (e.target.files) void handleFiles(e.target.files);
-                e.target.value = '';
-              }}
-            />
-            <button
-              type="button"
-              data-testid="library-bibtex-btn"
-              onClick={handleBibtex}
-              className="dl-btn dl-btn-ghost dl-btn-sm"
-            >
-              <Download className="h-3.5 w-3.5" />
-              导出 BibTeX
-            </button>
-            <button
-              type="button"
-              data-testid="library-zotero-btn"
-              disabled={importingZotero}
-              onClick={() => void handleZotero()}
-              className="dl-btn dl-btn-ghost dl-btn-sm"
-              style={{ color: 'var(--dl-text-muted)' }}
-            >
-              {importingZotero ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ExternalLink className="h-3.5 w-3.5" />}
-              从 Zotero 导入（可选）
-            </button>
-            <span className="ml-auto flex items-center gap-2.5 dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
-              <span>共 {stats?.total ?? papers.length} 篇</span>
-              <span>全文 {stats?.with_fulltext ?? papers.filter((p) => fulltextPages(p) > 0).length} 篇</span>
-              <span>分块 {stats?.chunk_count ?? 0}</span>
-            </span>
           </div>
+        )}
 
-          {notice && (
+        {/* Global restrained notice bar (stays visible across subviews) */}
+        {notice && subView !== 'gaps' && (
+          <div className="shrink-0 px-4 sm:px-6 pt-3">
             <div
               data-testid="library-notice"
               role="status"
               className={`rounded-lg border px-3 py-2 flex items-start gap-2 text-[12.5px] ${
                 notice.tone === 'warn' ? 'dl-status-warn' : ''
               }`}
-              style={notice.tone === 'warn' ? undefined : { color: 'var(--dl-text-secondary)', borderColor: 'var(--dl-border-soft)' }}
+              style={
+                notice.tone === 'warn'
+                  ? undefined
+                  : { color: 'var(--dl-text-secondary)', borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }
+              }
             >
               {notice.tone === 'warn' && <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />}
               <span className="flex-1">{notice.text}</span>
-              <button type="button" aria-label="关闭提示" onClick={() => setNotice(null)} className="opacity-60 hover:opacity-100">
+              <button
+                type="button"
+                aria-label="关闭提示"
+                onClick={() => setNotice(null)}
+                className="opacity-60 hover:opacity-100"
+              >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
-          )}
-        </div>
+          </div>
         )}
 
         {/* Scrollable work area */}
@@ -786,119 +1143,395 @@ export const LiteratureLibrary: React.FC<Props> = ({
               )}
 
               {libraryReady === null || (listLoading && papers.length === 0) ? (
-                <div className="py-12 flex items-center justify-center gap-2 text-[13px]" style={{ color: 'var(--dl-text-muted)' }}>
-                  <Loader2 className="h-4 w-4 animate-spin" /> 正在读取项目文献库…
+                /* Crisp table skeleton rows — no blocking 2-hop spinner */
+                <div className="dl-card rounded-xl overflow-hidden" aria-label="正在加载项目文献库">
+                  <div
+                    className="px-3.5 py-2.5 border-b flex items-center justify-between text-[12px]"
+                    style={{ borderColor: 'var(--dl-border-soft)', color: 'var(--dl-text-muted)' }}
+                  >
+                    <span>正在载入项目文献…</span>
+                  </div>
+                  <div className="divide-y" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                    {[0, 1, 2, 3].map((idx) => (
+                      <div key={idx} className="px-3.5 py-3 flex items-center gap-3 animate-pulse">
+                        <div className="h-4 w-4 rounded" style={{ backgroundColor: 'var(--dl-subtle)' }} />
+                        <div className="flex-1 space-y-2 min-w-0">
+                          <div
+                            className="h-3.5 rounded"
+                            style={{ backgroundColor: 'var(--dl-subtle)', width: `${72 - idx * 8}%` }}
+                          />
+                          <div
+                            className="h-3 rounded"
+                            style={{ backgroundColor: 'var(--dl-subtle)', width: `${46 + idx * 5}%` }}
+                          />
+                        </div>
+                        <div className="h-5 w-20 rounded" style={{ backgroundColor: 'var(--dl-subtle)' }} />
+                      </div>
+                    ))}
+                  </div>
                 </div>
               ) : papers.length === 0 ? (
                 <EmptyState
                   title={apiUnavailable ? '项目文献库接口尚未就绪' : '当前项目还没有文献'}
                   description={
                     apiUnavailable
-                      ? '当前运行的后端尚未提供 /library/* 接口；合入 Track 2B 后即可使用自动检索建库、本地 PDF 上传与原文溯源。'
+                      ? '当前运行的后端尚未提供 /library/* 接口；请确认后端已启用文献库服务。'
                       : '在上方输入科研需求自动检索建库，或直接拖入 / 上传本地 PDF；无需 Zotero 即可开始。'
                   }
                 />
               ) : (
-                <div className="dl-card rounded-xl overflow-hidden">
-                  <table className="w-full text-left text-[12.5px] border-collapse">
-                    <thead>
-                      <tr className="border-b" style={{ borderColor: 'var(--dl-border-soft)', color: 'var(--dl-text-muted)' }}>
-                        <th className="py-2.5 px-3 font-medium">标题 / 作者 / 期刊</th>
-                        <th className="py-2.5 px-3 font-medium w-[96px]">被引</th>
-                        <th className="py-2.5 px-3 font-medium w-[148px]">全文状态</th>
-                        <th className="py-2.5 px-3 font-medium w-[210px] text-right">操作</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {papers.map((paper) => {
-                        const badge = fulltextBadge(paper);
-                        const deleting = deletingId === paper.id;
-                        return (
+                <div className="space-y-2.5">
+                  {/* In-library filter + sort bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div
+                      className="dl-interactive flex items-center gap-2 h-[30px] px-2.5 rounded-lg border flex-1 min-w-[180px] max-w-[360px]"
+                      style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
+                    >
+                      <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
+                      <input
+                        data-testid="library-filter-input"
+                        type="text"
+                        value={paperSearch}
+                        onChange={(e) => setPaperSearch(e.target.value)}
+                        placeholder="筛选库内标题 / 作者 / 期刊 / DOI…"
+                        aria-label="筛选库内文献"
+                        className="dl-input-bare flex-1 min-w-0 bg-transparent text-[12.5px] outline-none"
+                        style={{ color: 'var(--dl-text)' }}
+                      />
+                      {paperSearch && (
+                        <button
+                          type="button"
+                          aria-label="清空筛选"
+                          onClick={() => setPaperSearch('')}
+                          className="opacity-65 hover:opacity-100"
+                          style={{ color: 'var(--dl-text-muted)' }}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[12px] dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
+                        显示 {visiblePapers.length} / {papers.length} 篇
+                      </span>
+                      <select
+                        aria-label="排序方式"
+                        data-testid="library-sort-select"
+                        value={sortBy}
+                        onChange={(e) => setSortBy(e.target.value as SortKey)}
+                        className="h-[30px] rounded-lg px-2.5 text-[12px] border outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-card)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text-secondary)',
+                        }}
+                      >
+                        <option value="updated">按最近更新</option>
+                        <option value="year">按发表年份</option>
+                        <option value="citations">按被引次数</option>
+                        <option value="fulltext">按全文状态</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Floating inline batch selection bar */}
+                  {selectedPaperIds.length > 0 && (
+                    <div
+                      data-testid="library-batch-bar"
+                      className="rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[12.5px] dl-fade-up"
+                      style={{
+                        backgroundColor: 'var(--dl-accent-soft)',
+                        borderColor: 'var(--dl-accent-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium dl-tabular">已选 {selectedPaperIds.length} 篇文献</span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPaperIds([])}
+                          className="text-[12px] hover:underline"
+                          style={{ color: 'var(--dl-text-muted)' }}
+                        >
+                          取消选择
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="library-batch-matrix-btn"
+                          onClick={handleGenerateMatrixForSelected}
+                          className="dl-btn dl-btn-primary dl-btn-sm"
+                        >
+                          <Table2 className="h-3.5 w-3.5" />
+                          生成所选对比矩阵
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="library-batch-bibtex-btn"
+                          onClick={handleExportSelectedBibtex}
+                          className="dl-btn dl-btn-outline dl-btn-sm"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          导出所选 BibTeX
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {visiblePapers.length === 0 ? (
+                    <EmptyState
+                      compact
+                      title="没有匹配的库内文献"
+                      description="尝试清空或更换筛选关键词。"
+                    />
+                  ) : (
+                    <div className="dl-card rounded-xl overflow-x-auto">
+                      <table className="w-full text-left text-[12.5px] border-collapse">
+                        <thead>
                           <tr
-                            key={paper.id}
-                            data-testid={`library-paper-row-${paper.id}`}
-                            className="border-b last:border-b-0"
-                            style={{ borderColor: 'var(--dl-border-soft)' }}
+                            className="border-b"
+                            style={{ borderColor: 'var(--dl-border-soft)', color: 'var(--dl-text-muted)' }}
                           >
-                            <td className="py-2.5 px-3 align-top min-w-0">
-                              <div className="font-medium leading-5" style={{ color: 'var(--dl-text)' }}>
-                                {paper.title}
-                              </div>
-                              <div className="mt-0.5 truncate" style={{ color: 'var(--dl-text-muted)' }}>
-                                {formatAuthors(paper)} · {paper.year || '年份未收录'}
-                                {paper.journal || paper.venue ? ` · ${paper.journal || paper.venue}` : ''}
-                                {paper.doi ? ` · ${paper.doi}` : ''}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3 align-top dl-tabular" style={{ color: 'var(--dl-text-secondary)' }}>
-                              {paper.citation_count ?? paper.cited_by_count ?? '—'}
-                            </td>
-                            <td className="py-2.5 px-3 align-top">
-                              <Badge
-                                size="sm"
-                                variant={badge.tone === 'ok' ? 'ok' : badge.tone === 'warn' ? 'warn' : 'neutral'}
-                              >
-                                {badge.label}
-                              </Badge>
-                            </td>
-                            <td className="py-2.5 px-3 align-top">
-                              <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                                {badge.tone !== 'ok' && (
-                                  <button
-                                    type="button"
-                                    data-testid={`library-fetch-fulltext-${paper.id}`}
-                                    disabled={fetchingId === paper.id}
-                                    onClick={() => void handleFetchFulltext(paper)}
-                                    className="dl-btn dl-btn-ghost dl-btn-sm"
-                                  >
-                                    {fetchingId === paper.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
-                                    拉取全文
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  data-testid={`library-view-source-${paper.id}`}
-                                  onClick={() => {
-                                    openSource({
-                                      paperId: paper.id,
-                                      title: paper.title,
-                                      year: paper.year,
-                                      doi: paper.doi,
-                                      pageNumber: 1,
-                                      status: badge.tone === 'ok' ? 'fulltext' : 'abstract',
-                                    });
-                                    setPdfView(hasLocalPdf(paper));
-                                  }}
-                                  className="dl-btn dl-btn-outline dl-btn-sm"
-                                >
-                                  查看原文
-                                </button>
-                                {deleting ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => void confirmDeletePaper(paper)}
-                                    className="dl-btn dl-btn-danger-ghost dl-btn-sm"
-                                  >
-                                    确认移除
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    aria-label={`移除 ${paper.title}`}
-                                    onClick={() => void handleDeletePaper(paper)}
-                                    className="p-1 rounded hover:bg-[var(--dl-hover)]"
-                                    style={{ color: 'var(--dl-text-muted)' }}
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-                                )}
-                              </div>
-                            </td>
+                            <th className="py-2.5 pl-3 pr-1.5 w-[34px]">
+                              <input
+                                type="checkbox"
+                                aria-label="全选当前列表文献"
+                                checked={allVisibleSelected}
+                                onChange={toggleSelectAllVisible}
+                              />
+                            </th>
+                            <th className="py-2.5 px-2.5 font-medium">标题 / 作者 / 期刊</th>
+                            <th className="py-2.5 px-3 font-medium w-[84px]">被引</th>
+                            <th className="py-2.5 px-3 font-medium w-[156px]">全文状态</th>
+                            <th className="py-2.5 px-3 font-medium w-[200px] text-right">操作</th>
                           </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                        </thead>
+                        <tbody>
+                          {visiblePapers.map((paper) => {
+                            const badge = fulltextBadge(paper);
+                            const deleting = deletingId === paper.id;
+                            const checked = selectedPaperIds.includes(paper.id);
+                            const expanded = expandedPaperId === paper.id;
+                            const previewChunks = previewChunksByPaper[paper.id] || [];
+                            const doiHref = paper.doi
+                              ? /^https?:\/\//i.test(paper.doi)
+                                ? paper.doi
+                                : `https://doi.org/${paper.doi.replace(/^doi:\s*/i, '')}`
+                              : '';
+
+                            return (
+                              <React.Fragment key={paper.id}>
+                                <tr
+                                  data-testid={`library-paper-row-${paper.id}`}
+                                  className="border-b last:border-b-0 transition hover:bg-[var(--dl-hover)]"
+                                  style={{
+                                    borderColor: 'var(--dl-border-soft)',
+                                    backgroundColor: checked ? 'var(--dl-accent-soft)' : undefined,
+                                  }}
+                                >
+                                  <td className="py-2.5 pl-3 pr-1.5 align-top">
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`选择 ${paper.title}`}
+                                      checked={checked}
+                                      onChange={() => toggleSelectPaper(paper.id)}
+                                      className="mt-0.5"
+                                    />
+                                  </td>
+                                  <td
+                                    className="py-2.5 px-2.5 align-top min-w-0 cursor-pointer"
+                                    onClick={() => void toggleExpandPaper(paper)}
+                                  >
+                                    <div className="flex items-start gap-1.5 min-w-0">
+                                      <span
+                                        className="mt-0.5 shrink-0"
+                                        style={{ color: 'var(--dl-text-muted)' }}
+                                        aria-hidden="true"
+                                      >
+                                        {expanded ? (
+                                          <ChevronDown className="h-3.5 w-3.5" />
+                                        ) : (
+                                          <ChevronRight className="h-3.5 w-3.5" />
+                                        )}
+                                      </span>
+                                      <div className="min-w-0 flex-1">
+                                        <div className="font-medium leading-5" style={{ color: 'var(--dl-text)' }}>
+                                          {paper.title}
+                                        </div>
+                                        <div className="mt-0.5 text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                                          {formatAuthors(paper)} · {paper.year || '年份未收录'}
+                                          {paper.journal || paper.venue ? ` · ${paper.journal || paper.venue}` : ''}
+                                          {paper.doi ? ` · ${paper.doi}` : ''}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td
+                                    className="py-2.5 px-3 align-top dl-tabular"
+                                    style={{ color: 'var(--dl-text-secondary)' }}
+                                  >
+                                    {paper.citation_count ?? paper.cited_by_count ?? '—'}
+                                  </td>
+                                  <td className="py-2.5 px-3 align-top">
+                                    <Badge
+                                      size="sm"
+                                      variant={badge.tone === 'ok' ? 'ok' : badge.tone === 'warn' ? 'warn' : 'neutral'}
+                                    >
+                                      {badge.label}
+                                    </Badge>
+                                  </td>
+                                  <td className="py-2.5 px-3 align-top">
+                                    <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                                      {badge.tone !== 'ok' && (
+                                        <button
+                                          type="button"
+                                          data-testid={`library-fetch-fulltext-${paper.id}`}
+                                          disabled={fetchingId === paper.id}
+                                          onClick={() => void handleFetchFulltext(paper)}
+                                          className="dl-btn dl-btn-ghost dl-btn-sm"
+                                        >
+                                          {fetchingId === paper.id ? (
+                                            <Loader2 className="h-3 w-3 animate-spin" />
+                                          ) : (
+                                            <Download className="h-3 w-3" />
+                                          )}
+                                          拉取全文
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        data-testid={`library-view-source-${paper.id}`}
+                                        onClick={() => {
+                                          openSource({
+                                            paperId: paper.id,
+                                            title: paper.title,
+                                            year: paper.year,
+                                            doi: paper.doi,
+                                            pageNumber: 1,
+                                            status: badge.tone === 'ok' ? 'fulltext' : 'abstract',
+                                          });
+                                          setPdfView(hasLocalPdf(paper));
+                                        }}
+                                        className="dl-btn dl-btn-outline dl-btn-sm"
+                                      >
+                                        查看原文
+                                      </button>
+                                      {deleting ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => void confirmDeletePaper(paper)}
+                                          className="dl-btn dl-btn-danger-ghost dl-btn-sm"
+                                        >
+                                          确认移除
+                                        </button>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          aria-label={`移除 ${paper.title}`}
+                                          onClick={() => handleDeletePaper(paper)}
+                                          className="p-1 rounded hover:bg-[var(--dl-hover)]"
+                                          style={{ color: 'var(--dl-text-muted)' }}
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+
+                                {expanded && (
+                                  <tr
+                                    data-testid={`library-paper-detail-${paper.id}`}
+                                    className="border-b last:border-b-0"
+                                    style={{
+                                      borderColor: 'var(--dl-border-soft)',
+                                      backgroundColor: 'var(--dl-wash-bg)',
+                                    }}
+                                  >
+                                    <td colSpan={5} className="px-5 py-3 space-y-2.5 text-[12.5px]">
+                                      <div className="space-y-1">
+                                        <div className="text-[11.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                                          摘要
+                                        </div>
+                                        <p className="leading-6 whitespace-pre-wrap" style={{ color: 'var(--dl-text-secondary)' }}>
+                                          {(paper.abstract || '').trim() || '暂无已收录摘要。'}
+                                        </p>
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                        {paper.doi && (
+                                          <span className="inline-flex items-center gap-1 font-mono">
+                                            DOI:
+                                            {doiHref ? (
+                                              <a
+                                                href={doiHref}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="underline hover:opacity-80 inline-flex items-center gap-0.5"
+                                                style={{ color: 'var(--dl-text-secondary)' }}
+                                              >
+                                                {paper.doi}
+                                                <ExternalLink className="h-3 w-3" />
+                                              </a>
+                                            ) : (
+                                              paper.doi
+                                            )}
+                                          </span>
+                                        )}
+                                        {explicitFulltextPages(paper) > 0 && (
+                                          <span>页数：{explicitFulltextPages(paper)} 页</span>
+                                        )}
+                                        {indexedChunkCount(paper) > 0 && (
+                                          <span>已索引分块：{indexedChunkCount(paper)} 段</span>
+                                        )}
+                                      </div>
+
+                                      {isPaperFulltextIndexed(paper) && (
+                                        <div className="space-y-1">
+                                          <div className="text-[11.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                                            已索引原文概览
+                                          </div>
+                                          {previewLoadingId === paper.id ? (
+                                            <div className="flex items-center gap-1.5 text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                              <Loader2 className="h-3 w-3 animate-spin" /> 读取原文片段…
+                                            </div>
+                                          ) : previewChunks.length > 0 ? (
+                                            <div className="space-y-1.5">
+                                              {previewChunks.map((ch, cIdx) => (
+                                                <p
+                                                  key={cIdx}
+                                                  className="text-[12px] leading-5 pl-2.5 border-l line-clamp-3"
+                                                  style={{
+                                                    borderColor: 'var(--dl-border-strong)',
+                                                    color: 'var(--dl-text-secondary)',
+                                                  }}
+                                                >
+                                                  <span className="font-mono mr-1.5" style={{ color: 'var(--dl-text-muted)' }}>
+                                                    p.{ch.page_number}
+                                                  </span>
+                                                  {ch.text}
+                                                </p>
+                                              ))}
+                                            </div>
+                                          ) : (
+                                            <div className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                              点击右侧「查看原文」浏览完整分块与 PDF 原页。
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+                                    </td>
+                                  </tr>
+                                )}
+                              </React.Fragment>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -908,9 +1541,9 @@ export const LiteratureLibrary: React.FC<Props> = ({
             <div data-testid="library-matrix-view" className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                  默认 5 列溯源对比；点击任意单元格即可在右侧打开原文页码与高亮摘录。
+                  点击任意单元格在右侧核对原文页码与高亮摘录。
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     data-testid="library-matrix-columns-btn"
@@ -966,7 +1599,11 @@ export const LiteratureLibrary: React.FC<Props> = ({
                     placeholder="新增对比列后回车"
                     aria-label="新增对比列"
                     className="dl-input-bare rounded px-2 py-1 border text-[12.5px] outline-none min-w-[160px]"
-                    style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)', color: 'var(--dl-text)' }}
+                    style={{
+                      borderColor: 'var(--dl-border)',
+                      backgroundColor: 'var(--dl-card)',
+                      color: 'var(--dl-text)',
+                    }}
                   />
                   <button
                     type="button"
@@ -1020,42 +1657,84 @@ export const LiteratureLibrary: React.FC<Props> = ({
                 <div className="dl-card rounded-xl overflow-x-auto" data-testid="library-matrix-table">
                   <table className="w-full text-left text-[12.5px] border-collapse">
                     <thead>
-                      <tr className="border-b" style={{ borderColor: 'var(--dl-border-soft)', color: 'var(--dl-text-muted)' }}>
-                        <th className="py-2.5 px-3 font-medium min-w-[150px] sticky left-0" style={{ backgroundColor: 'var(--dl-card)' }}>
+                      <tr
+                        className="border-b"
+                        style={{
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text-muted)',
+                          backgroundColor: 'var(--dl-wash-bg)',
+                        }}
+                      >
+                        <th
+                          className={`py-2.5 px-3 font-medium sticky left-0 z-10 border-r ${
+                            source ? 'min-w-[152px] max-w-[188px]' : 'min-w-[168px] max-w-[220px]'
+                          }`}
+                          style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border-soft)' }}
+                        >
                           文献
                         </th>
                         {(matrix.columns.length ? matrix.columns : columns).map((col) => (
-                          <th key={col} className="py-2.5 px-3 font-medium min-w-[164px]">{col}</th>
+                          <th
+                            key={col}
+                            className={`py-2.5 px-3 font-medium border-r last:border-r-0 ${
+                              source ? 'min-w-[128px]' : 'min-w-[168px]'
+                            }`}
+                            style={{ borderColor: 'var(--dl-border-soft)' }}
+                          >
+                            {col}
+                          </th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
                       {matrix.rows.map((row) => (
-                        <tr key={row.paper_id} className="border-b last:border-b-0" style={{ borderColor: 'var(--dl-border-soft)' }}>
-                          <td className="py-2.5 px-3 align-top sticky left-0" style={{ backgroundColor: 'var(--dl-card)' }}>
-                            <div className="font-medium leading-5" style={{ color: 'var(--dl-text)' }}>{row.title}</div>
-                            <div style={{ color: 'var(--dl-text-muted)' }}>{row.year || '—'}{row.doi ? ` · ${row.doi}` : ''}</div>
+                        <tr
+                          key={row.paper_id}
+                          className="border-b last:border-b-0"
+                          style={{ borderColor: 'var(--dl-border-soft)' }}
+                        >
+                          <td
+                            className={`py-2.5 px-3 align-top sticky left-0 z-10 border-r ${
+                              source ? 'max-w-[188px]' : 'max-w-[220px]'
+                            }`}
+                            style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border-soft)' }}
+                          >
+                            <div className="font-medium leading-5 line-clamp-2" style={{ color: 'var(--dl-text)' }}>
+                              {row.title}
+                            </div>
+                            <div className="text-[11.5px] mt-0.5 truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                              {row.year || '—'}
+                              {row.doi ? ` · ${row.doi}` : ''}
+                            </div>
                           </td>
                           {(matrix.columns.length ? matrix.columns : columns).map((col) => {
                             const cell = row.cells?.[col];
                             const st = cellStatus(cell);
+                            const key = `${row.paper_id}::${col}`;
+                            const isActiveCell = Boolean(source && activeCellKey === key);
                             return (
-                              <td key={col} className="py-2 px-2 align-top">
+                              <td
+                                key={col}
+                                className="p-0 align-top border-r last:border-r-0"
+                                style={{ borderColor: 'var(--dl-border-soft)' }}
+                              >
                                 <button
                                   type="button"
                                   data-testid={`library-matrix-cell-${row.paper_id}-${col}`}
-                                  onClick={() => openSource(cellTarget(row, col))}
-                                  className="w-full rounded-lg px-2.5 py-2 text-left transition hover:bg-[var(--dl-hover)] border space-y-1.5"
-                                  style={{ borderColor: 'var(--dl-border-soft)' }}
+                                  data-active-cell={isActiveCell ? 'true' : undefined}
+                                  onClick={() => openSource(cellTarget(row, col), key)}
+                                  title="点击在右侧核对原文页码与摘录"
+                                  className="w-full h-full px-3 py-2.5 text-left transition hover:bg-[var(--dl-hover)] space-y-1.5"
+                                  style={{
+                                    backgroundColor: isActiveCell ? 'var(--dl-accent-soft)' : 'transparent',
+                                    boxShadow: isActiveCell ? 'inset 3px 0 0 var(--dl-accent)' : undefined,
+                                  }}
                                 >
                                   <div className="text-[12.5px] leading-5" style={{ color: 'var(--dl-text)' }}>
                                     {cell?.value || '—'}
                                   </div>
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    {statusBadge(st, cell?.page_number)}
-                                    <span className="text-[11.5px] inline-flex items-center gap-0.5" style={{ color: 'var(--dl-text-muted)' }}>
-                                      查看原文 <ArrowRight className="h-3 w-3" />
-                                    </span>
+                                  <div className="flex items-center gap-1.5">
+                                    {statusBadge(st, cell?.page_number, true)}
                                   </div>
                                 </button>
                               </td>
@@ -1079,7 +1758,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
             <div data-testid="library-query-view" className="space-y-3">
               <form onSubmit={handleQuery} className="flex flex-wrap items-center gap-2">
                 <div
-                  className="dl-interactive flex items-center gap-2 h-[36px] px-3 rounded-lg border flex-1 min-w-[220px]"
+                  className="dl-interactive flex items-center gap-2 h-[36px] px-3 rounded-lg border flex-1 min-w-[200px]"
                   style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
                 >
                   <FileSearch className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />
@@ -1104,8 +1783,33 @@ export const LiteratureLibrary: React.FC<Props> = ({
                 </button>
               </form>
 
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                <span className="dl-tabular">
+                  检索范围：当前项目文献库（共 {stats?.total ?? papers.length} 篇 · 全文 {fulltextCount} 篇）
+                </span>
+                <button
+                  type="button"
+                  data-testid="library-zotero-btn"
+                  disabled={importingZotero}
+                  onClick={() => void handleZotero()}
+                  className="dl-btn dl-btn-ghost dl-btn-sm"
+                  style={{ color: 'var(--dl-text-muted)' }}
+                >
+                  {importingZotero ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  )}
+                  从 Zotero 导入（可选）
+                </button>
+              </div>
+
               {queryNotice && (
-                <div data-testid="library-query-notice" role="status" className="rounded-xl border px-3.5 py-2.5 text-[12.5px] dl-status-warn flex items-start gap-2">
+                <div
+                  data-testid="library-query-notice"
+                  role="status"
+                  className="rounded-xl border px-3.5 py-2.5 text-[12.5px] dl-status-warn flex items-start gap-2"
+                >
                   <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
                   <span>{queryNotice}</span>
                 </div>
@@ -1117,55 +1821,133 @@ export const LiteratureLibrary: React.FC<Props> = ({
                     <Badge size="sm" variant="neutral">
                       {queryResult.mode === 'rcs' ? 'RCS 语境重排' : 'BM25 原文检索'}
                     </Badge>
-                    <span>命中 {queryResult.hits.length} 条证据</span>
-                    {queryResult.warning && <span className="dl-status-warn">{queryResult.warning}</span>}
+                    <span className="dl-tabular">命中 {queryResult.hits.length} 条原文证据</span>
+                    {queryResult.warning && (
+                      <span
+                        data-testid="library-query-warning-badge"
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border text-[12px] dl-status-warn"
+                      >
+                        <AlertTriangle className="h-3 w-3 shrink-0" />
+                        <span>{queryResult.warning}</span>
+                      </span>
+                    )}
                   </div>
-                  {queryResult.synthesis && (
-                    <div className="dl-card rounded-xl px-4 py-3 text-[13px] leading-6" style={{ color: 'var(--dl-text-secondary)' }}>
-                      <div className="text-[12px] font-medium mb-1" style={{ color: 'var(--dl-text-muted)' }}>综合回答</div>
-                      {queryResult.synthesis}
+
+                  {/* Only render synthesized answer when NOT degraded to bm25_only and answer text is non-empty */}
+                  {sanitizedAnswer && (
+                    <div
+                      data-testid="library-query-answer"
+                      className="dl-card rounded-xl px-4 py-3 text-[13px] leading-6 space-y-2.5"
+                      style={{ color: 'var(--dl-text-secondary)' }}
+                    >
+                      <div className="text-[12px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                        综合回答
+                      </div>
+                      <p className="whitespace-pre-wrap" style={{ color: 'var(--dl-text)' }}>
+                        {sanitizedAnswer}
+                      </p>
+                      {queryResult.citations.length > 0 && (
+                        <div
+                          className="pt-2 border-t flex flex-wrap items-center gap-1.5"
+                          style={{ borderColor: 'var(--dl-border-soft)' }}
+                        >
+                          <span className="text-[11.5px] mr-1" style={{ color: 'var(--dl-text-muted)' }}>
+                            溯源引用：
+                          </span>
+                          {queryResult.citations.map((cit) => (
+                            <button
+                              key={`${cit.index}-${cit.paper_id}-${cit.page_number ?? 0}`}
+                              type="button"
+                              data-testid={`library-query-citation-${cit.index}`}
+                              onClick={() => openSource(citationTarget(cit))}
+                              className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] transition hover:bg-[var(--dl-hover)] max-w-[300px]"
+                              style={{
+                                borderColor: 'var(--dl-border)',
+                                backgroundColor: 'var(--dl-subtle)',
+                                color: 'var(--dl-text-secondary)',
+                              }}
+                              title={cit.exact_quote || cit.title || cit.label}
+                            >
+                              <span className="font-mono font-semibold" style={{ color: 'var(--dl-text)' }}>
+                                [{cit.index}]
+                              </span>
+                              <span className="truncate">{cit.title || cit.label}</span>
+                              {cit.page_number ? (
+                                <span className="font-mono shrink-0" style={{ color: 'var(--dl-text-muted)' }}>
+                                  p.{cit.page_number}
+                                </span>
+                              ) : null}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
+
                   {queryResult.hits.length === 0 ? (
-                    <EmptyState compact title="未检索到相关原文证据" description="可尝试更具体的科研问题，或先上传 / 索引全文 PDF。" />
+                    <EmptyState
+                      compact
+                      title="未检索到相关原文证据"
+                      description="可尝试更具体的科研问题，或先上传 / 索引全文 PDF。"
+                    />
                   ) : (
                     <div className="space-y-2">
-                      {queryResult.hits.map((hit, idx) => (
-                        <button
-                          key={`${hit.paper_id}-${hit.page_number || 0}-${idx}`}
-                          type="button"
-                          data-testid={`library-query-hit-${idx}`}
-                          onClick={() => openSource(hitTarget(hit))}
-                          className="dl-card w-full rounded-xl px-3.5 py-2.5 text-left transition hover:border-[var(--dl-border-strong)] space-y-1.5"
-                        >
-                          <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
-                            <span className="font-medium truncate" style={{ color: 'var(--dl-text)' }}>{hit.title}</span>
-                            <span style={{ color: 'var(--dl-text-muted)' }}>{hit.year || '—'}</span>
-                            {hit.page_number ? statusBadge('fulltext', hit.page_number) : statusBadge('abstract')}
-                            {hit.section && (
-                              <span style={{ color: 'var(--dl-text-muted)' }}>{hit.section}</span>
+                      {queryResult.hits.map((hit, idx) => {
+                        const isActiveHit =
+                          source?.paperId === hit.paper_id &&
+                          (source?.pageNumber ?? null) === (hit.page_number ?? null) &&
+                          (source?.exactQuote || '') === (hit.quote || '');
+                        return (
+                          <button
+                            key={`${hit.paper_id}-${hit.page_number || 0}-${idx}`}
+                            type="button"
+                            data-testid={`library-query-hit-${idx}`}
+                            onClick={() => openSource(hitTarget(hit))}
+                            className="dl-card w-full rounded-xl px-3.5 py-3 text-left transition hover:border-[var(--dl-border-strong)] space-y-1.5"
+                            style={{
+                              borderColor: isActiveHit ? 'var(--dl-accent)' : undefined,
+                              backgroundColor: isActiveHit ? 'var(--dl-accent-soft)' : undefined,
+                            }}
+                          >
+                            <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                              <span className="font-medium truncate max-w-[520px]" style={{ color: 'var(--dl-text)' }}>
+                                {hit.title}
+                              </span>
+                              <span className="dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
+                                {hit.year || '—'}
+                              </span>
+                              {hit.page_number ? statusBadge('fulltext', hit.page_number, true) : statusBadge('abstract', undefined, true)}
+                              {hit.section && (
+                                <span className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                  {hit.section}
+                                </span>
+                              )}
+                              <span
+                                className="ml-auto text-[11.5px] inline-flex items-center gap-0.5 shrink-0"
+                                style={{ color: 'var(--dl-text-muted)' }}
+                              >
+                                定位原文 <ArrowRight className="h-3 w-3" />
+                              </span>
+                            </div>
+                            <p className="text-[12.5px] leading-5" style={{ color: 'var(--dl-text-secondary)' }}>
+                              {hit.rcs_summary || hit.quote}
+                            </p>
+                            {hit.rcs_summary && hit.quote && (
+                              <blockquote
+                                className="pl-2.5 border-l text-[12px] leading-5"
+                                style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text-muted)' }}
+                              >
+                                {hit.quote}
+                              </blockquote>
                             )}
-                            <span className="ml-auto text-[11.5px] inline-flex items-center gap-0.5" style={{ color: 'var(--dl-text-muted)' }}>
-                              定位原文 <ArrowRight className="h-3 w-3" />
-                            </span>
-                          </div>
-                          <p className="text-[12.5px] leading-5" style={{ color: 'var(--dl-text-secondary)' }}>
-                            {hit.rcs_summary || hit.quote}
-                          </p>
-                          {hit.rcs_summary && hit.quote && (
-                            <blockquote
-                              className="pl-2.5 border-l text-[12px] leading-5"
-                              style={{ borderColor: 'var(--dl-border-strong)', color: 'var(--dl-text-muted)' }}
-                            >
-                              {hit.quote}
-                            </blockquote>
-                          )}
-                        </button>
-                      ))}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
               )}
+
               {!queryResult && !queryNotice && (
                 <EmptyState
                   title="向项目文献库提问"
@@ -1183,7 +1965,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
               hasModelKey={hasModelKey}
               hypothesisReady={hypothesisReady}
               precedentReady={precedentReady}
-              onOpenSource={openSource}
+              onOpenSource={(t) => openSource(t, null)}
               onGoToPapers={() => setSubView('papers')}
               onStartConversationWithPrompt={onStartConversationWithPrompt}
               onOpenSettings={onOpenSettings}
@@ -1198,14 +1980,14 @@ export const LiteratureLibrary: React.FC<Props> = ({
         <>
           <div
             aria-hidden="true"
-            onClick={() => setSource(null)}
+            onClick={closeSource}
             className="md:hidden fixed inset-0 z-30 bg-black/30"
           />
           <aside
             data-testid="library-source-drawer"
             aria-label="原文页码溯源阅读器"
             className="dl-floating-pane fixed inset-y-0 right-0 z-40 w-full max-w-[92vw] md:static md:inset-auto md:z-auto md:max-w-none h-full shrink-0 flex flex-col border-l overflow-hidden dl-slide-right"
-            style={{ width: 'min(520px, 46vw)' }}
+            style={{ width: 'min(400px, 34vw)' }}
           >
             <div className="shrink-0 px-4 py-3 border-b space-y-2" style={{ borderColor: 'var(--dl-border-soft)' }}>
               <div className="flex items-start gap-2">
@@ -1217,7 +1999,11 @@ export const LiteratureLibrary: React.FC<Props> = ({
                     <span>{source.year || '年份未收录'}</span>
                     {source.doi && <span className="truncate">{source.doi}</span>}
                     {sourcePage && (
-                      <span data-testid="source-drawer-page" className="font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                      <span
+                        data-testid="source-drawer-page"
+                        className="font-medium"
+                        style={{ color: 'var(--dl-text-secondary)' }}
+                      >
                         第 {sourcePage} 页
                       </span>
                     )}
@@ -1227,7 +2013,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
                   type="button"
                   aria-label="关闭原文溯源阅读器"
                   data-testid="source-drawer-close"
-                  onClick={() => setSource(null)}
+                  onClick={closeSource}
                   className="p-1 rounded hover:bg-[var(--dl-hover)] shrink-0"
                   style={{ color: 'var(--dl-text-muted)' }}
                 >
@@ -1236,10 +2022,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <span data-testid="source-drawer-status">
-                  {statusBadge(
-                    sourceStatus,
-                    sourceStatus === 'unverified' ? undefined : sourcePage,
-                  )}
+                  {statusBadge(sourceStatus, sourceStatus === 'unverified' ? undefined : sourcePage)}
                 </span>
                 {hasLocalPdf(sourcePaper || ({} as LibraryPaper)) && (
                   <button
@@ -1256,7 +2039,10 @@ export const LiteratureLibrary: React.FC<Props> = ({
             </div>
 
             <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-3">
-              <div className="flex items-center gap-1.5 text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+              <div
+                className="flex items-center gap-1.5 text-[12px] font-medium"
+                style={{ color: 'var(--dl-text-secondary)' }}
+              >
                 <Lightbulb className="h-3.5 w-3.5" />
                 {pdfView ? 'PDF 原页视图' : '原文高亮摘录'}
               </div>
@@ -1275,14 +2061,23 @@ export const LiteratureLibrary: React.FC<Props> = ({
                     <div
                       data-testid="source-drawer-quote"
                       className="rounded-lg px-3 py-2.5 border text-[12.5px] leading-6"
-                      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+                      style={{
+                        borderColor: 'var(--dl-border)',
+                        backgroundColor: 'var(--dl-subtle)',
+                        color: 'var(--dl-text-secondary)',
+                      }}
                     >
-                      <div className="text-[11.5px] mb-1" style={{ color: 'var(--dl-text-muted)' }}>核验原句</div>
+                      <div className="text-[11.5px] mb-1" style={{ color: 'var(--dl-text-muted)' }}>
+                        核验原句
+                      </div>
                       {source.exactQuote}
                     </div>
                   )}
                   {sourceLoading ? (
-                    <div className="py-10 flex items-center justify-center gap-2 text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                    <div
+                      className="py-10 flex items-center justify-center gap-2 text-[12.5px]"
+                      style={{ color: 'var(--dl-text-muted)' }}
+                    >
                       <Loader2 className="h-4 w-4 animate-spin" /> 正在读取原文分块…
                     </div>
                   ) : sourceChunks.length > 0 ? (
@@ -1293,12 +2088,18 @@ export const LiteratureLibrary: React.FC<Props> = ({
                           className="rounded-lg border px-3 py-2.5 space-y-1.5"
                           style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-card)' }}
                         >
-                          <div className="flex flex-wrap items-center gap-2 text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                          <div
+                            className="flex flex-wrap items-center gap-2 text-[11.5px]"
+                            style={{ color: 'var(--dl-text-muted)' }}
+                          >
                             <span>第 {chunk.page_number} 页</span>
                             {chunk.section && <span>· {chunk.section}</span>}
                             {chunk.source_scope && <span>· {chunk.source_scope}</span>}
                           </div>
-                          <p className="text-[12.5px] leading-6 whitespace-pre-wrap" style={{ color: 'var(--dl-text-secondary)' }}>
+                          <p
+                            className="text-[12.5px] leading-6 whitespace-pre-wrap"
+                            style={{ color: 'var(--dl-text-secondary)' }}
+                          >
                             {highlightParts(chunk.text, source.exactQuote || '').map((part, pidx) =>
                               part.hit ? (
                                 <mark
@@ -1321,11 +2122,15 @@ export const LiteratureLibrary: React.FC<Props> = ({
                     <EmptyState
                       compact
                       title="暂无原文分块"
-                      description={sourceNotice || '该文献尚未索引全文分块；可在文献列表中拉取全文，或切换 PDF 原页视图。'}
+                      description={
+                        sourceNotice || '该文献尚未索引全文分块；可在文献列表中拉取全文，或切换 PDF 原页视图。'
+                      }
                     />
                   )}
                   {sourceNotice && sourceChunks.length > 0 && (
-                    <p className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>{sourceNotice}</p>
+                    <p className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
+                      {sourceNotice}
+                    </p>
                   )}
                 </>
               )}
