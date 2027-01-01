@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Atom,
   Box,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Code2,
@@ -14,6 +15,7 @@ import {
   FileText,
   Folder,
   FolderArchive,
+  FolderOpen,
   GitCompare,
   Image as ImageIcon,
   Layers,
@@ -198,6 +200,76 @@ const SequencePreview: React.FC<{ content: string }> = ({ content }) => {
   );
 };
 
+interface FileTreeNode {
+  name: string;
+  path: string;
+  isDir: boolean;
+  item?: WorkspaceFileItem;
+  children: FileTreeNode[];
+}
+
+function buildWorkspaceFileTree(items: WorkspaceFileItem[]): FileTreeNode[] {
+  const root: FileTreeNode[] = [];
+  const dirMap = new Map<string, FileTreeNode>();
+
+  const ensureDir = (dirPath: string): FileTreeNode => {
+    const existing = dirMap.get(dirPath);
+    if (existing) return existing;
+    const parts = dirPath.split('/');
+    const name = parts[parts.length - 1] || dirPath;
+    const node: FileTreeNode = { name, path: dirPath, isDir: true, children: [] };
+    dirMap.set(dirPath, node);
+    if (parts.length > 1) {
+      const parent = ensureDir(parts.slice(0, -1).join('/'));
+      if (!parent.children.some((c) => c.path === node.path)) {
+        parent.children.push(node);
+      }
+    } else if (!root.some((c) => c.path === node.path)) {
+      root.push(node);
+    }
+    return node;
+  };
+
+  for (const item of items) {
+    const norm = item.path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!norm) continue;
+    const parts = norm.split('/');
+    const baseName = parts[parts.length - 1] || item.name || norm;
+    if (item.is_dir) {
+      const dirNode = ensureDir(norm);
+      dirNode.item = item;
+      continue;
+    }
+    const fileNode: FileTreeNode = {
+      name: baseName,
+      path: item.path,
+      isDir: false,
+      item,
+      children: [],
+    };
+    if (parts.length > 1) {
+      const parent = ensureDir(parts.slice(0, -1).join('/'));
+      if (!parent.children.some((c) => c.path === fileNode.path)) {
+        parent.children.push(fileNode);
+      }
+    } else if (!root.some((c) => c.path === fileNode.path)) {
+      root.push(fileNode);
+    }
+  }
+
+  const sortNodes = (nodes: FileTreeNode[]) => {
+    nodes.sort((a, b) => {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+    });
+    for (const n of nodes) {
+      if (n.children.length > 0) sortNodes(n.children);
+    }
+  };
+  sortNodes(root);
+  return root;
+}
+
 export const SplitFileWorkbench: React.FC<Props> = ({
   conversationId,
   selectedPath,
@@ -219,7 +291,9 @@ export const SplitFileWorkbench: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
-  const [showTree, setShowTree] = useState(false);
+  // Default collapse file tree when opening a specific file so wide CSVs/reports aren't squeezed
+  const [showTree, setShowTree] = useState(!selectedPath);
+  const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
   const treePrefRef = useRef<'auto' | 'open' | 'closed'>('auto');
   const [activeTab, setActiveTab] = useState<'preview' | 'changes' | 'terminal'>(initialTab);
   const [changes, setChanges] = useState<WorkspaceChangesResponse | null>(null);
@@ -227,6 +301,28 @@ export const SplitFileWorkbench: React.FC<Props> = ({
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
+
+  const fileTree = useMemo(() => buildWorkspaceFileTree(files), [files]);
+
+  // Auto-collapse file tree when opening a specific file from chat (unless user explicitly pinned it)
+  useEffect(() => {
+    if (selectedPath) {
+      if (treePrefRef.current === 'auto') {
+        setShowTree(false);
+      }
+      const parts = selectedPath.replace(/\\/g, '/').split('/');
+      if (parts.length > 1) {
+        setCollapsedDirs((prev) => {
+          const next = { ...prev };
+          for (let i = 1; i < parts.length; i++) {
+            const ancestor = parts.slice(0, i).join('/');
+            if (next[ancestor]) delete next[ancestor];
+          }
+          return next;
+        });
+      }
+    }
+  }, [selectedPath]);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -274,7 +370,7 @@ export const SplitFileWorkbench: React.FC<Props> = ({
       setFiles(res.items);
       setCwd(res.cwd);
       if (treePrefRef.current === 'auto') {
-        setShowTree(res.items.length > 0);
+        setShowTree(!selectedPath && res.items.length > 0);
       }
     } catch {
       // ignore
@@ -406,7 +502,7 @@ export const SplitFileWorkbench: React.FC<Props> = ({
   };
 
   const iconFor = (item: WorkspaceFileItem) => {
-    if (item.is_dir) return <Folder className="h-3.5 w-3.5 text-amber-500 shrink-0" />;
+    if (item.is_dir) return <Folder className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-warn)' }} />;
     if (item.preview_kind === 'molecule') return <Atom className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-ok)' }} />;
     if (item.preview_kind === 'volume') return <Layers className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-info)' }} />;
     if (item.preview_kind === 'mesh') return <Box className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />;
@@ -419,6 +515,86 @@ export const SplitFileWorkbench: React.FC<Props> = ({
       return <FileCode2 className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />;
     return <FileText className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />;
   };
+
+  const renderTreeNodes = (nodes: FileTreeNode[], depth = 0): React.ReactNode =>
+    nodes.map((node) => {
+      if (node.isDir) {
+        const isCollapsed = Boolean(collapsedDirs[node.path]);
+        return (
+          <div key={`dir:${node.path}`}>
+            <button
+              type="button"
+              onClick={() =>
+                setCollapsedDirs((prev) => ({ ...prev, [node.path]: !prev[node.path] }))
+              }
+              title={node.path}
+              aria-expanded={!isCollapsed}
+              style={{
+                paddingLeft: `${6 + depth * 12}px`,
+                color: 'var(--dl-text-secondary)',
+              }}
+              className="w-full flex items-center gap-1 pr-2 h-[27px] rounded-md text-[12.5px] text-left dl-interactive hover:bg-[var(--dl-hover)]"
+            >
+              {isCollapsed ? (
+                <ChevronRight className="h-3 w-3 shrink-0 opacity-70" />
+              ) : (
+                <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+              )}
+              {isCollapsed ? (
+                <Folder className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-warn)' }} />
+              ) : (
+                <FolderOpen className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-status-warn)' }} />
+              )}
+              <span className="truncate font-medium">{node.name}</span>
+            </button>
+            {!isCollapsed && node.children.length > 0 && (
+              <div className="space-y-px">{renderTreeNodes(node.children, depth + 1)}</div>
+            )}
+          </div>
+        );
+      }
+      const item = node.item;
+      const isSelected = selectedPath === node.path;
+      return (
+        <div
+          key={`file:${node.path}`}
+          title={node.path}
+          className="group flex items-center justify-between rounded-md h-[27px] pr-1.5 text-[12.5px] cursor-pointer dl-interactive hover:bg-[var(--dl-hover)]"
+          style={{
+            paddingLeft: `${18 + depth * 12}px`,
+            background: isSelected ? 'var(--dl-sel)' : undefined,
+            color: isSelected ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
+            fontWeight: isSelected ? 500 : 400,
+          }}
+          onClick={() => onSelectPath(node.path)}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            {item ? iconFor(item) : <FileText className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--dl-text-muted)' }} />}
+            <span className="truncate">{node.name}</span>
+          </div>
+          <IconButton
+            size="xs"
+            danger
+            label={`删除 ${node.path}`}
+            className="dl-hover-reveal"
+            icon={<Trash2 className="h-3 w-3" />}
+            onClick={async (e) => {
+              e.stopPropagation();
+              const ok = await confirm({
+                title: `删除文件 ${node.path}？`,
+                description: '删除后无法从工作区直接恢复。',
+                confirmLabel: '确认删除',
+                danger: true,
+              });
+              if (!ok) return;
+              await api.deleteFile(conversationId, node.path);
+              if (selectedPath === node.path) onSelectPath(null);
+              loadTree();
+            }}
+          />
+        </div>
+      );
+    });
 
   return (
     <div className="h-full flex flex-col" style={{ background: 'var(--dl-bg)' }}>
@@ -551,51 +727,16 @@ export const SplitFileWorkbench: React.FC<Props> = ({
             >
               工作区文件
             </div>
-            <div className="flex-1 overflow-y-auto p-1.5 space-y-px">
-              {files.length === 0 ? (
+            <div
+              className="flex-1 overflow-y-auto p-1.5 space-y-px"
+              data-testid="workbench-file-tree"
+            >
+              {fileTree.length === 0 ? (
                 <div className="text-[12px] py-6 px-2 text-center" style={{ color: 'var(--dl-text-muted)' }}>
                   暂无文件
                 </div>
               ) : (
-                files.map((item) => (
-                  <div
-                    key={item.path}
-                    className="group flex items-center justify-between rounded-md h-[28px] px-2 text-[12.5px] cursor-pointer dl-interactive hover:bg-[var(--dl-hover)]"
-                    style={{
-                      background: selectedPath === item.path ? 'var(--dl-sel)' : undefined,
-                      color: selectedPath === item.path ? 'var(--dl-text)' : 'var(--dl-text-secondary)',
-                      fontWeight: selectedPath === item.path ? 500 : 400,
-                    }}
-                    onClick={() => !item.is_dir && onSelectPath(item.path)}
-                  >
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {iconFor(item)}
-                      <span className="truncate">{item.path}</span>
-                    </div>
-                    {!item.is_dir && (
-                      <IconButton
-                        size="xs"
-                        danger
-                        label={`删除 ${item.path}`}
-                        className="dl-hover-reveal"
-                        icon={<Trash2 className="h-3 w-3" />}
-                        onClick={async (e) => {
-                          e.stopPropagation();
-                          const ok = await confirm({
-                            title: `删除文件 ${item.path}？`,
-                            description: '删除后无法从工作区直接恢复。',
-                            confirmLabel: '确认删除',
-                            danger: true,
-                          });
-                          if (!ok) return;
-                          await api.deleteFile(conversationId, item.path);
-                          if (selectedPath === item.path) onSelectPath(null);
-                          loadTree();
-                        }}
-                      />
-                    )}
-                  </div>
-                ))
+                renderTreeNodes(fileTree)
               )}
             </div>
           </div>

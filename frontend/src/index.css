@@ -4,6 +4,7 @@
 :root {
   --dl-base-font: 14.5px;
   --dl-reading-max-w: 820px;
+  --dl-proof-overlay: rgb(0 0 0 / 35%);
 
   /* Neutral light canvas & hairline-first surface hierarchy */
   --dl-canvas: #efeff3;
@@ -37,10 +38,20 @@
   --dl-hairline-inset: 14px;
   --dl-settings-max-w: 880px;
 
-  /* Code surface: borderless soft wash */
+  /* Code surface: borderless soft wash + opaque solid surface for scroll edge fades */
   --dl-code-bg: rgba(28, 28, 33, 0.035);
+  --dl-code-surface: #f7f7f9;
   --dl-code-inline-bg: rgba(28, 28, 33, 0.06);
   --dl-scrollbar: #b9b9c2;
+
+  /* Lightweight academic code syntax palette (light) */
+  --dl-syn-kw: #0f5c8a;
+  --dl-syn-str: #0f766e;
+  --dl-syn-num: #b45309;
+  --dl-syn-fn: #155e75;
+  --dl-syn-type: #9a3412;
+  --dl-syn-comment: #6e6e78;
+  --dl-syn-op: #52525b;
 
   /* Semantic status palette (light default) */
   --dl-status-ok: #047857;
@@ -92,8 +103,18 @@
   --dl-focus-ring: rgba(237, 237, 241, 0.28);
 
   --dl-code-bg: rgba(237, 237, 241, 0.05);
+  --dl-code-surface: #232328;
   --dl-code-inline-bg: rgba(237, 237, 241, 0.085);
   --dl-scrollbar: #56565f;
+
+  /* Lightweight academic code syntax palette (dark) */
+  --dl-syn-kw: #7dd3fc;
+  --dl-syn-str: #6ee7b7;
+  --dl-syn-num: #fcd34d;
+  --dl-syn-fn: #93c5fd;
+  --dl-syn-type: #fdba74;
+  --dl-syn-comment: #8b8b94;
+  --dl-syn-op: #a1a1aa;
 
   --dl-status-ok: #6ee7b7;
   --dl-status-ok-bg: rgba(16, 185, 129, 0.12);
@@ -312,8 +333,6 @@ html.light {
   --color-teal-300: #0d9488;
   --color-teal-400: #0d9488;
   --color-teal-950: #e6fffa;
-  --color-indigo-300: #4338ca;
-  --color-indigo-950: #eef2ff;
   --color-amber-200: #92400e;
   --color-amber-300: #b45309;
   --color-amber-950: #fef3c7;
@@ -321,7 +340,6 @@ html.light {
   --color-emerald-300: #047857;
   --color-emerald-400: #059669;
   --color-emerald-950: #ecfdf5;
-  --color-violet-300: #6d28d9;
   --color-rose-300: #be123c;
   --color-rose-950: #fff1f2;
 }
@@ -812,7 +830,10 @@ html.light .bg-amber-300 {
 }
 .research-prose code {
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.875em;
+  font-size: max(11.5px, 0.875em);
+}
+.research-prose pre > code {
+  font-size: max(13px, 1em);
 }
 .research-prose :not(pre) > code {
   background: var(--dl-code-inline-bg);
@@ -827,23 +848,198 @@ html.light .bg-amber-300 {
   width: 100%;
   border-collapse: collapse;
   margin: 0.95rem 0;
-  font-size: 0.86rem;
+  font-size: 0.845rem;
   font-variant-numeric: tabular-nums;
+}
+.research-prose .dl-md-table-wrap {
+  position: relative;
+  margin: 0.95rem 0;
+  border: 1px solid var(--dl-border);
+  border-radius: 10px;
+  background-color: var(--dl-card);
+  overflow: hidden;
+}
+.research-prose .dl-md-table-scroll {
+  overflow-x: auto;
+  width: 100%;
+}
+.research-prose .dl-md-table-scroll table {
+  display: table;
+  overflow-x: visible;
+  width: 100%;
+  margin: 0;
+}
+.research-prose .dl-md-table-fade {
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 36px;
+  background: linear-gradient(to left, var(--dl-card) 22%, transparent);
+  transition: opacity 0.14s ease;
+  opacity: 0;
+}
+.research-prose .dl-md-table-toolbar {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--dl-border);
+  background-color: var(--dl-card);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.research-prose .dl-md-table-wrap:hover .dl-md-table-toolbar,
+.research-prose .dl-md-table-wrap:focus-within .dl-md-table-toolbar {
+  opacity: 1;
 }
 .research-prose th,
 .research-prose td {
-  white-space: nowrap;
   border-bottom: 1px solid var(--dl-border-soft);
   padding: 0.5rem 0.72rem;
   text-align: left;
+  vertical-align: top;
 }
 .research-prose th {
   border-bottom: 1px solid var(--dl-border-strong);
+  background-color: var(--dl-subtle);
+  font-size: 0.78rem;
   font-weight: 600;
   color: var(--dl-text);
+  line-height: 1.4;
+}
+.research-prose td {
+  white-space: normal;
+  line-height: 1.55;
+  color: var(--dl-text);
+}
+.research-prose .dl-cell-nowrap,
+.research-prose .dl-cell-numeric {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.research-prose .dl-cell-prose {
+  white-space: normal;
+  min-width: 132px;
+  max-width: 310px;
+  word-break: break-word;
+}
+.research-prose table.dl-table-dense th,
+.research-prose table.dl-table-dense td {
+  padding: 0.44rem 0.58rem;
+  font-size: 0.815rem;
+}
+.research-prose table.dl-table-dense .dl-cell-prose {
+  min-width: 112px;
+  max-width: 240px;
 }
 .research-prose tr:last-child td {
   border-bottom: none;
+}
+
+/* Lightweight code syntax highlighting tokens */
+.dl-tok-kw {
+  color: var(--dl-syn-kw);
+  font-weight: 500;
+}
+.dl-tok-str {
+  color: var(--dl-syn-str);
+}
+.dl-tok-num {
+  color: var(--dl-syn-num);
+}
+.dl-tok-fn {
+  color: var(--dl-syn-fn);
+}
+.dl-tok-type {
+  color: var(--dl-syn-type);
+}
+.dl-tok-comment {
+  color: var(--dl-syn-comment);
+  font-style: italic;
+}
+.dl-tok-op {
+  color: var(--dl-syn-op);
+}
+
+/* Inline interactive citation proof badges */
+.dl-cite-badge {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: baseline;
+  margin: 0 2px;
+  padding: 0 5px;
+  min-height: 18px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  background-color: var(--dl-subtle);
+  color: var(--dl-text-secondary);
+  border: 1px solid var(--dl-border);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.dl-cite-badge:hover,
+.dl-cite-badge:focus-visible {
+  background-color: var(--dl-sel);
+  border-color: var(--dl-border-strong);
+  color: var(--dl-text);
+}
+.dl-cite-badge-ev {
+  background-color: var(--dl-status-info-bg);
+  border-color: var(--dl-status-info-border);
+  color: var(--dl-status-info);
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.dl-cite-badge-ev:hover,
+.dl-cite-badge-ev:focus-visible {
+  background-color: var(--dl-status-info-bg);
+  border-color: var(--dl-status-info);
+  color: var(--dl-status-info);
+}
+
+/* Restrained single-pixel streaming breathing cursor & skeleton pulse */
+@keyframes dlCursorPulse {
+  0%, 100% {
+    opacity: 0.92;
+  }
+  50% {
+    opacity: 0.18;
+  }
+}
+.dl-stream-cursor {
+  display: inline-block;
+  width: 1px;
+  height: 0.96em;
+  margin-left: 2px;
+  vertical-align: -0.12em;
+  border-radius: 1px;
+  background-color: var(--dl-accent);
+  animation: dlCursorPulse 1.05s ease-in-out infinite;
+}
+
+@keyframes dlSkeletonPulse {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 0.34;
+  }
+}
+.dl-skeleton-line {
+  border-radius: 6px;
+  background-color: var(--dl-subtle);
+  animation: dlSkeletonPulse 1.4s ease-in-out infinite;
 }
 .research-prose blockquote {
   border-left: 2px solid var(--dl-border-strong);
