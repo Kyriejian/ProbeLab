@@ -889,14 +889,17 @@ def main() -> int:
             has_gen_btn = page.locator('[data-testid="hypothesis-generate-btn"]').is_visible()
             if has_gen_btn:
                 page.locator('[data-testid="hypothesis-generate-btn"]').click()
-                page.wait_for_timeout(180)
+                try:
+                    page.locator('[data-testid="gaps-notice"]').first.wait_for(state="visible", timeout=5000)
+                except Exception:
+                    page.wait_for_timeout(300)
             gaps_notice = page.locator('[data-testid="gaps-notice"]')
             gaps_notice_ok = gaps_notice.count() > 0 and gaps_notice.first.is_visible()
             gaps_notice_txt = gaps_notice.first.inner_text() if gaps_notice_ok else ""
             if has_prec_input and has_prec_btn:
                 page.locator('[data-testid="precedent-idea-input"]').fill("二维氮化碳单原子界面光催化产氢原位表征")
                 page.locator('[data-testid="precedent-check-btn"]').click()
-                page.wait_for_timeout(180)
+                page.wait_for_timeout(260)
             gaps_text = gaps_view.inner_text() or ""
             forbidden_rating_token = chr(69) + "lo"
             has_forbidden_rating = forbidden_rating_token.lower() in gaps_text.lower()
@@ -909,7 +912,7 @@ def main() -> int:
                 and has_gen_form
                 and has_gen_btn
                 and gaps_notice_ok
-                and any(k in gaps_notice_txt for k in ("后端", "模型", "接口"))
+                and any(k in gaps_notice_txt for k in ("文献库为空", "模型", "后端", "接口"))
                 and not has_forbidden_rating
                 and not native_dialogs_triggered
                 and not console_errors

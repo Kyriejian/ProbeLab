@@ -4496,6 +4496,8 @@ def list_literature_matrices(project_id: str, limit: int = 50) -> list[dict[str,
 
 _HYPOTHESIS_STATUSES = {
     "draft",
+    "verified",
+    "selected",
     "shortlisted",
     "reviewing",
     "approved",
@@ -4548,11 +4550,33 @@ def _precedent_check_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
         return None
     item = dict(row)
     queries = _decode_json(item.pop("queries_json", "[]") or "[]", [])
-    item["queries"] = queries if isinstance(queries, list) else []
+    queries_list = queries if isinstance(queries, list) else []
+    item["queries"] = queries_list
+    item["queries_used"] = list(queries_list)
     precedents = _decode_json(item.pop("precedents_json", "[]") or "[]", [])
     item["precedents"] = precedents if isinstance(precedents, list) else []
-    summary = _decode_json(item.pop("summary_json", "{}") or "{}", {})
-    item["summary"] = summary if isinstance(summary, dict) else {}
+    raw_summary = _decode_json(item.pop("summary_json", "{}") or "{}", {})
+    if isinstance(raw_summary, str):
+        summary_meta: dict[str, Any] = {"text": raw_summary}
+    elif isinstance(raw_summary, dict):
+        summary_meta = dict(raw_summary)
+    else:
+        summary_meta = {}
+    item["summary"] = str(summary_meta.get("text") or "").strip()
+    item["summary_meta"] = summary_meta
+    item["differentiation_advice"] = str(summary_meta.get("differentiation_advice") or "").strip()
+    sources_checked = summary_meta.get("sources_checked")
+    item["sources_checked"] = sources_checked if isinstance(sources_checked, list) else []
+    local_only = bool(summary_meta.get("local_only") or summary_meta.get("privacy_blocked"))
+    item["local_only"] = local_only
+    item["privacy_blocked"] = local_only
+    warnings = summary_meta.get("warnings")
+    item["warnings"] = warnings if isinstance(warnings, list) else []
+    errors = summary_meta.get("errors")
+    item["errors"] = errors if isinstance(errors, (dict, list)) else {}
+    decomposed_facets = summary_meta.get("decomposed_facets")
+    item["decomposed_facets"] = decomposed_facets if isinstance(decomposed_facets, (dict, list)) else {}
+    item["confidence"] = summary_meta.get("confidence")
     return item
 
 
@@ -4766,6 +4790,51 @@ def save_precedent_check(
         raise ValueError("反查新内容 idea_text 不能为空。")
     cid = str(payload.get("id") or f"pc_{uuid.uuid4().hex[:12]}").strip()
     now = _now()
+
+    raw_queries = payload.get("queries_used")
+    if raw_queries is None:
+        raw_queries = payload.get("queries", payload.get("queries_json", []))
+
+    raw_summary = payload.get("summary", payload.get("summary_json", {}))
+    summary_envelope: dict[str, Any] = {}
+    if isinstance(payload.get("summary_meta"), dict):
+        summary_envelope.update(payload["summary_meta"])
+    if isinstance(raw_summary, dict):
+        summary_envelope.update(raw_summary)
+    elif isinstance(raw_summary, str):
+        trimmed_summary = raw_summary.strip()
+        if trimmed_summary.startswith("{"):
+            try:
+                parsed_sum = json.loads(trimmed_summary)
+                if isinstance(parsed_sum, dict):
+                    summary_envelope.update(parsed_sum)
+                else:
+                    summary_envelope["text"] = trimmed_summary
+            except (TypeError, ValueError):
+                summary_envelope["text"] = trimmed_summary
+        else:
+            summary_envelope["text"] = trimmed_summary
+
+    if "differentiation_advice" in payload and payload["differentiation_advice"] is not None:
+        summary_envelope["differentiation_advice"] = str(payload["differentiation_advice"]).strip()
+    if "sources_checked" in payload and isinstance(payload["sources_checked"], list):
+        summary_envelope["sources_checked"] = payload["sources_checked"]
+    if "local_only" in payload or "privacy_blocked" in payload:
+        is_local = bool(payload.get("local_only") or payload.get("privacy_blocked"))
+        summary_envelope["local_only"] = is_local
+        summary_envelope["privacy_blocked"] = is_local
+    if "warnings" in payload and isinstance(payload["warnings"], list):
+        summary_envelope["warnings"] = payload["warnings"]
+    if "errors" in payload and isinstance(payload["errors"], (dict, list)):
+        summary_envelope["errors"] = payload["errors"]
+    if "decomposed_facets" in payload and isinstance(payload["decomposed_facets"], (dict, list)):
+        summary_envelope["decomposed_facets"] = payload["decomposed_facets"]
+    if "confidence" in payload:
+        summary_envelope["confidence"] = payload["confidence"]
+    if "total_checked" not in summary_envelope:
+        raw_precs = payload.get("precedents", payload.get("precedents_json", []))
+        summary_envelope["total_checked"] = len(raw_precs) if isinstance(raw_precs, list) else 0
+
     with get_conn() as conn:
         conn.execute(
             """
@@ -4782,9 +4851,9 @@ def save_precedent_check(
                 str(payload.get("title") or "").strip()[:300],
                 str(payload.get("novelty_verdict") or "unchecked").strip()[:64] or "unchecked",
                 str(payload.get("verdict_label") or "").strip()[:200],
-                _json_list(payload.get("queries", payload.get("queries_json", []))),
+                _json_list(raw_queries),
                 _json_list(payload.get("precedents", payload.get("precedents_json", []))),
-                _json_object(payload.get("summary", payload.get("summary_json", {}))),
+                _json_object(summary_envelope),
                 str(payload.get("mode") or "deterministic_retrieval").strip()[:80] or "deterministic_retrieval",
                 now,
             ),

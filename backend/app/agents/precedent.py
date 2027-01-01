@@ -585,6 +585,7 @@ async def extract_research_gaps(
     paper_ids: list[str] | None = None,
     max_gaps: int = 6,
     llm_fn: Callable[[str], Any] | None = None,
+    use_llm: bool = True,
 ) -> dict[str, Any]:
     """Extract evidence-anchored research gaps grounded strictly in the project literature library."""
     cap = max(1, min(12, int(max_gaps or 6)))
@@ -609,7 +610,7 @@ async def extract_research_gaps(
     matrix_limitations = _collect_matrix_limitations(project_id, papers_by_id)
 
     active_llm = llm_fn
-    if active_llm is None and _has_configured_model():
+    if active_llm is None and use_llm and _has_configured_model():
         active_llm = lambda prompt: _configured_llm(
             project_id,
             prompt,
@@ -1294,6 +1295,10 @@ def _merge_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if item.get("source_origin") == "library" and existing.get("source_origin") != "library":
                 existing["source_origin"] = "library"
                 existing["paper_id"] = item["paper_id"]
+                if item.get("page_number") is not None:
+                    existing["page_number"] = item.get("page_number")
+                if item.get("exact_quote"):
+                    existing["exact_quote"] = item.get("exact_quote")
             if doi and not existing.get("doi"):
                 existing["doi"] = doi
                 by_doi[doi] = existing
@@ -1327,6 +1332,8 @@ def _merge_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "sources": _dedupe_preserve(list(item.get("sources") or [])),
                 "abstract": _clean_text(item.get("abstract")),
                 "chunk_snippets": _dedupe_preserve(list(item.get("chunk_snippets") or []))[:4],
+                "page_number": item.get("page_number"),
+                "exact_quote": _clean_text(item.get("exact_quote")),
             }
             merged.append(record)
             if doi:
@@ -1431,6 +1438,7 @@ async def check_precedent(
     llm_fn: Callable[[str], Any] | None = None,
     hypothesis_id: str = "",
     executor: Any | None = None,
+    use_llm: bool = True,
 ) -> dict[str, Any]:
     """FutureHouse Owl-style mandatory precedent search and novelty collision check."""
     idea_clean = _clean_text(idea_text)
@@ -1455,7 +1463,7 @@ async def check_precedent(
     errors: dict[str, str] = {}
 
     active_llm = llm_fn
-    if active_llm is None and _has_configured_model():
+    if active_llm is None and use_llm and _has_configured_model():
         active_llm = lambda prompt: _configured_llm(
             project_id,
             prompt,
@@ -1503,15 +1511,22 @@ async def check_precedent(
     library_candidates: list[dict[str, Any]] = []
     library_papers = storage.list_project_papers(project_id, limit=500)
     chunk_hits_by_paper: dict[str, list[str]] = {}
+    top_chunk_loc_by_paper: dict[str, tuple[int | None, str]] = {}
     for chunk_query in _dedupe_preserve([f"{title_clean} {idea_clean}", *queries_used[:2]]):
         for hit in storage.search_paper_chunks(project_id, chunk_query, limit=25):
             pid = str(hit.get("paper_id") or "")
             if pid:
-                chunk_hits_by_paper.setdefault(pid, []).append(_clean_text(hit.get("text"))[:420])
+                snippet_txt = _clean_text(hit.get("text"))[:420]
+                chunk_hits_by_paper.setdefault(pid, []).append(snippet_txt)
+                if pid not in top_chunk_loc_by_paper and snippet_txt:
+                    raw_pg = hit.get("page_number")
+                    pg = int(raw_pg) if raw_pg not in (None, "") else None
+                    top_chunk_loc_by_paper[pid] = (pg, snippet_txt[:240])
 
     for paper in library_papers:
         pid = paper["id"]
         doi = _normalize_doi(paper.get("doi"))
+        top_pg, top_quote = top_chunk_loc_by_paper.get(pid, (None, ""))
         library_candidates.append(
             {
                 "paper_id": pid,
@@ -1525,6 +1540,8 @@ async def check_precedent(
                 "sources": ["library"],
                 "abstract": paper.get("abstract") or "",
                 "chunk_snippets": chunk_hits_by_paper.get(pid, []),
+                "page_number": top_pg,
+                "exact_quote": top_quote,
             }
         )
 
@@ -1642,23 +1659,26 @@ async def check_precedent(
         snippet = item.get("abstract") or (
             item["chunk_snippets"][0] if item.get("chunk_snippets") else ""
         )
-        precedents.append(
-            {
-                "paper_id": item["paper_id"],
-                "title": item["title"],
-                "authors": item["authors"],
-                "year": item["year"],
-                "venue": item["venue"],
-                "doi": item["doi"],
-                "url": item["url"],
-                "source_origin": item["source_origin"],
-                "sources": item["sources"],
-                "overlap_score": item["overlap_score"],
-                "matched_terms": item["matched_terms"],
-                "abstract_snippet": _clean_text(snippet)[:420],
-                "comparison": _build_deterministic_comparison(item),
-            }
-        )
+        entry: dict[str, Any] = {
+            "paper_id": item["paper_id"],
+            "title": item["title"],
+            "authors": item["authors"],
+            "year": item["year"],
+            "venue": item["venue"],
+            "doi": item["doi"],
+            "url": item["url"],
+            "source_origin": item["source_origin"],
+            "sources": item["sources"],
+            "overlap_score": item["overlap_score"],
+            "matched_terms": item["matched_terms"],
+            "abstract_snippet": _clean_text(snippet)[:420],
+            "comparison": _build_deterministic_comparison(item),
+        }
+        if item.get("page_number") is not None:
+            entry["page_number"] = item["page_number"]
+        if item.get("exact_quote"):
+            entry["exact_quote"] = item["exact_quote"]
+        precedents.append(entry)
 
     top_score = precedents[0]["overlap_score"] if precedents else 0.0
     top_terms = len(precedents[0]["matched_terms"]) if precedents else 0

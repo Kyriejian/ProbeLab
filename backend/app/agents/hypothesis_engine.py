@@ -409,41 +409,92 @@ def _normalize_precedent_result(
         or "unchecked"
     )
     verdict_label = str(mapped.get("verdict_label") or mapped.get("label") or "").strip()
-    raw_queries = mapped.get("queries")
+
+    raw_queries = mapped.get("queries_used")
+    if not isinstance(raw_queries, list):
+        raw_queries = mapped.get("queries")
     if not isinstance(raw_queries, list):
         raw_queries = mapped.get("search_queries") if isinstance(mapped.get("search_queries"), list) else []
-    queries = [str(q).strip() for q in raw_queries if str(q).strip()]
+    queries_used = [str(q).strip() for q in raw_queries if str(q).strip()]
+
     raw_precedents = mapped.get("precedents")
     if not isinstance(raw_precedents, list):
         raw_precedents = mapped.get("matches") if isinstance(mapped.get("matches"), list) else []
     precedents = raw_precedents
+
     raw_summary = mapped.get("summary")
     if isinstance(raw_summary, dict):
-        summary = dict(raw_summary)
-    elif isinstance(raw_summary, str) and raw_summary.strip():
-        summary = {"text": raw_summary.strip()}
+        summary_meta = dict(raw_summary)
+        summary_text = str(summary_meta.get("text") or summary_meta.get("summary") or "").strip()
+    elif isinstance(raw_summary, str):
+        summary_text = raw_summary.strip()
+        summary_meta = {"text": summary_text}
     else:
-        summary = {}
+        summary_text = ""
+        summary_meta = {}
+
+    differentiation_advice = str(
+        mapped.get("differentiation_advice")
+        or summary_meta.get("differentiation_advice")
+        or ""
+    ).strip()
+    raw_sources = mapped.get("sources_checked")
+    if not isinstance(raw_sources, list):
+        raw_sources = summary_meta.get("sources_checked") if isinstance(summary_meta.get("sources_checked"), list) else []
+    sources_checked = [str(s).strip() for s in raw_sources if str(s).strip()]
+
+    decomposed_facets = mapped.get("decomposed_facets")
+    if not isinstance(decomposed_facets, (dict, list)):
+        decomposed_facets = (
+            summary_meta.get("decomposed_facets")
+            if isinstance(summary_meta.get("decomposed_facets"), (dict, list))
+            else {}
+        )
+
+    confidence = mapped.get("confidence", summary_meta.get("confidence"))
     mode = str(mapped.get("mode") or "deterministic_retrieval").strip() or "deterministic_retrieval"
-    warnings = _as_str_list(mapped.get("warnings") or summary.get("warnings") or [])
-    privacy_blocked = bool(mapped.get("privacy_blocked") or summary.get("privacy_blocked"))
-    summary = {
-        **summary,
-        "total_checked": int(summary.get("total_checked", len(precedents))),
-        "privacy_blocked": privacy_blocked,
+    warnings = _as_str_list(mapped.get("warnings") or summary_meta.get("warnings") or [])
+    raw_errors = mapped.get("errors", summary_meta.get("errors", {}))
+    errors = raw_errors if isinstance(raw_errors, (dict, list)) else {}
+    local_only = bool(
+        mapped.get("local_only")
+        or mapped.get("privacy_blocked")
+        or summary_meta.get("local_only")
+        or summary_meta.get("privacy_blocked")
+    )
+
+    summary_meta = {
+        **summary_meta,
+        "text": summary_text,
+        "differentiation_advice": differentiation_advice,
+        "sources_checked": sources_checked,
+        "decomposed_facets": decomposed_facets,
+        "confidence": confidence,
+        "total_checked": int(summary_meta.get("total_checked", len(precedents))),
+        "local_only": local_only,
+        "privacy_blocked": local_only,
         "warnings": warnings,
+        "errors": errors,
     }
     return {
         "idea_text": str(mapped.get("idea_text") or idea_text).strip(),
         "title": str(mapped.get("title") or title).strip(),
         "novelty_verdict": novelty_verdict,
         "verdict_label": verdict_label,
-        "queries": queries,
+        "confidence": confidence,
+        "summary": summary_text,
+        "summary_meta": summary_meta,
+        "differentiation_advice": differentiation_advice,
+        "decomposed_facets": decomposed_facets,
+        "queries": queries_used,
+        "queries_used": queries_used,
+        "sources_checked": sources_checked,
         "precedents": precedents,
-        "summary": summary,
         "mode": mode,
-        "privacy_blocked": privacy_blocked,
+        "local_only": local_only,
+        "privacy_blocked": local_only,
         "warnings": warnings,
+        "errors": errors,
     }
 
 
@@ -521,12 +572,19 @@ async def _fallback_check_precedent(
             "doi": str(paper.get("doi") or ""),
             "url": f"https://doi.org/{paper['doi']}" if paper.get("doi") else "",
             "abstract": str(paper.get("abstract") or "")[:1200],
-            "sources": ["project_library"],
+            "abstract_snippet": str(paper.get("abstract") or snippet_text)[:420],
+            "source_origin": "library",
+            "sources": ["library"],
             "in_project_library": True,
             "overlap_score": score,
             "matched_terms": matched,
             "risk_level": risk,
             "why_similar": f"本地文献库重合关键词：{', '.join(matched[:6])}" if matched else "本地文献库文本命中",
+            "comparison": {
+                "system_overlap": f"重合关键词：{', '.join(matched[:4])}" if matched else "本地库文本相近",
+                "method_overlap": f"本地文献库匹配（重合度 {score:.2f}）",
+                "key_difference": "请对照原文核对具体体系、实验条件与定量指标差异。",
+            },
         })
 
     # 2. Search external bibliographic databases unless local_only privacy mode blocks outbound calls
@@ -572,12 +630,19 @@ async def _fallback_check_precedent(
                     "doi": str(p.get("doi") or ""),
                     "url": str(p.get("url") or ""),
                     "abstract": str(p.get("abstract") or "")[:1200],
+                    "abstract_snippet": str(p.get("abstract") or "")[:420],
+                    "source_origin": "external",
                     "sources": list(p.get("sources") or ["external"]),
                     "in_project_library": False,
                     "overlap_score": score,
                     "matched_terms": matched,
                     "risk_level": risk,
                     "why_similar": f"外部先驱文献重合关键词：{', '.join(matched[:6])}" if matched else "检索候选先驱文献",
+                    "comparison": {
+                        "system_overlap": f"重合关键词：{', '.join(matched[:4])}" if matched else "检索候选相近文献",
+                        "method_overlap": f"外部索引匹配（重合度 {score:.2f}）",
+                        "key_difference": "请对照先驱论文核对研究对象、机制与定量指标边界。",
+                    },
                 })
         except privacy.PrivacyBlockedError as exc:
             privacy_blocked = True
@@ -597,45 +662,64 @@ async def _fallback_check_precedent(
     partial_overlap_count = sum(1 for item in precedents if item.get("risk_level") == "medium")
 
     if high_overlap_count > 0 or max_overlap >= 0.60:
-        novelty_verdict = "high_overlap"
-        verdict_label = "高度重合：已检出极相近先驱研究，建议转向差异化机制或边界条件"
+        novelty_verdict = "likely_duplicate"
+        verdict_label = "疑似撞车"
+        summary_text = f"检测到 {high_overlap_count} 篇高重合先驱文献（最高重合度 {max_overlap:.2f}），建议转向差异化机制或边界条件。"
         advice = "存在高度重合的先驱文献，请在实验设计中明确区分研究对象、反应机制或验证基准，避免重复既有工作。"
     elif partial_overlap_count > 0 or max_overlap >= 0.35:
         novelty_verdict = "partial_overlap"
-        verdict_label = "部分重合：存在相关先驱工作，需清晰界定创新差异"
+        verdict_label = "部分重合需聚焦差异"
+        summary_text = f"检出 {partial_overlap_count} 篇部分重合先驱文献（最高重合度 {max_overlap:.2f}），需清晰界定创新差异。"
         advice = "已有部分方法或体系相近的先驱文献，建议将最相近文献列为直接基线对照并定量检验增益。"
     elif privacy_blocked or (external_attempted and not external_succeeded and local_hits == 0):
-        novelty_verdict = "inconclusive"
-        verdict_label = "排查受限：纯本地模式或外部检索失败，尚无法判定外部新颖性"
+        novelty_verdict = "insufficient_evidence"
+        verdict_label = "检索证据不足"
+        summary_text = "纯本地隐私模式已拦截外网反查新或外部检索失败，暂无法断言外部新颖性。"
         advice = "当前未能完成外部数据库反查新，请仅将本地库比对作为初步参考。"
     else:
-        novelty_verdict = "novel"
-        verdict_label = "未检出高度重合先驱工作，具备初步新颖性基础"
+        novelty_verdict = "high_novelty"
+        verdict_label = "高新颖性"
+        summary_text = "未在已检索范围发现高度重合的先驱文献，具备初步新颖性基础。"
         advice = "未在已检索范围发现高度重合的先驱文献，可继续通过 MVP 可证伪实验检验核心假设。"
 
+    sources_checked = ["library"]
+    if not privacy_blocked and primary_query:
+        sources_checked.extend(s for s in (sources or ["OpenAlex", "arXiv", "Crossref"]) if s in literature.SOURCES)
     mode = "local_only_retrieval" if privacy_blocked else "deterministic_retrieval"
     return {
         "idea_text": idea_text.strip(),
         "title": title.strip(),
         "novelty_verdict": novelty_verdict,
         "verdict_label": verdict_label,
-        "queries": queries,
-        "precedents": precedents,
-        "summary": {
+        "confidence": 0.25 if novelty_verdict == "insufficient_evidence" else round(max(0.55, min(0.9, max_overlap)), 2),
+        "summary": summary_text,
+        "summary_meta": {
+            "text": summary_text,
             "total_checked": len(precedents),
             "high_overlap_count": high_overlap_count,
             "partial_overlap_count": partial_overlap_count,
             "max_overlap_score": round(max_overlap, 4),
             "local_library_hits": local_hits,
             "external_hits": external_hits,
+            "local_only": privacy_blocked,
             "privacy_blocked": privacy_blocked,
+            "sources_checked": sources_checked,
             "warnings": warnings,
             "errors": errors,
             "differentiation_advice": advice,
+            "decomposed_facets": {},
         },
+        "differentiation_advice": advice,
+        "decomposed_facets": {},
+        "queries": queries,
+        "queries_used": queries,
+        "sources_checked": sources_checked,
+        "precedents": precedents,
         "mode": mode,
+        "local_only": privacy_blocked,
         "privacy_blocked": privacy_blocked,
         "warnings": warnings,
+        "errors": errors,
     }
 
 
@@ -647,20 +731,23 @@ async def _extract_gaps(
     paper_ids: list[str] | None = None,
     llm_fn: Callable[[str], Any] | None = None,
     papers: list[dict[str, Any]] | None = None,
+    use_llm: bool = False,
 ) -> list[dict[str, Any]]:
     """Prefer Track 3A ``precedent.extract_research_gaps`` when available, else local fallback."""
     mod = precedent
     extract_fn = getattr(mod, "extract_research_gaps", None) if mod is not None else None
     if callable(extract_fn):
+        effective_topic = _clean_text(f"{topic} {focus}")
         raw = await _call_precedent_func(
             extract_fn,
             {
                 "project_id": project_id,
-                "topic": topic,
+                "topic": effective_topic,
                 "focus": focus,
                 "paper_ids": paper_ids,
                 "llm_fn": llm_fn,
                 "papers": papers,
+                "use_llm": use_llm,
             },
         )
         if isinstance(raw, list):
@@ -676,9 +763,11 @@ async def _run_precedent_check(
     *,
     idea_text: str,
     title: str = "",
+    hypothesis_id: str = "",
     sources: list[str] | None = None,
     limit: int = 8,
     llm_fn: Callable[[str], Any] | None = None,
+    use_llm: bool = True,
 ) -> dict[str, Any]:
     """Prefer Track 3A ``precedent.check_precedent`` when available, else local fallback."""
     mod = precedent
@@ -692,10 +781,12 @@ async def _run_precedent_check(
                 "project_id": project_id,
                 "idea_text": idea_text,
                 "title": title,
+                "hypothesis_id": hypothesis_id,
                 "sources": sources,
                 "limit": limit,
                 "executor": executor,
                 "llm_fn": llm_fn,
+                "use_llm": use_llm,
             },
         )
         return _normalize_precedent_result(raw, idea_text=idea_text, title=title)
@@ -1084,8 +1175,10 @@ async def generate_hypotheses(
                 project_id,
                 idea_text=idea_query,
                 title=title,
+                hypothesis_id=created["id"],
                 limit=8,
                 llm_fn=None,
+                use_llm=False,
             )
             saved_check = storage.save_precedent_check(
                 project_id,
@@ -1094,9 +1187,18 @@ async def generate_hypotheses(
                 title=check_result["title"] or title,
                 novelty_verdict=check_result["novelty_verdict"],
                 verdict_label=check_result["verdict_label"],
-                queries=check_result["queries"],
+                queries=check_result["queries_used"],
+                queries_used=check_result["queries_used"],
+                sources_checked=check_result["sources_checked"],
                 precedents=check_result["precedents"],
                 summary=check_result["summary"],
+                summary_meta=check_result.get("summary_meta"),
+                differentiation_advice=check_result["differentiation_advice"],
+                decomposed_facets=check_result["decomposed_facets"],
+                confidence=check_result.get("confidence"),
+                local_only=check_result["local_only"],
+                warnings=check_result["warnings"],
+                errors=check_result["errors"],
                 mode=check_result["mode"],
             )
             for w in check_result.get("warnings") or []:
@@ -1159,6 +1261,7 @@ async def run_standalone_precedent_check(
         project_id,
         idea_text=cleaned_idea,
         title=resolved_title,
+        hypothesis_id=existing_hyp["id"] if existing_hyp else "",
         sources=sources,
         limit=max(1, min(30, int(limit or 8))),
         llm_fn=llm_fn,
@@ -1170,9 +1273,18 @@ async def run_standalone_precedent_check(
         title=check_result["title"] or resolved_title,
         novelty_verdict=check_result["novelty_verdict"],
         verdict_label=check_result["verdict_label"],
-        queries=check_result["queries"],
+        queries=check_result["queries_used"],
+        queries_used=check_result["queries_used"],
+        sources_checked=check_result["sources_checked"],
         precedents=check_result["precedents"],
         summary=check_result["summary"],
+        summary_meta=check_result.get("summary_meta"),
+        differentiation_advice=check_result["differentiation_advice"],
+        decomposed_facets=check_result["decomposed_facets"],
+        confidence=check_result.get("confidence"),
+        local_only=check_result["local_only"],
+        warnings=check_result["warnings"],
+        errors=check_result["errors"],
         mode=check_result["mode"],
     )
 
@@ -1510,9 +1622,11 @@ async def pairwise_review_hypotheses(
             record = {
                 "id": f"rev_{uuid.uuid4().hex[:10]}",
                 "mode": "single_model_review",
+                "review_mode": "single_model_review",
                 "reviewer_id": reviewer["id"],
                 "reviewer_name": reviewer["name"],
                 "reviewer_model": reviewer["model"],
+                "reviewer_models": [reviewer["name"]],
                 "opponent_id": "",
                 "opponent_title": "",
                 "outcome": "critique",
@@ -1641,7 +1755,9 @@ async def pairwise_review_hypotheses(
 
         match_id = f"match_{uuid.uuid4().hex[:10]}"
         match_record = {
+            "id": match_id,
             "match_id": match_id,
+            "review_mode": "multi_model_pairwise",
             "hypothesis_a_id": id_a,
             "hypothesis_b_id": id_b,
             "hypothesis_a_title": hyp_a["title"],
@@ -1653,6 +1769,7 @@ async def pairwise_review_hypotheses(
             "rationale": aggregated_rationale,
             "criteria_breakdown": aggregated_criteria,
             "revision_suggestions": {id_a: rev_a, id_b: rev_b},
+            "reviewer_models": [b["reviewer_name"] for b in ballots],
             "reviewer_ballots": ballots,
             "created_at": now,
         }
@@ -1676,7 +1793,9 @@ async def pairwise_review_hypotheses(
                 "id": f"rev_{uuid.uuid4().hex[:10]}",
                 "match_id": match_id,
                 "mode": "multi_model_pairwise",
+                "review_mode": "multi_model_pairwise",
                 "reviewers": [b["reviewer_name"] for b in ballots],
+                "reviewer_models": [b["reviewer_name"] for b in ballots],
                 "opponent_id": opp["id"],
                 "opponent_title": opp["title"],
                 "winner_id": winner_id,

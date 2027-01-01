@@ -4055,7 +4055,9 @@ export default function App() {
                 initialSubView={libraryTargetSubView}
                 onConsumeInitialSubView={() => setLibraryTargetSubView(null)}
                 onStartConversationWithPrompt={(promptText, mode) => {
-                  startNewTask('focused', mode ? canonicalModeId(mode) : 'data_experiment');
+                  const targetMode =
+                    !mode || mode === 'ideation' ? 'data_experiment' : canonicalModeId(mode);
+                  startNewTask('focused', targetMode);
                   setInputText(promptText);
                   showToast('已将假说与最小验证方案带入研究对话，补充参数后可直接发送');
                   window.setTimeout(() => {

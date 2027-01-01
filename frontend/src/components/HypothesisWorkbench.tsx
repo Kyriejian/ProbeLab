@@ -58,12 +58,14 @@ interface WorkbenchNotice {
 }
 
 const DIMENSION_LABELS: Record<string, string> = {
+  novelty_vs_precedents: '相对先驱新颖性',
+  falsifiability: '可证伪性',
+  feasibility: '现实可行性',
+  scientific_rigor: '科学严谨性',
   novelty: '新颖性与差异化',
   differentiation: '差异化清晰度',
   mechanism: '机理严谨性',
-  rigor: '机理严谨性',
-  feasibility: '现实可行性',
-  falsifiability: '可证伪性',
+  rigor: '科学严谨性',
   testability: '可证伪性',
   evidence_grounding: '文献证据锚定',
 };
@@ -101,12 +103,20 @@ function formatOverlapPct(score: number): number {
   return Math.round(Math.min(100, Math.max(0, score)));
 }
 
+function formatSummaryText(summary?: string | { text?: string; [key: string]: unknown } | null): string {
+  if (!summary) return '';
+  if (typeof summary === 'string') return summary.trim();
+  if (typeof summary === 'object' && typeof summary.text === 'string') return summary.text.trim();
+  return '';
+}
+
 function verdictMeta(
   verdict?: string | null,
   customLabel?: string | null,
 ): { variant: 'ok' | 'warn' | 'err' | 'neutral'; label: string; barColor: string } {
   switch (verdict) {
     case 'high_novelty':
+    case 'novel':
       return {
         variant: 'ok',
         label: customLabel || '高新颖性',
@@ -119,10 +129,17 @@ function verdictMeta(
         barColor: 'var(--dl-status-warn)',
       };
     case 'likely_duplicate':
+    case 'high_overlap':
       return {
         variant: 'err',
         label: customLabel || '疑似撞车',
         barColor: 'var(--dl-status-err)',
+      };
+    case 'unchecked':
+      return {
+        variant: 'neutral',
+        label: customLabel || '尚未反查新',
+        barColor: 'var(--dl-text-muted)',
       };
     default:
       return {
@@ -225,8 +242,34 @@ function normalizeDimensionNotes(
 function normalizeStringList(raw?: string[] | string | null): string[] {
   if (!raw) return [];
   if (Array.isArray(raw)) return raw.map((s) => String(s || '').trim()).filter(Boolean);
-  const trimmed = String(raw).trim();
-  return trimmed ? [trimmed] : [];
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  return [];
+}
+
+function normalizeRevisionSuggestions(
+  raw?: string[] | string | Record<string, string> | null,
+  hypothesesById?: Map<string, ResearchHypothesis>,
+): string[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw.map((s) => String(s || '').trim()).filter(Boolean);
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  if (typeof raw === 'object') {
+    return Object.entries(raw)
+      .map(([key, val]) => {
+        const text = String(val || '').trim();
+        if (!text) return '';
+        const title = hypothesesById?.get(key)?.title;
+        return title ? `《${title}》：${text}` : text;
+      })
+      .filter(Boolean);
+  }
+  return [];
 }
 
 function buildLocalHandoffPrompt(h: ResearchHypothesis): string {
@@ -455,6 +498,7 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
     reviewMode: 'multi_model_pairwise' | 'single_model_review' | 'requires_model';
     warning?: string;
     matches: PairwiseMatch[];
+    critiques: PairwiseReviewRecord[];
   } | null>(null);
 
   // Per-card UI state
@@ -730,6 +774,7 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
         reviewMode: res.review_mode,
         warning: res.warning,
         matches: Array.isArray(res.matches) ? res.matches : [],
+        critiques: Array.isArray(res.critiques) ? res.critiques : [],
       });
       if (Array.isArray(res.hypotheses) && res.hypotheses.length > 0) {
         const updatedMap = new Map(res.hypotheses.map((item) => [item.id, item]));
@@ -1072,9 +1117,9 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
             </button>
           </div>
 
-          {activeCheck.summary && (
+          {formatSummaryText(activeCheck.summary) && (
             <p className="text-[12.5px] leading-6" style={{ color: 'var(--dl-text-secondary)' }}>
-              {activeCheck.summary}
+              {formatSummaryText(activeCheck.summary)}
             </p>
           )}
 
@@ -1095,20 +1140,28 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
           )}
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-            {Array.isArray(activeCheck.queries_used) && activeCheck.queries_used.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1">
-                <span>检索词：</span>
-                {activeCheck.queries_used.slice(0, 4).map((q) => (
-                  <span
-                    key={q}
-                    className="rounded px-1.5 py-0.5"
-                    style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
-                  >
-                    {q}
-                  </span>
-                ))}
-              </div>
-            )}
+            {(() => {
+              const usedQueries =
+                Array.isArray(activeCheck.queries_used) && activeCheck.queries_used.length > 0
+                  ? activeCheck.queries_used
+                  : Array.isArray(activeCheck.queries)
+                    ? activeCheck.queries
+                    : [];
+              return usedQueries.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1">
+                  <span>检索词：</span>
+                  {usedQueries.slice(0, 4).map((q) => (
+                    <span
+                      key={q}
+                      className="rounded px-1.5 py-0.5"
+                      style={{ backgroundColor: 'var(--dl-subtle)', color: 'var(--dl-text-secondary)' }}
+                    >
+                      {q}
+                    </span>
+                  ))}
+                </div>
+              ) : null;
+            })()}
             {Array.isArray(activeCheck.sources_checked) && activeCheck.sources_checked.length > 0 && (
               <div className="flex flex-wrap items-center gap-1">
                 <span>来源范围：</span>
@@ -1157,7 +1210,10 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
       )}
 
       {/* Pairwise Review Results Panel */}
-      {pairwiseResult && pairwiseResult.matches.length > 0 && (
+      {pairwiseResult &&
+        (pairwiseResult.matches.length > 0 ||
+          pairwiseResult.critiques.length > 0 ||
+          Boolean(pairwiseResult.warning)) && (
         <section
           data-testid="pairwise-review-panel"
           aria-label="假说成对审稿结果"
@@ -1197,6 +1253,7 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
             </div>
           )}
 
+          {pairwiseResult.matches.length > 0 && (
           <div className="space-y-3">
             {pairwiseResult.matches.map((match, idx) => {
               const titleA =
@@ -1209,12 +1266,21 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
                   : match.winner_id === match.hypothesis_b_id
                     ? titleB
                     : '双方并列待进一步实验区分';
-              const dimNotes = normalizeDimensionNotes(match.dimension_notes || match.dimensions);
-              const suggestions = normalizeStringList(match.revision_suggestions);
-              const models = Array.isArray(match.reviewer_models) ? match.reviewer_models : [];
+              const dimNotes = normalizeDimensionNotes(
+                match.criteria_breakdown || match.dimension_notes || match.dimensions,
+              );
+              const suggestions = normalizeRevisionSuggestions(match.revision_suggestions, hypothesesById);
+              const models =
+                Array.isArray(match.reviewer_models) && match.reviewer_models.length > 0
+                  ? match.reviewer_models
+                  : Array.isArray(match.reviewer_ballots)
+                    ? match.reviewer_ballots
+                        .map((b) => String(b.reviewer_name || b.reviewer_model || b.model || '').trim())
+                        .filter(Boolean)
+                    : [];
               return (
                 <div
-                  key={`${match.id || idx}`}
+                  key={`${match.id || match.match_id || idx}`}
                   className="rounded-lg border p-3 space-y-2.5"
                   style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-bg)' }}
                 >
@@ -1284,6 +1350,74 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
               );
             })}
           </div>
+          )}
+
+          {pairwiseResult.matches.length === 0 && pairwiseResult.critiques.length > 0 && (
+          <div className="space-y-2.5">
+            {pairwiseResult.critiques.map((crit, cIdx) => {
+              const targetTitle =
+                (crit.hypothesis_id && hypothesesById.get(crit.hypothesis_id)?.title) ||
+                crit.hypothesis_id ||
+                `假说 #${cIdx + 1}`;
+              const dimNotes = normalizeDimensionNotes(
+                crit.criteria_breakdown || crit.dimension_notes || crit.dimensions,
+              );
+              const suggestions = normalizeRevisionSuggestions(
+                crit.revision_suggestion || crit.revision_suggestions,
+                hypothesesById,
+              );
+              return (
+                <div
+                  key={`${crit.id || cIdx}`}
+                  className="rounded-lg border p-3 space-y-2"
+                  style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-bg)' }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+                    <span className="font-medium" style={{ color: 'var(--dl-text)' }}>
+                      {targetTitle}
+                    </span>
+                    {crit.reviewer_name && (
+                      <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                        审稿模型：{crit.reviewer_name}
+                      </span>
+                    )}
+                  </div>
+                  {crit.rationale && (
+                    <p className="text-[12.5px] leading-5" style={{ color: 'var(--dl-text-secondary)' }}>
+                      {crit.rationale}
+                    </p>
+                  )}
+                  {dimNotes.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {dimNotes.slice(0, 4).map((d) => (
+                        <div
+                          key={d.label}
+                          className="rounded-md border px-2.5 py-2 text-[12px] space-y-0.5"
+                          style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}
+                        >
+                          <div className="font-medium text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                            {d.label}
+                          </div>
+                          <div className="leading-5" style={{ color: 'var(--dl-text-secondary)' }}>
+                            {d.text}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {suggestions.length > 0 && (
+                    <div className="text-[12px] leading-5" style={{ color: 'var(--dl-text-secondary)' }}>
+                      <span className="font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                        修订建议：
+                      </span>
+                      {suggestions.join('；')}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          )}
         </section>
       )}
 
@@ -1584,9 +1718,9 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
 
                   {prec ? (
                     <div className="space-y-2">
-                      {prec.summary && (
+                      {formatSummaryText(prec.summary) && (
                         <p className="text-[12.5px] leading-5" style={{ color: 'var(--dl-text-secondary)' }}>
-                          {prec.summary}
+                          {formatSummaryText(prec.summary)}
                         </p>
                       )}
                       {!precExpanded && prec.precedents?.length > 0 && (
@@ -1834,10 +1968,24 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
                     className="rounded-lg border px-3 py-2.5 space-y-2"
                     style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}
                   >
-                    {reviews.slice(0, 1).map((rec: PairwiseReviewRecord, rIdx) => {
-                      const dims = normalizeDimensionNotes(rec.dimension_notes || rec.dimensions);
-                      const revs = normalizeStringList(rec.revision_suggestions);
-                      const isMulti = rec.review_mode === 'multi_model_pairwise';
+                    {reviews.slice(-1).map((rec: PairwiseReviewRecord, rIdx) => {
+                      const dims = normalizeDimensionNotes(
+                        rec.criteria_breakdown || rec.dimension_notes || rec.dimensions,
+                      );
+                      const revs = normalizeRevisionSuggestions(
+                        rec.revision_suggestion || rec.revision_suggestions,
+                        hypothesesById,
+                      );
+                      const reviewMode = rec.review_mode || rec.mode;
+                      const isMulti = reviewMode === 'multi_model_pairwise';
+                      const outcomeMeta =
+                        rec.outcome === 'win'
+                          ? { variant: 'ok' as const, label: '本轮优胜' }
+                          : rec.outcome === 'loss'
+                            ? { variant: 'warn' as const, label: '建议修订' }
+                            : rec.outcome === 'critique'
+                              ? { variant: 'info' as const, label: '批判性评议' }
+                              : { variant: 'neutral' as const, label: '并列' };
                       return (
                         <div key={`${rec.id || rIdx}`} className="space-y-1.5 text-[12px]">
                           <div className="flex flex-wrap items-center gap-2">
@@ -1854,11 +2002,8 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
                               </span>
                             )}
                             {rec.outcome && (
-                              <Badge
-                                size="sm"
-                                variant={rec.outcome === 'win' ? 'ok' : rec.outcome === 'loss' ? 'warn' : 'neutral'}
-                              >
-                                {rec.outcome === 'win' ? '本轮优胜' : rec.outcome === 'loss' ? '建议修订' : '并列'}
+                              <Badge size="sm" variant={outcomeMeta.variant}>
+                                {outcomeMeta.label}
                               </Badge>
                             )}
                           </div>

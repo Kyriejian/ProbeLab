@@ -583,8 +583,11 @@ def test_track3a_precedent_delegation_and_local_only_privacy_firewall(
     )
     assert local_res["ok"] is True
     assert local_res["check"]["mode"] == "local_only_retrieval"
-    assert local_res["check"]["summary"]["privacy_blocked"] is True
-    assert local_res["check"]["novelty_verdict"] == "inconclusive"
+    assert local_res["check"]["local_only"] is True
+    assert local_res["check"]["privacy_blocked"] is True
+    assert local_res["check"]["summary_meta"]["privacy_blocked"] is True
+    assert isinstance(local_res["check"]["summary"], str)
+    assert local_res["check"]["novelty_verdict"] == "insufficient_evidence"
 
 
 def test_handoff_prompt_structure_and_unverified_exclusion() -> None:

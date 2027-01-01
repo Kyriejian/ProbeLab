@@ -2594,16 +2594,18 @@ export interface PrecedentCheckResult {
   novelty_verdict: NoveltyVerdict | string;
   verdict_label: string;
   confidence?: number | string | null;
-  summary?: string;
+  summary?: string | { text?: string; [key: string]: unknown };
   differentiation_advice?: string;
   decomposed_facets?: string[] | Record<string, unknown>;
   queries_used?: string[];
+  queries?: string[];
   sources_checked?: string[];
   precedents: PrecedentItem[];
   mode?: string;
   local_only?: boolean;
+  privacy_blocked?: boolean;
   warnings?: string[];
-  errors?: string[];
+  errors?: string[] | Record<string, string>;
   created_at?: string | number;
 }
 
@@ -2636,6 +2638,8 @@ export interface PairwiseDimensionNote {
 export interface PairwiseReviewRecord {
   id?: string;
   match_id?: string;
+  hypothesis_id?: string;
+  mode?: 'multi_model_pairwise' | 'single_model_review' | 'requires_model' | string;
   review_mode?: 'multi_model_pairwise' | 'single_model_review' | 'requires_model' | string;
   opponent_id?: string;
   opponent_title?: string;
@@ -2643,46 +2647,56 @@ export interface PairwiseReviewRecord {
   hypothesis_b_id?: string;
   winner_id?: string | null;
   loser_id?: string | null;
-  outcome?: 'win' | 'loss' | 'tie' | string;
+  outcome?: 'win' | 'loss' | 'tie' | 'critique' | string;
   reviewer_model?: string;
   reviewer_name?: string;
+  reviewers?: string[];
   reviewer_models?: string[];
   rationale?: string;
   winner_reason?: string;
+  criteria_breakdown?: Record<string, string> | PairwiseDimensionNote[];
   dimension_notes?: Record<string, string> | PairwiseDimensionNote[];
   dimensions?: Record<string, string> | PairwiseDimensionNote[];
-  revision_suggestions?: string[] | string;
+  revision_suggestion?: string;
+  revision_suggestions?: string[] | string | Record<string, string>;
   created_at?: string | number;
   [key: string]: unknown;
 }
 
 export interface PairwiseReviewerJudgment {
   profile_id?: string;
+  reviewer_id?: string;
   reviewer_name?: string;
+  reviewer_model?: string;
   model?: string;
   winner_id?: string | null;
   rationale?: string;
+  criteria_breakdown?: Record<string, string> | PairwiseDimensionNote[];
   dimension_notes?: Record<string, string> | PairwiseDimensionNote[];
   dimensions?: Record<string, string> | PairwiseDimensionNote[];
-  revision_suggestions?: string[] | string;
+  revision_suggestions?: string[] | string | Record<string, string>;
 }
 
 export interface PairwiseMatch {
   id?: string;
+  match_id?: string;
   hypothesis_a_id: string;
   hypothesis_b_id: string;
   hypothesis_a_title?: string;
   hypothesis_b_title?: string;
   winner_id?: string | null;
   loser_id?: string | null;
+  outcome?: 'win' | 'loss' | 'tie' | string;
   review_mode?: 'multi_model_pairwise' | 'single_model_review' | string;
   reviewer_models?: string[];
   reviewer_judgments?: PairwiseReviewerJudgment[];
+  reviewer_ballots?: PairwiseReviewerJudgment[];
   rationale?: string;
   summary?: string;
+  criteria_breakdown?: Record<string, string> | PairwiseDimensionNote[];
   dimension_notes?: Record<string, string> | PairwiseDimensionNote[];
   dimensions?: Record<string, string> | PairwiseDimensionNote[];
-  revision_suggestions?: string[] | string;
+  revision_suggestions?: string[] | string | Record<string, string>;
   created_at?: string | number;
   [key: string]: unknown;
 }
@@ -2740,7 +2754,7 @@ export interface LibraryHypothesisPatchResponse {
 }
 
 export interface LibraryHypothesisDeleteResponse {
-  ok: boolean;
+  ok?: boolean;
   deleted: boolean;
   hypothesis_id: string;
 }
@@ -2762,7 +2776,9 @@ export interface LibraryPairwiseReviewResponse {
   requires_model?: boolean;
   model_error?: string;
   warning?: string;
+  reviewers?: Array<{ id: string; name: string; model: string }>;
   matches?: PairwiseMatch[];
+  critiques?: PairwiseReviewRecord[];
   hypotheses?: ResearchHypothesis[];
 }
 
