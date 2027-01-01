@@ -22,6 +22,7 @@ from urllib.parse import quote_plus, urlparse
 import httpx
 from pypdf import PdfReader
 
+from .. import crystals as crystals_mod
 from .. import storage
 from ..config import IS_FROZEN, load_config, resolve_external_python
 from . import (
@@ -649,6 +650,54 @@ def tool_definitions() -> list[dict[str, Any]]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_research_crystals",
+                "description": "Recall verified, researcher-approved scientific crystals (formulas, protocols, insights, pitfalls, literature notes) scoped to the current project or global workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Optional keyword query to rank matching crystals."},
+                        "crystal_type": {
+                            "type": "string",
+                            "enum": ["insight", "formula", "protocol", "dataset_fact", "pitfall", "literature_note"],
+                            "description": "Optional crystal type filter.",
+                        },
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 20, "description": "Max crystals to return (default 8)."},
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "save_research_crystal",
+                "description": "Propose a new research crystal for the researcher to review. Always saved as status='candidate' until explicitly verified by the user.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string", "description": "Concise title of the research crystal."},
+                        "content": {"type": "string", "description": "Core finding, formula, protocol, dataset fact, or pitfall."},
+                        "crystal_type": {
+                            "type": "string",
+                            "enum": ["insight", "formula", "protocol", "dataset_fact", "pitfall", "literature_note"],
+                        },
+                        "scope": {"type": "string", "enum": ["project", "global"]},
+                        "source_kind": {
+                            "type": "string",
+                            "enum": ["literature_quote", "statistical_result", "repro_verification", "figure_artifact", "research_note"],
+                        },
+                        "evidence_quote": {"type": "string", "description": "Verbatim quote or numeric evidence grounding this crystal."},
+                        "source_uri": {"type": "string", "description": "Optional probelab:// URI linking to the source artifact."},
+                        "source_label": {"type": "string", "description": "Human-readable source description."},
+                        "citation_key": {"type": "string", "description": "ONLY set when genuinely backed by an existing BibTeX key; leave empty otherwise."},
+                        "tags": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["title", "content"],
+                },
+            },
+        },
     ] + mcp_manager.build_agent_mcp_tools()[0]
 
 
@@ -712,6 +761,8 @@ _R5_SUMMARY_TOOLS = {
     "render_publication_figure",
     "run_self_healing_analysis",
     "audit_manuscript_citations",
+    "search_research_crystals",
+    "save_research_crystal",
 }
 
 
@@ -751,6 +802,11 @@ def _tool_summary(name: str, data: dict[str, Any], citations: list[dict[str, Any
             f"支持 {int(s.get('supported') or 0)} / 部分 {int(s.get('partial') or 0)} / "
             f"矛盾 {int(s.get('contradicted') or 0)} / 缺全文 {int(s.get('unverified_no_fulltext') or 0)}"
         )[:240]
+    if name == "search_research_crystals":
+        return f"召回 {int(data.get('count') or 0)} 条已核验科研结晶"
+    if name == "save_research_crystal":
+        cry = data.get("crystal") if isinstance(data.get("crystal"), dict) else {}
+        return f"已提交候选结晶（待人工核验）：{str(cry.get('title') or '')[:80]}"
     if isinstance(data.get("summary"), str) and data["summary"].strip():
         return data["summary"].strip()[:240]
     if name == "get_library_paper_pages":
@@ -917,6 +973,10 @@ class ToolExecutor:
                 out = await self._tool_run_self_healing_analysis(arguments)
             elif name == "audit_manuscript_citations":
                 out = await self._tool_audit_manuscript_citations(arguments)
+            elif name == "search_research_crystals":
+                out = self._tool_search_research_crystals(arguments)
+            elif name == "save_research_crystal":
+                out = self._tool_save_research_crystal(arguments)
             elif name.startswith("mcp__"):
                 _, routes = mcp_manager.build_agent_mcp_tools()
                 target = routes.get(name)
@@ -2099,5 +2159,79 @@ class ToolExecutor:
                 }
                 for c in claims
             ],
+        }
+        return json.dumps(payload, ensure_ascii=False, indent=2)
+
+    def _tool_search_research_crystals(self, args: dict[str, Any]) -> str:
+        pid = self._effective_project_id()
+        query = str(args.get("query") or "").strip()
+        crystal_type = str(args.get("crystal_type") or "").strip() or None
+        limit = max(1, min(20, int(args.get("limit") or 8)))
+        items = crystals_mod.recall_crystals(
+            pid,
+            q=query,
+            limit=limit,
+            increment_usage=True,
+            crystal_type=crystal_type,
+        )
+        payload = {
+            "ok": True,
+            "project_id": pid,
+            "query": query,
+            "count": len(items),
+            "crystals": [
+                {
+                    "id": c["id"],
+                    "uri": f"probelab://crystal/{c['id']}",
+                    "title": c["title"],
+                    "crystal_type": c["crystal_type"],
+                    "source_kind": c["source_kind"],
+                    "source_origin_label": c["source_origin_label"],
+                    "content": c["content"],
+                    "evidence_quote": c.get("evidence_quote") or "",
+                    "source_label": c.get("source_label") or "",
+                    "citation_key": c.get("citation_key") or "",
+                    "pinned": bool(c.get("pinned")),
+                    "tags": c.get("tags") or [],
+                }
+                for c in items
+            ],
+        }
+        return json.dumps(payload, ensure_ascii=False, indent=2)
+
+    def _tool_save_research_crystal(self, args: dict[str, Any]) -> str:
+        pid = self._effective_project_id()
+        title = str(args.get("title") or "").strip()
+        content = str(args.get("content") or "").strip()
+        if not title:
+            raise ValueError("科研结晶 title 不能为空。")
+        if not content:
+            raise ValueError("科研结晶 content 不能为空。")
+        # Academic rigor redline: AI tool writes ALWAYS enter `status='candidate'` pending human review.
+        crystal = crystals_mod.create_crystal(
+            project_id=pid,
+            scope=str(args.get("scope") or "project"),
+            crystal_type=str(args.get("crystal_type") or "insight"),
+            status="candidate",
+            source_kind=str(args.get("source_kind") or "research_note"),
+            title=title,
+            content=content,
+            evidence_quote=str(args.get("evidence_quote") or ""),
+            source_uri=str(args.get("source_uri") or ""),
+            source_label=str(args.get("source_label") or "AI 工具候选沉淀"),
+            citation_key=str(args.get("citation_key") or ""),
+            tags=args.get("tags") if isinstance(args.get("tags"), list) else [],
+            pinned=False,
+            auto_recall=True,
+        )
+        payload = {
+            "ok": True,
+            "crystal": crystal,
+            "uri": f"probelab://crystal/{crystal['id']}",
+            "review_required": True,
+            "review_notice": (
+                "已保存为待人工核验候选结晶（status='candidate'）。"
+                "在研究员显式核验设为 verified 之前，该条目不会自动注入后续 Agent 上下文。"
+            ),
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)

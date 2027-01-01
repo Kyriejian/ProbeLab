@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .. import crystals as crystals_mod
 from .. import storage
 from ..config import load_config, resolve_model_profile, resolve_tool_model
 from ..files.workspace_fs import list_workspace_tree, read_workspace_file, resolve_safe_path
@@ -290,11 +291,33 @@ def search_references(
                     }
                 )
 
+    # 12. Verified Research Crystals (Round 7 — strictly verified; distinguishes internal vs literature quote)
+    if want in {"all", "crystal"}:
+        for cry in crystals_mod.list_crystals(project_id=pid, status="verified", limit=30):
+            lbl = str(cry.get("title") or "科研结晶")[:64]
+            origin_lbl = "文献摘录" if cry.get("source_kind") == "literature_quote" else "内部结晶"
+            sub = f"{origin_lbl} · {cry.get('crystal_type', 'insight')} · {str(cry.get('content') or '')[:64]}"
+            if _match(lbl, f"{sub} {' '.join(str(t) for t in (cry.get('tags') or []))}"):
+                results.append(
+                    {
+                        "uri": f"probelab://crystal/{cry['id']}",
+                        "kind": "crystal",
+                        "label": lbl,
+                        "subtitle": sub,
+                        "badge": origin_lbl,
+                        "source_kind": str(cry.get("source_kind") or "research_note"),
+                        "source_origin_label": origin_lbl,
+                        "origin_type": "literature" if cry.get("source_kind") == "literature_quote" else "internal",
+                        "citation_key": str(cry.get("citation_key") or ""),
+                        "pinned": bool(cry.get("pinned")),
+                    }
+                )
+
     cap = max(1, min(60, int(limit)))
     if want == "all" and len(results) > cap:
         # Preserve the existing order within each group, reserving a slot for new types.
         reserved = []
-        for category in ("library_paper", "hypothesis"):
+        for category in ("crystal", "library_paper", "hypothesis"):
             first = next((row for row in results if row["kind"] == category), None)
             if first:
                 reserved.append(first)
@@ -535,6 +558,46 @@ def resolve_reference(uri: str, *, full: bool = False) -> dict[str, Any] | None:
             "hypothesis_id": hyp["id"],
         }
 
+    if kind == "crystal":
+        cry = crystals_mod.get_crystal(ident)
+        if not cry:
+            return None
+        origin_lbl = "文献摘录" if cry.get("source_kind") == "literature_quote" else "内部结晶"
+        status_val = str(cry.get("status") or "candidate")
+        status_note = ""
+        if status_val == "candidate":
+            status_note = " [待核验候选 — 不可作为已证实定论]"
+        elif status_val == "superseded":
+            status_note = " [已被更新结晶取代]"
+        lines = [
+            f"来源属性：{origin_lbl} ({cry.get('source_kind', 'research_note')}) | 类型：{cry.get('crystal_type', 'insight')} | 状态：{status_val}{status_note}",
+            f"内容：{cry.get('content') or ''}",
+        ]
+        if cry.get("evidence_quote"):
+            lines.append(f"原文溯源：{cry['evidence_quote']}")
+        if cry.get("source_label") or cry.get("source_uri"):
+            lines.append(f"来源标注：{cry.get('source_label') or '—'} ({cry.get('source_uri') or '无 URI'})")
+        if cry.get("citation_key"):
+            lines.append(f"BibTeX 引文键：{cry['citation_key']}")
+        if cry.get("tags"):
+            lines.append(f"标签：{', '.join(str(t) for t in cry['tags'])}")
+        summary = f"{origin_lbl} · {cry.get('crystal_type', 'insight')} · {str(cry.get('content') or '')[:140]}"
+        return {
+            "uri": uri,
+            "kind": kind,
+            "label": cry["title"],
+            "summary": summary[:240],
+            "content": "\n".join(lines)[: (4000 if full else 1800)],
+            "crystal_id": cry["id"],
+            "status": status_val,
+            "source_kind": str(cry.get("source_kind") or "research_note"),
+            "source_origin_label": origin_lbl,
+            "evidence_quote": str(cry.get("evidence_quote") or ""),
+            "source_uri": str(cry.get("source_uri") or ""),
+            "source_label": str(cry.get("source_label") or ""),
+            "citation_key": str(cry.get("citation_key") or ""),
+        }
+
     return None
 
 
@@ -686,6 +749,7 @@ def compute_context_usage(conversation_id: str) -> dict[str, Any]:
     total_tokens = sys_tokens + msg_tokens + tool_tokens
     ratio = min(1.0, round(total_tokens / float(window), 4))
     active_cards = 0 if isolated else len(project_hub.list_active_verified_cards(pid))
+    active_crystals = 0 if isolated else len(crystals_mod.recall_crystals(pid, limit=50))
     return {
         "conversation_id": conversation_id,
         "used_tokens": total_tokens,
@@ -698,6 +762,8 @@ def compute_context_usage(conversation_id: str) -> dict[str, Any]:
         "tool_tokens": tool_tokens,
         "auto_inject_knowledge": False if isolated else bool(pipe_rec.get("auto_inject_knowledge", True)),
         "active_knowledge_cards": active_cards,
+        "active_crystals": active_crystals,
+        "estimation_method": "heuristic_chars_with_crystals",
         "isolated": isolated,
         "suggest_compact": ratio >= 0.72,
     }

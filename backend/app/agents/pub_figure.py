@@ -24,7 +24,7 @@ from PIL import Image, ImageDraw, ImageFont
 __all__ = [
     "PRESETS", "PALETTES",
     "render_publication_figure", "render_png_preview_bytes",
-    "build_paper_figure_bundle",
+    "build_paper_figure_bundle", "_validate_figure_spec",
 ]
 
 # --------------------------------------------------------------------------- #
@@ -111,6 +111,15 @@ _LATIN_FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 )
 
+_SYMBOL_FONT_CANDIDATES = (
+    "segoeui.ttf",
+    "DejaVuSans.ttf",
+    "seguisym.ttf",
+    "cambria.ttc",
+    "calibri.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+)
+
 _CJK_FONT_CANDIDATES = (
     "msyh.ttc",
     "C:/Windows/Fonts/msyh.ttc",
@@ -125,6 +134,24 @@ _CJK_FONT_CANDIDATES = (
     "NotoSansCJK-Regular.ttc",
 )
 
+_UNICODE_SUP_MAP: Dict[str, str] = {
+    "\u2070": "0", "\u00b9": "1", "\u00b2": "2", "\u00b3": "3",
+    "\u2074": "4", "\u2075": "5", "\u2076": "6", "\u2077": "7",
+    "\u2078": "8", "\u2079": "9", "\u207a": "+", "\u207b": "-",
+    "\u207c": "=", "\u207d": "(", "\u207e": ")", "\u2071": "i",
+    "\u207f": "n",
+}
+
+_UNICODE_SUB_MAP: Dict[str, str] = {
+    "\u2080": "0", "\u2081": "1", "\u2082": "2", "\u2083": "3",
+    "\u2084": "4", "\u2085": "5", "\u2086": "6", "\u2087": "7",
+    "\u2088": "8", "\u2089": "9", "\u208a": "+", "\u208b": "-",
+    "\u208c": "=", "\u208d": "(", "\u208e": ")", "\u2090": "a",
+    "\u2091": "e", "\u2092": "o", "\u2093": "x", "\u2095": "h",
+    "\u2096": "k", "\u2097": "l", "\u2098": "m", "\u2099": "n",
+    "\u209a": "p", "\u209b": "s", "\u209c": "t",
+}
+
 
 def _has_cjk(text: str) -> bool:
     for ch in text:
@@ -134,31 +161,177 @@ def _has_cjk(text: str) -> bool:
     return False
 
 
+def _load_first_font(candidates: Tuple[str, ...], size: int):
+    for p in candidates:
+        try:
+            return ImageFont.truetype(p, size)
+        except Exception:
+            continue
+    return None
+
+
 def _load_font(size: int, *, prefer_cjk: bool = False):
     candidates = (
         (*_CJK_FONT_CANDIDATES, *_LATIN_FONT_CANDIDATES)
         if prefer_cjk
         else (*_LATIN_FONT_CANDIDATES, *_CJK_FONT_CANDIDATES)
     )
-    for p in candidates:
-        try:
-            return ImageFont.truetype(p, size)
-        except Exception:
-            continue
+    loaded = _load_first_font(candidates, size)
+    if loaded is not None:
+        return loaded
     try:
         return ImageFont.load_default(size=size)
     except Exception:  # pragma: no cover
         return ImageFont.load_default()
 
 
-_FONT_CACHE: Dict[Tuple[int, bool], Any] = {}
+_FONT_CACHE: Dict[Tuple[int, str], Any] = {}
+_GLYPH_CACHE: Dict[Tuple[int, str], bool] = {}
+_NOTDEF_CACHE: Dict[int, Tuple[Tuple[int, int], bytes]] = {}
 
 
-def _font(size: int, *, cjk: bool = False):
-    key = (max(int(size), 6), bool(cjk))
+def _font(size: int, *, cjk: bool = False, family: str | None = None):
+    role = family if family is not None else ("cjk" if cjk else "latin")
+    sz = max(int(round(size)), 6)
+    key = (sz, role)
     if key not in _FONT_CACHE:
-        _FONT_CACHE[key] = _load_font(key[0], prefer_cjk=key[1])
+        if role == "symbol":
+            f = _load_first_font(_SYMBOL_FONT_CANDIDATES, sz)
+            if f is None:
+                f = _load_font(sz, prefer_cjk=False)
+            _FONT_CACHE[key] = f
+        elif role == "cjk":
+            _FONT_CACHE[key] = _load_font(sz, prefer_cjk=True)
+        else:
+            _FONT_CACHE[key] = _load_font(sz, prefer_cjk=False)
     return _FONT_CACHE[key]
+
+
+def _font_candidates_for_size(size: int, role: str) -> List[Any]:
+    """Return ordered distinct font objects for a given role without duplicates."""
+    sz = max(int(round(size)), 6)
+    cache_key = (sz, f"list:{role}")
+    if cache_key in _FONT_CACHE:
+        return _FONT_CACHE[cache_key]
+    if role == "symbol":
+        cands = _SYMBOL_FONT_CANDIDATES
+    elif role == "cjk":
+        cands = _CJK_FONT_CANDIDATES
+    else:
+        cands = _LATIN_FONT_CANDIDATES
+    out: List[Any] = []
+    seen_paths: set[str] = set()
+    for path in cands:
+        try:
+            f = ImageFont.truetype(path, sz)
+            ident = str(getattr(f, "path", path))
+            if ident not in seen_paths:
+                seen_paths.add(ident)
+                out.append(f)
+        except Exception:
+            continue
+    if not out:
+        out.append(_font(sz, family=role))
+    _FONT_CACHE[cache_key] = out
+    return out
+
+
+def _notdef_signature(font) -> Tuple[Tuple[int, int], bytes]:
+    fid = id(font)
+    if fid not in _NOTDEF_CACHE:
+        try:
+            m = font.getmask("\ufffe")
+            _NOTDEF_CACHE[fid] = (tuple(m.size), bytes(m))
+        except Exception:
+            _NOTDEF_CACHE[fid] = ((0, 0), b"")
+    return _NOTDEF_CACHE[fid]
+
+
+def _font_has_glyph(font, ch: str) -> bool:
+    """Detect whether `font` has a genuine glyph for `ch` (not .notdef tofu box)."""
+    if not ch or ch.isspace():
+        return True
+    key = (id(font), ch)
+    cached = _GLYPH_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        mask = font.getmask(ch)
+        sig = (tuple(mask.size), bytes(mask))
+        notdef_sig = _notdef_signature(font)
+        has_it = sig[0][0] > 0 and sig[0][1] > 0 and sig != notdef_sig
+        if has_it and notdef_sig[0] == (0, 0):
+            # Fallback check against a known unassigned codepoint when \ufffe is empty
+            m2 = font.getmask("\u0378")
+            sig2 = (tuple(m2.size), bytes(m2))
+            if sig2[0][0] > 0 and sig == sig2:
+                has_it = False
+    except Exception:
+        has_it = False
+    _GLYPH_CACHE[key] = has_it
+    return has_it
+
+
+def _segment_by_font(txt: str, size_px: float) -> List[Tuple[str, Any, str]]:
+    """Split text into contiguous `(chunk, font, script_mode)` runs with zero tofu boxes.
+
+    `script_mode` is one of `"normal"`, `"sup"`, or `"sub"`. When no system symbol font
+    contains a Unicode superscript/subscript glyph (e.g. `\u207b` or `\u2082`), it is
+    decomposed into an ASCII character rendered with micro-offset superscript/subscript.
+    """
+    if not txt:
+        return []
+    sz = max(int(round(size_px)), 6)
+    sub_sz = max(int(round(size_px * 0.7)), 6)
+    latin_fonts = _font_candidates_for_size(sz, "latin")
+    symbol_fonts = _font_candidates_for_size(sz, "symbol")
+    cjk_fonts = _font_candidates_for_size(sz, "cjk")
+    sub_latin = _font(sub_sz, family="latin")
+
+    segments: List[Tuple[str, Any, str]] = []
+    for ch in txt:
+        chosen_font = None
+        chosen_char = ch
+        chosen_mode = "normal"
+
+        if ch.isspace():
+            chosen_font = segments[-1][1] if segments and segments[-1][2] == "normal" else latin_fonts[0]
+        elif _has_cjk(ch):
+            for f in (*cjk_fonts, *symbol_fonts, *latin_fonts):
+                if _font_has_glyph(f, ch):
+                    chosen_font = f
+                    break
+        elif ord(ch) < 128:
+            for f in (*latin_fonts, *symbol_fonts, *cjk_fonts):
+                if _font_has_glyph(f, ch):
+                    chosen_font = f
+                    break
+        else:
+            # Non-ASCII symbols, Greek letters, Unicode superscripts/subscripts
+            for f in (*symbol_fonts, *latin_fonts, *cjk_fonts):
+                if _font_has_glyph(f, ch):
+                    chosen_font = f
+                    break
+            if chosen_font is None:
+                if ch in _UNICODE_SUP_MAP:
+                    chosen_char = _UNICODE_SUP_MAP[ch]
+                    chosen_font = sub_latin
+                    chosen_mode = "sup"
+                elif ch in _UNICODE_SUB_MAP:
+                    chosen_char = _UNICODE_SUB_MAP[ch]
+                    chosen_font = sub_latin
+                    chosen_mode = "sub"
+
+        if chosen_font is None:
+            chosen_font = cjk_fonts[0] if _has_cjk(ch) else latin_fonts[0]
+
+        if segments and segments[-1][1] is chosen_font and segments[-1][2] == chosen_mode:
+            prev_txt, prev_font, prev_mode = segments[-1]
+            segments[-1] = (prev_txt + chosen_char, prev_font, prev_mode)
+        else:
+            segments.append((chosen_char, chosen_font, chosen_mode))
+
+    return segments
 
 
 def _axis_mappers(xmin, xmax, ymin, ymax, x0, y0, w, h):
@@ -279,7 +452,7 @@ def _scene_to_svg(scene: List[Dict[str, Any]], w_mm: float, h_mm: float) -> str:
                 else:
                     spans.append(_xml_escape(txt))
             d = {"x": item["x"], "y": item["y"],
-                 "font-family": "Arial, Helvetica, sans-serif",
+                 "font-family": "Arial, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif",
                  "font-size": size, "fill": item["fill"], "text-anchor": anchor}
             out.append(f'<text {_svg_attr(d)}>{"".join(spans)}</text>')
     out.append("</svg>")
@@ -293,11 +466,13 @@ def _scene_to_svg(scene: List[Dict[str, Any]], w_mm: float, h_mm: float) -> str:
 def _text_runs_width(runs, size):
     w = 0.0
     for txt, sub, sup in runs:
-        f = _font(int(size * (0.7 if (sub or sup) else 1.0)), cjk=_has_cjk(txt))
-        try:
-            w += f.getlength(txt)
-        except Exception:
-            w += len(txt) * size * 0.55
+        fs = size * (0.7 if (sub or sup) else 1.0)
+        for seg_txt, seg_font, seg_mode in _segment_by_font(str(txt), fs):
+            try:
+                w += seg_font.getlength(seg_txt)
+            except Exception:
+                eff = fs * (0.7 if seg_mode in ("sup", "sub") else 1.0)
+                w += len(seg_txt) * eff * 0.55
     return w
 
 
@@ -314,13 +489,20 @@ def _draw_text(draw, x, y, runs, size, fill, anchor, scale):
     cursor = cx
     for txt, sub, sup in runs:
         fs = size_px * (0.7 if (sub or sup) else 1.0)
-        f = _font(int(fs), cjk=_has_cjk(txt))
-        dy = size_px * 0.28 if sub else (-size_px * 0.28 if sup else 0.0)
-        draw.text((cursor, y + dy), txt, font=f, fill=fill, anchor="ls")
-        try:
-            cursor += f.getlength(txt)
-        except Exception:
-            cursor += len(txt) * fs * 0.55
+        base_dy = size_px * 0.28 if sub else (-size_px * 0.28 if sup else 0.0)
+        for seg_txt, seg_font, seg_mode in _segment_by_font(str(txt), fs):
+            if seg_mode == "sup":
+                dy = base_dy - fs * 0.28
+            elif seg_mode == "sub":
+                dy = base_dy + fs * 0.28
+            else:
+                dy = base_dy
+            draw.text((cursor, y + dy), seg_txt, font=seg_font, fill=fill, anchor="ls")
+            try:
+                cursor += seg_font.getlength(seg_txt)
+            except Exception:
+                eff = fs * (0.7 if seg_mode in ("sup", "sub") else 1.0)
+                cursor += len(seg_txt) * eff * 0.55
 
 
 def _scene_to_png(scene, w_mm, h_mm, dpi) -> bytes:
@@ -404,7 +586,8 @@ def _axes(scene, spec, xs, ys, *, categories=None, headers=(), square=False, bra
     left = min(14, width * 0.28)
     right = min(5, width * 0.1)
     w = width - left - right
-    top = 4.5 if spec.get("_panel") else 1.5
+    title_offset = float(spec.get("_title_offset") or 0.0)
+    top = (4.5 if spec.get("_panel") else 1.5) + title_offset
     if spec.get("y_label"):
         _label(scene, left, top + 2, spec["y_label"], w, 7, "start")
         top += 3.6
@@ -640,7 +823,11 @@ def _build_multi_panel(scene, spec, palette):
     if not 2 <= n <= 4:
         raise ValueError("multi_panel supports 2-4 panels")
     width, height = spec["_size"]
-    cw, ch = width / 2, height / math.ceil(n / 2)
+    title_offset = float(spec.get("_title_offset") or 0.0)
+    avail_h = height - title_offset
+    if avail_h < 12:
+        raise ValueError("Panel height insufficient after title offset")
+    cw, ch = width / 2, avail_h / math.ceil(n / 2)
     summaries = []
     for i, panel in enumerate(panels):
         if panel["figure_type"] == "multi_panel":
@@ -651,7 +838,7 @@ def _build_multi_panel(scene, spec, palette):
         size = (cw / scale, ch / scale)
         _label(sub, 1, 3, panel["label"], size[0] - 2, 8, "start")
         summaries.append(_build_single(sub, dict(panel, _size=size, _panel=True), palette))
-        dx, dy = i % 2 * cw, i // 2 * ch
+        dx, dy = i % 2 * cw, title_offset + (i // 2) * ch
         for item in sub:
             for key in ("x", "x1", "x2", "cx"):
                 if key in item:
@@ -678,10 +865,80 @@ _BUILDERS = {
 }
 
 
+def _validate_dpi(dpi: Any) -> int:
+    if isinstance(dpi, bool):
+        raise ValueError("dpi must be an integer between 36 and 1200, not bool")
+    if isinstance(dpi, float) and (not math.isfinite(dpi) or dpi != int(dpi)):
+        raise ValueError("dpi must be an integer between 36 and 1200")
+    try:
+        dpi_i = int(dpi)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("dpi must be an integer between 36 and 1200") from exc
+    if not 36 <= dpi_i <= 1200:
+        raise ValueError("dpi must be between 36 and 1200")
+    return dpi_i
+
+
+def _validate_figure_spec(spec: Any, *, _depth: int = 0) -> None:
+    if not isinstance(spec, dict):
+        raise ValueError("图表规格 spec 必须是对象。")
+    ft = spec.get("figure_type", "scatter_fit")
+    if not isinstance(ft, str) or ft not in _BUILDERS:
+        raise ValueError(f"不支持的图表类型：{ft!r}，可选：{sorted(_BUILDERS.keys())}")
+    data = spec.get("data")
+    if not isinstance(data, dict):
+        raise ValueError("spec.data 必须是 JSON 对象。")
+    if "dpi" in spec and spec["dpi"] is not None:
+        _validate_dpi(spec["dpi"])
+    if ft == "group_comparison":
+        groups = data.get("groups")
+        if not isinstance(groups, list) or not groups:
+            raise ValueError("group_comparison 的 data.groups 必须是非空数组。")
+        for idx, g in enumerate(groups):
+            if not isinstance(g, dict):
+                raise ValueError(f"group_comparison 的第 {idx + 1} 个分组必须是对象。")
+            vals = g.get("values")
+            if not isinstance(vals, (list, tuple, np.ndarray)) or len(vals) == 0:
+                raise ValueError(f"group_comparison 的第 {idx + 1} 个分组缺少非空 values 数组。")
+        anns = data.get("stat_annotations")
+        if anns is not None and not isinstance(anns, list):
+            raise ValueError("stat_annotations 必须是数组。")
+    elif ft == "kinetics_isotherm":
+        series = data.get("series")
+        if not isinstance(series, list) or not series:
+            raise ValueError("kinetics_isotherm 的 data.series 必须是非空数组。")
+        for idx, s in enumerate(series):
+            if not isinstance(s, dict):
+                raise ValueError(f"kinetics_isotherm 的第 {idx + 1} 条序列必须是对象。")
+    elif ft == "multi_panel":
+        if _depth > 0:
+            raise ValueError("Nested multi_panel is unsupported")
+        panels = data.get("panels")
+        if not isinstance(panels, list) or not (2 <= len(panels) <= 4):
+            raise ValueError("multi_panel 的 data.panels 必须是包含 2-4 个子图的数组。")
+        for panel in panels:
+            _validate_figure_spec(panel, _depth=_depth + 1)
+    elif ft == "nyquist_eis":
+        x_key = "Z'" if "Z'" in data else "x"
+        y_key = "-Z''" if "-Z''" in data else "y"
+        if not isinstance(data.get(x_key), (list, tuple, np.ndarray)) or not isinstance(data.get(y_key), (list, tuple, np.ndarray)):
+            raise ValueError("nyquist_eis 需要数值数组 Z'/-Z''（或 x/y）。")
+    else:
+        # scatter_fit / spectrum_deconv
+        if not isinstance(data.get("x"), (list, tuple, np.ndarray)) or not isinstance(data.get("y"), (list, tuple, np.ndarray)):
+            raise ValueError(f"{ft} 需要数值数组 data.x 与 data.y。")
+
+
 def _build_single(scene, spec, palette):
     ft = spec.get("figure_type", "scatter_fit")
     if ft not in _BUILDERS:
         raise ValueError(f"unknown figure_type: {ft}")
+    if not spec.get("_panel") and bool(spec.get("show_title", False)):
+        title_text = str(spec.get("title") or "").strip()
+        if title_text:
+            w_mm, _ = spec["_size"]
+            _label(scene, w_mm / 2.0, 4.0, title_text, max(6.0, w_mm - 4.0), 7.5, "middle")
+            spec = dict(spec, _title_offset=5.2)
     return _BUILDERS[ft](scene, spec, palette)
 
 
@@ -938,6 +1195,7 @@ def _resolve_spec(spec):
 
 
 def _prepare(spec):
+    _validate_figure_spec(spec)
     preset, palette = _resolve_spec(spec)
     clean = json.loads(json.dumps(spec, default=_plain, allow_nan=False))
     _normalize(clean)
@@ -948,6 +1206,9 @@ def _prepare(spec):
 
 
 def render_publication_figure(spec: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(spec, dict):
+        w, h = PRESETS["nature_single"]
+        return dict(ok=False, error="图表规格 spec 必须是对象。", preset="nature_single", palette="okabe_ito", width_mm=w, height_mm=h, dpi=300)
     preset, palette = _resolve_spec(spec)
     w, h = PRESETS[preset]
     result = dict(preset=preset, palette=palette, width_mm=w, height_mm=h, dpi=300)
@@ -976,9 +1237,7 @@ def render_publication_figure(spec: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def render_png_preview_bytes(spec: Dict[str, Any], dpi: int = 300) -> bytes:
-    dpi_i = int(dpi)
-    if not 36 <= dpi_i <= 1200:
-        raise ValueError("dpi must be between 36 and 1200")
+    dpi_i = _validate_dpi(dpi)
     clean, scene, _ = _prepare(spec)
     return _scene_to_png(scene, *clean["_size"], dpi_i)
 

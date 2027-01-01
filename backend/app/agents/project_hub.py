@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .. import crystals as crystals_mod
 from .. import storage
 from ..config import load_config, resolve_model_profile, resolve_tool_model
 from .llm_client import complete_chat
@@ -1199,17 +1200,19 @@ def _build_factual_asset_index(project_id: str, max_chars: int = 900) -> str:
 
 
 def build_knowledge_context(project_id: str, *, target: str = "chat", max_chars: int = 2400) -> str:
-    """Build a compact Knowledge Metabolism block (confirmed cards) + factual asset index."""
+    """Build a compact Knowledge Metabolism block (confirmed cards) + verified crystals + factual asset index."""
     pid = project_id if project_id and project_id != "all" else "default"
     rec = storage.get_project_pipeline_record(pid)
     if not rec.get("auto_inject_knowledge", True):
         return ""
     cards = list_active_verified_cards(pid, limit=30)
+    verified_crystals = crystals_mod.recall_crystals(pid, limit=10)
     asset_index = _build_factual_asset_index(pid, max_chars=min(900, max(360, max_chars // 2)))
-    if not cards and not asset_index:
+    if not cards and not verified_crystals and not asset_index:
         return ""
 
     blocks: list[str] = []
+    crystal_reserve = min(650, max(240, max_chars // 3)) if verified_crystals else 0
     used = 0
     if cards:
         by_type: dict[str, list[dict[str, Any]]] = {
@@ -1226,7 +1229,7 @@ def build_knowledge_context(project_id: str, *, target: str = "chat", max_chars:
             "paper": "## 项目持续知识代谢（仅含已确认结论与已核实文献，未审候选已排除）",
         }.get(target, "## 项目持续知识代谢（仅含已确认结论与常规活跃记忆，请继承并避免重复踩坑）")
 
-        card_budget = max_chars - (len(asset_index) + 20 if asset_index else 0)
+        card_budget = max_chars - (len(asset_index) + 20 if asset_index else 0) - crystal_reserve
         lines = [header]
         sections = [
             ("method_decision", "### 锁定研究方向与方法共识", 4),
@@ -1254,6 +1257,26 @@ def build_knowledge_context(project_id: str, *, target: str = "chat", max_chars:
                 lines.extend(block_lines)
         if len(lines) > 1:
             blocks.append("\n".join(lines))
+
+    if verified_crystals:
+        remaining_c = max_chars - sum(len(b) for b in blocks) - (4 if blocks else 0)
+        if remaining_c >= 80:
+            c_lines = ["### 【已核验科研结晶】"]
+            c_used = len(c_lines[0])
+            for cry in verified_crystals:
+                if cry.get("status") != "verified" or not cry.get("auto_recall"):
+                    continue
+                pin = "★ " if cry.get("pinned") else ""
+                origin = "文献摘录" if cry.get("source_kind") == "literature_quote" else "内部结晶"
+                cite = f" [@{cry['citation_key']}]" if cry.get("citation_key") else ""
+                snippet = str(cry.get("content") or "")[:160].replace("\n", " ")
+                ln = f"- {pin}[{origin}/{cry.get('crystal_type', 'insight')}]{cite} **{cry['title']}**：{snippet}"
+                if c_used + len(ln) + 2 > remaining_c:
+                    break
+                c_lines.append(ln)
+                c_used += len(ln) + 2
+            if len(c_lines) > 1:
+                blocks.append("\n".join(c_lines))
 
     if asset_index:
         remaining = max_chars - sum(len(b) for b in blocks) - (4 if blocks else 0)

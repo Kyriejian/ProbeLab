@@ -686,6 +686,8 @@ def init_db() -> None:
         conn.execute(
             "UPDATE image_jobs SET status = 'interrupted', error = '服务重启导致任务中断，请重试。' WHERE status IN ('pending', 'running')"
         )
+        from .crystals import init_crystals_table
+        init_crystals_table(conn)
 
 
 # ---- Projects ----

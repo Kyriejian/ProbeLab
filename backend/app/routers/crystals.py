@@ -1,0 +1,203 @@
+"""REST router for Research Crystals lifecycle, recall, and knowledge-card bridging."""
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Body, HTTPException, Query
+from pydantic import BaseModel
+
+from .. import crystals as crystals_mod
+
+router = APIRouter(tags=["research_crystals"])
+
+
+class CreateCrystalReq(BaseModel):
+    project_id: str = "default"
+    scope: str = "project"
+    crystal_type: str = "insight"
+    status: str = "candidate"
+    source_kind: str = "research_note"
+    origin_type: str | None = None
+    title: str
+    content: str = ""
+    evidence_quote: str = ""
+    source_quote: str | None = None
+    source_uri: str = ""
+    source_label: str = ""
+    citation_key: str = ""
+    paper_id: str | None = None
+    doi: str | None = None
+    page_number: int | None = None
+    supersedes_id: str = ""
+    tags: list[str] | None = None
+    pinned: bool = False
+    auto_recall: bool = True
+
+
+class UpdateCrystalReq(BaseModel):
+    scope: str | None = None
+    crystal_type: str | None = None
+    status: str | None = None
+    source_kind: str | None = None
+    title: str | None = None
+    content: str | None = None
+    evidence_quote: str | None = None
+    source_uri: str | None = None
+    source_label: str | None = None
+    citation_key: str | None = None
+    supersedes_id: str | None = None
+    tags: list[str] | None = None
+    pinned: bool | None = None
+    auto_recall: bool | None = None
+
+
+class BridgeKnowledgeReq(BaseModel):
+    scope: str = "project"
+    pinned: bool | None = None
+    auto_recall: bool = True
+    crystal_type: str | None = None
+
+
+@router.get("/api/crystals/recall")
+def api_recall_crystals(
+    project_id: str = Query(default="default"),
+    q: str = Query(default=""),
+    limit: int = Query(default=8, ge=1, le=50),
+    crystal_type: str | None = Query(default=None),
+) -> dict[str, Any]:
+    try:
+        items = crystals_mod.recall_crystals(
+            project_id,
+            q=q,
+            limit=limit,
+            increment_usage=False,
+            crystal_type=crystal_type,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "crystals": items,
+        "count": len(items),
+        "project_id": project_id,
+        "query": q,
+    }
+
+
+@router.get("/api/crystals")
+def api_list_crystals(
+    project_id: str | None = Query(default=None),
+    scope: str | None = Query(default=None),
+    crystal_type: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    q: str = Query(default=""),
+    pinned_only: bool = Query(default=False),
+    include_global: bool = Query(default=True),
+    limit: int = Query(default=200, ge=1, le=500),
+) -> dict[str, Any]:
+    try:
+        items = crystals_mod.list_crystals(
+            project_id=project_id,
+            scope=scope,
+            crystal_type=crystal_type,
+            status=status,
+            q=q,
+            pinned_only=pinned_only,
+            include_global=include_global,
+            limit=limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "crystals": items,
+        "counts": crystals_mod.summarize_crystals(items),
+    }
+
+
+@router.post("/api/crystals")
+def api_create_crystal(req: CreateCrystalReq) -> dict[str, Any]:
+    resolved_evidence = (req.evidence_quote or req.source_quote or "").strip()
+    resolved_source_kind = str(req.source_kind or "research_note").strip().lower()
+    if resolved_source_kind == "library_matrix":
+        origin_hint = str(req.origin_type or "").strip().lower()
+        is_lit = (
+            origin_hint == "literature"
+            or bool((req.citation_key or "").strip())
+            or bool((req.doi or "").strip())
+            or bool((req.paper_id or "").strip())
+        )
+        resolved_source_kind = "literature_quote" if is_lit else "research_note"
+    resolved_uri = (req.source_uri or "").strip()
+    if not resolved_uri and req.paper_id:
+        resolved_uri = f"probelab://library/{req.paper_id.strip()}"
+        if req.page_number is not None:
+            resolved_uri += f"#page={int(req.page_number)}"
+    resolved_label = (req.source_label or "").strip()
+    if not resolved_label and req.doi:
+        resolved_label = f"DOI: {req.doi.strip()}"
+
+    try:
+        crystal = crystals_mod.create_crystal(
+            project_id=req.project_id,
+            scope=req.scope,
+            crystal_type=req.crystal_type,
+            status=req.status,
+            source_kind=resolved_source_kind,
+            title=req.title,
+            content=req.content,
+            evidence_quote=resolved_evidence,
+            source_uri=resolved_uri,
+            source_label=resolved_label,
+            citation_key=req.citation_key,
+            supersedes_id=req.supersedes_id,
+            tags=req.tags,
+            pinned=req.pinned,
+            auto_recall=req.auto_recall,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "crystal": crystal}
+
+
+@router.post("/api/crystals/from-knowledge/{card_id}")
+def api_crystal_from_knowledge(
+    card_id: str,
+    req: BridgeKnowledgeReq | None = Body(default=None),
+) -> dict[str, Any]:
+    opts = req or BridgeKnowledgeReq()
+    try:
+        crystal = crystals_mod.bridge_from_knowledge_card(
+            card_id,
+            scope=opts.scope,
+            pinned=opts.pinned,
+            auto_recall=opts.auto_recall,
+            crystal_type_override=opts.crystal_type,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "crystal": crystal, "source_card_id": card_id}
+
+
+@router.patch("/api/crystals/{crystal_id}")
+def api_update_crystal(crystal_id: str, req: UpdateCrystalReq) -> dict[str, Any]:
+    payload = req.model_dump(exclude_unset=True)
+    try:
+        updated = crystals_mod.update_crystal(crystal_id, **payload)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not updated:
+        raise HTTPException(status_code=404, detail="找不到该科研结晶。")
+    return {"ok": True, "crystal": updated}
+
+
+@router.delete("/api/crystals/{crystal_id}")
+def api_delete_crystal(crystal_id: str) -> dict[str, Any]:
+    ok = crystals_mod.delete_crystal(crystal_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="找不到该科研结晶。")
+    return {"ok": True, "deleted": True, "id": crystal_id}
