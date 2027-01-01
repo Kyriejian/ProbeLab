@@ -6,6 +6,7 @@ import {
   FileCheck2,
   FileText,
   FlaskConical,
+  Gem,
   Library,
   Lightbulb,
   Loader2,
@@ -15,7 +16,17 @@ import {
   Terminal,
 } from 'lucide-react';
 import { api } from '../api';
+import { fetchVerifiedCrystals } from '../apiMatrixR7';
 import type { ReferenceItem, ReferenceKind } from '../types';
+import type { CrystalItem, CrystalOriginType } from '../types/r7Matrix';
+
+type PickerKind = ReferenceKind | 'crystal';
+
+interface PickerEntry extends Omit<ReferenceItem, 'kind'> {
+  kind: PickerKind;
+  crystalOrigin?: CrystalOriginType;
+  citationKey?: string;
+}
 
 interface Props {
   projectId: string;
@@ -26,7 +37,8 @@ interface Props {
   onClose: () => void;
 }
 
-const KIND_ICON: Record<ReferenceKind, React.ReactNode> = {
+const KIND_ICON: Record<PickerKind, React.ReactNode> = {
+  crystal: <Gem className="h-3.5 w-3.5 shrink-0" />,
   library_paper: <Library className="h-3.5 w-3.5 shrink-0" />,
   hypothesis: <FlaskConical className="h-3.5 w-3.5 shrink-0" />,
   knowledge: <BookMarked className="h-3.5 w-3.5 shrink-0" />,
@@ -41,6 +53,29 @@ const KIND_ICON: Record<ReferenceKind, React.ReactNode> = {
   plan: <FileCheck2 className="h-3.5 w-3.5 shrink-0" />,
 };
 
+function crystalToEntry(c: CrystalItem): PickerEntry {
+  const isLit = c.origin_type === 'literature';
+  const parts: string[] = [];
+  if (isLit) {
+    if (c.citation_key) parts.push(`\\cite{${c.citation_key}}`);
+    else if (c.doi) parts.push(c.doi);
+    if (c.page_number) parts.push(`p.${c.page_number}`);
+    if (!parts.length) parts.push('含文献溯源');
+  } else {
+    parts.push('内部结论 · 不生成 \\cite{}');
+  }
+  return {
+    uri: `probelab://crystal/${c.id}`,
+    kind: 'crystal',
+    label: c.title,
+    subtitle: parts.join(' · '),
+    badge: isLit ? '文献结晶' : '内部结晶',
+    pinned: Boolean(c.pinned),
+    crystalOrigin: c.origin_type,
+    citationKey: c.citation_key,
+  };
+}
+
 export const ReferencePicker: React.FC<Props> = ({
   projectId,
   conversationId,
@@ -49,10 +84,10 @@ export const ReferencePicker: React.FC<Props> = ({
   onSelect,
   onClose,
 }) => {
-  const [items, setItems] = useState<ReferenceItem[]>([]);
+  const [items, setItems] = useState<PickerEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeIdx, setActiveIdx] = useState(0);
-  const [kindFilter, setKindFilter] = useState<ReferenceKind | 'all'>('all');
+  const [kindFilter, setKindFilter] = useState<PickerKind | 'all'>('all');
   const boxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -68,30 +103,59 @@ export const ReferencePicker: React.FC<Props> = ({
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    api
-      .searchReferences({
-        projectId: projectId === 'all' ? 'default' : projectId,
-        conversationId: conversationId || '',
-        query,
-        kind: kindFilter,
-        limit: 24,
-      })
-      .then((res) => {
+    const pid = projectId === 'all' ? 'default' : projectId;
+
+    const load = async () => {
+      if (kindFilter === 'crystal') {
+        const res = await fetchVerifiedCrystals(pid, query, { allowNetworkWhenUnadvertised: true });
         if (!cancelled) {
-          setItems(res.items);
+          setItems(res.crystals.map(crystalToEntry));
           setActiveIdx(0);
         }
-      })
-      .catch(() => {
-        if (!cancelled) setItems([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+        return;
+      }
+
+      const [refRes, crysRes] = await Promise.all([
+        api
+          .searchReferences({
+            projectId: pid,
+            conversationId: conversationId || '',
+            query,
+            kind: kindFilter,
+            limit: 24,
+          })
+          .catch(() => ({ items: [] as ReferenceItem[], count: 0 })),
+        kindFilter === 'all'
+          ? fetchVerifiedCrystals(pid, query)
+          : Promise.resolve({ crystals: [] as CrystalItem[], available: false, source: 'unavailable' as const }),
+      ]);
+
+      if (!cancelled) {
+        const crystalEntries = crysRes.crystals.slice(0, 6).map(crystalToEntry);
+        const refEntries: PickerEntry[] = (refRes.items || []).map((item) => ({ ...item }));
+        setItems([...crystalEntries, ...refEntries]);
+        setActiveIdx(0);
+      }
+    };
+
+    void load().finally(() => {
+      if (!cancelled) setLoading(false);
+    });
     return () => {
       cancelled = true;
     };
   }, [projectId, conversationId, query, kindFilter]);
+
+  const emitSelect = (entry: PickerEntry) => {
+    onSelect({
+      uri: entry.uri,
+      kind: entry.kind as unknown as ReferenceKind,
+      label: entry.label,
+      subtitle: entry.subtitle,
+      badge: entry.badge,
+      pinned: entry.pinned,
+    });
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -106,15 +170,16 @@ export const ReferencePicker: React.FC<Props> = ({
         setActiveIdx((i) => (items.length ? (i - 1 + items.length) % items.length : 0));
       } else if (e.key === 'Enter' && items[activeIdx]) {
         e.preventDefault();
-        onSelect(items[activeIdx]);
+        emitSelect(items[activeIdx]);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [items, activeIdx, onSelect, onClose]);
 
-  const tabs: { id: ReferenceKind | 'all'; label: string }[] = [
+  const tabs: { id: PickerKind | 'all'; label: string }[] = [
     { id: 'all', label: '全部' },
+    { id: 'crystal', label: '结晶' },
     { id: 'library_paper', label: '文献库' },
     { id: 'hypothesis', label: '假说' },
     { id: 'knowledge', label: '知识卡' },
@@ -166,18 +231,23 @@ export const ReferencePicker: React.FC<Props> = ({
           </div>
         ) : items.length === 0 ? (
           <div className="py-5 text-center text-[12.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-            未匹配到科研对象（可先在项目总控沉淀知识卡或上传文件）
+            {kindFilter === 'crystal'
+              ? '当前项目暂无已核验结晶（可在文献对比矩阵或项目知识卡中一键沉淀）'
+              : '未匹配到科研对象（可先在项目总控沉淀知识卡或上传文件）'}
           </div>
         ) : (
           items.map((item, idx) => {
             const active = idx === activeIdx;
+            const isCrystal = item.kind === 'crystal';
+            const isLitCrystal = isCrystal && item.crystalOrigin === 'literature';
             return (
               <button
                 key={item.uri}
                 type="button"
+                data-testid={isCrystal ? `ref-picker-crystal-${item.uri.replace('probelab://crystal/', '')}` : undefined}
                 onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setActiveIdx(idx)}
-                onClick={() => onSelect(item)}
+                onClick={() => emitSelect(item)}
                 className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left transition"
                 style={{
                   backgroundColor: active ? 'var(--dl-hover)' : 'transparent',
@@ -191,13 +261,28 @@ export const ReferencePicker: React.FC<Props> = ({
                     {item.label}
                   </span>
                 </span>
-                <span className="flex items-center gap-2 shrink-0 max-w-[46%]">
+                <span className="flex items-center gap-2 shrink-0 max-w-[52%]">
                   <span className="text-[11.5px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
                     {item.subtitle}
                   </span>
-                  <span className="dl-pill-quiet px-1.5 py-0.5 rounded-[5px] text-[11.5px] font-medium shrink-0">
-                    {item.badge}
-                  </span>
+                  {isCrystal ? (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-[5px] text-[11.5px] font-medium shrink-0 border ${
+                        isLitCrystal ? 'dl-status-ok' : 'dl-pill-quiet border-[var(--dl-border-strong)]'
+                      }`}
+                      title={
+                        isLitCrystal
+                          ? '源自文献核验，含外部溯源信息'
+                          : '项目内部结晶，不代表外部文献引用，不会生成 \\cite{}'
+                      }
+                    >
+                      {item.badge}
+                    </span>
+                  ) : (
+                    <span className="dl-pill-quiet px-1.5 py-0.5 rounded-[5px] text-[11.5px] font-medium shrink-0">
+                      {item.badge}
+                    </span>
+                  )}
                 </span>
               </button>
             );

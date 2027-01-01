@@ -15,6 +15,7 @@ import {
   Eye,
   FileSpreadsheet,
   FileText,
+  Gem,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -33,8 +34,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api, ApiError } from '../api';
+import { dispatchOpenCrystalsEvent, fetchVerifiedCrystals } from '../apiMatrixR7';
 import { ClaimEntailmentPanel } from '../components/ClaimEntailmentPanel';
 import { EmptyState, SegmentedControl, WorkspaceHeaderSlot, useDialog } from '../components/ui';
+import type { CrystalItem } from '../types/r7Matrix';
 import type {
   BibVerificationEntry,
   PaperBibSearchHit,
@@ -389,7 +392,29 @@ export const PaperStudio: React.FC<Props> = ({
   const [bibSearchQ, setBibSearchQ] = useState('');
   const [bibSearching, setBibSearching] = useState(false);
   const [bibHits, setBibHits] = useState<PaperBibSearchHit[]>([]);
+  const [crystalMenuOpen, setCrystalMenuOpen] = useState(false);
+  const [crystalLoading, setCrystalLoading] = useState(false);
+  const [crystalItems, setCrystalItems] = useState<CrystalItem[]>([]);
+  const crystalMenuRef = useRef<HTMLDivElement | null>(null);
   const texAreaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!crystalMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (crystalMenuRef.current && !crystalMenuRef.current.contains(e.target as Node)) {
+        setCrystalMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCrystalMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [crystalMenuOpen]);
 
   // ---- Independent Audit & BibTeX Verification State ----
   const [reviewerModelId, setReviewerModelId] = useState('primary');
@@ -839,6 +864,37 @@ export const PaperStudio: React.FC<Props> = ({
       }
     });
     onShowToast('已智能插入至 main.tex 正文');
+  };
+
+  const handleToggleCrystalMenu = async () => {
+    const nextOpen = !crystalMenuOpen;
+    setCrystalMenuOpen(nextOpen);
+    if (!nextOpen) return;
+    setCrystalLoading(true);
+    try {
+      const res = await fetchVerifiedCrystals(projectId, '', { allowNetworkWhenUnadvertised: true });
+      setCrystalItems(res.crystals);
+    } catch {
+      setCrystalItems([]);
+    } finally {
+      setCrystalLoading(false);
+    }
+  };
+
+  const handleInsertCrystalNote = (crystal: CrystalItem) => {
+    const cleanBody = (crystal.content || crystal.summary || '').trim().replace(/\r?\n/g, ' ');
+    const citeKey = (crystal.citation_key || '').trim();
+    const isLitWithKey = crystal.origin_type === 'literature' && Boolean(citeKey);
+    const snippet = isLitWithKey
+      ? `\n% [文献结晶] ${crystal.title}${crystal.page_number ? ` (p.${crystal.page_number})` : ''}\n${cleanBody} \\cite{${citeKey}}\n`
+      : `\n% [内部结晶] ${crystal.title}（不含外部引文键，仅限内部论证参考）\n${cleanBody}\n`;
+    insertAtTexCursor(snippet);
+    setCrystalMenuOpen(false);
+    onShowToast(
+      isLitWithKey
+        ? `已插入文献结晶并附带 \\cite{${citeKey}}`
+        : '已插入内部结晶注释（未附加伪造引文键）',
+    );
   };
 
   const handleCompileCheck = async () => {
@@ -2482,12 +2538,15 @@ export const PaperStudio: React.FC<Props> = ({
               )}
             </div>
 
-            {/* Line-Numbered Editor + Quick Insert Sidebar */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-              <div className="lg:col-span-8 dl-card rounded-xl overflow-hidden flex flex-col">
+            {/* Line-Numbered Editor + Quick Insert Sidebar (warm-paper spacious rhythm) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <div
+                className="lg:col-span-8 dl-card rounded-xl overflow-visible flex flex-col"
+                style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border-soft)' }}
+              >
                 <div
-                  className="px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2"
-                  style={{ borderColor: 'var(--dl-border)', background: 'var(--dl-wash-bg)' }}
+                  className="px-3.5 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 rounded-t-xl"
+                  style={{ borderColor: 'var(--dl-border-soft)', background: 'var(--dl-wash-bg)' }}
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <SegmentedControl<'tex' | 'bib'>
@@ -2500,6 +2559,98 @@ export const PaperStudio: React.FC<Props> = ({
                         { value: 'bib', label: `references.bib (${bibKeysInDraft.length})` },
                       ]}
                     />
+                    <div ref={crystalMenuRef} className="relative">
+                      <button
+                        type="button"
+                        data-testid="paper-insert-crystal-btn"
+                        onClick={() => void handleToggleCrystalMenu()}
+                        className="dl-btn dl-btn-sm dl-btn-outline"
+                      >
+                        <Gem className="h-3.5 w-3.5" />
+                        <span>插入结晶笔记</span>
+                      </button>
+                      {crystalMenuOpen && (
+                        <div
+                          data-testid="paper-crystal-dropdown"
+                          className="dl-popover absolute left-0 top-full mt-1.5 z-40 w-[320px] max-w-[85vw] rounded-xl p-2 space-y-1.5"
+                        >
+                          <div
+                            className="px-2 py-1 flex items-center justify-between text-[11.5px]"
+                            style={{ color: 'var(--dl-text-muted)' }}
+                          >
+                            <span>已核验科研结晶</span>
+                            <span>仅真实引文键附 \cite&#123;&#125;</span>
+                          </div>
+                          {crystalLoading ? (
+                            <div
+                              className="py-4 flex items-center justify-center gap-2 text-[12px]"
+                              style={{ color: 'var(--dl-text-muted)' }}
+                            >
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" /> 读取结晶…
+                            </div>
+                          ) : crystalItems.length === 0 ? (
+                            <div className="px-2 py-3 text-[12px] space-y-2" style={{ color: 'var(--dl-text-muted)' }}>
+                              <p className="leading-5">
+                                当前项目暂无已核验结晶。可在文献对比矩阵单元格或项目知识卡中一键沉淀。
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  dispatchOpenCrystalsEvent({
+                                    title: '',
+                                    content: '',
+                                    origin_type: 'internal',
+                                    project_id: projectId,
+                                  });
+                                  setCrystalMenuOpen(false);
+                                }}
+                                className="dl-btn dl-btn-sm dl-btn-outline w-full"
+                              >
+                                <Gem className="h-3.5 w-3.5" /> 打开结晶区
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="max-h-60 overflow-y-auto space-y-1">
+                              {crystalItems.map((cr) => {
+                                const hasKey = cr.origin_type === 'literature' && Boolean(cr.citation_key);
+                                return (
+                                  <button
+                                    key={cr.id}
+                                    type="button"
+                                    onClick={() => handleInsertCrystalNote(cr)}
+                                    className="w-full text-left rounded-lg px-2.5 py-2 hover:bg-[var(--dl-hover)] space-y-1 transition"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span
+                                        className="text-[12.5px] font-medium truncate"
+                                        style={{ color: 'var(--dl-text)' }}
+                                      >
+                                        {cr.title}
+                                      </span>
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded-[5px] text-[11.5px] shrink-0 border ${
+                                          hasKey ? 'dl-status-ok' : 'dl-pill-quiet border-[var(--dl-border)]'
+                                        }`}
+                                      >
+                                        {hasKey ? `文献 · ${cr.citation_key}` : '内部结晶'}
+                                      </span>
+                                    </div>
+                                    {cr.content && (
+                                      <div
+                                        className="text-[11.5px] line-clamp-2 leading-snug"
+                                        style={{ color: 'var(--dl-text-muted)' }}
+                                      >
+                                        {cr.content}
+                                      </div>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
                     {editorDoc === 'tex' && highlightedTexLine && (
                       <span
                         data-testid="paper-jump-line-badge"
@@ -2701,7 +2852,7 @@ export const PaperStudio: React.FC<Props> = ({
           </div>
         ) : (
           /* ===================== TAB 4: INDEPENDENT REVIEW & BIBTEX AUDIT (P0 CRASH-SAFE + JUMP-TO-LINE) ===================== */
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
             {/* Left Card: Independent Review Agent & Numerical Consistency Auditor */}
             <section data-testid="paper-audit-review-card" className="dl-card rounded-xl p-5 space-y-4">
               <div className="space-y-1">
