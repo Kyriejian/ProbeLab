@@ -68,7 +68,7 @@ import { api } from './api';
 import { ContextRingButton } from './components/ContextRingButton';
 import { FirstUseStartCard } from './components/FirstUseStartCard';
 import { LazyBoundary } from './components/LazyBoundary';
-import { LiteratureLibrary } from './components/LiteratureLibrary';
+import { LiteratureLibrary, type LibrarySubView } from './components/LiteratureLibrary';
 import { ReferencePicker } from './components/ReferencePicker';
 import { ResearchStartCards } from './components/ResearchStartCards';
 import {
@@ -434,6 +434,7 @@ export default function App() {
   const [boardTargetId, setBoardTargetId] = useState('');
   const [planTargetId, setPlanTargetId] = useState('');
   const [replicationTargetId, setReplicationTargetId] = useState('');
+  const [libraryTargetSubView, setLibraryTargetSubView] = useState<LibrarySubView | null>(null);
   const [paperSeed, setPaperSeed] = useState('');
   const [paperTarget, setPaperTarget] = useState<{
     paperId?: string;
@@ -4046,7 +4047,29 @@ export default function App() {
               <LiteratureLibrary
                 projectId={activeProjectId}
                 projectName={projects.find((p) => p.id === activeProjectId)?.name}
-                hasModelKey={Boolean(config?.chat.has_api_key)}
+                hasModelKey={Boolean(
+                  config?.chat.has_api_key ||
+                    (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(\/|$)/i.test(config?.chat.base_url || '') &&
+                      (config?.chat.model || '').trim()),
+                )}
+                initialSubView={libraryTargetSubView}
+                onConsumeInitialSubView={() => setLibraryTargetSubView(null)}
+                onStartConversationWithPrompt={(promptText, mode) => {
+                  startNewTask('focused', mode ? canonicalModeId(mode) : 'data_experiment');
+                  setInputText(promptText);
+                  showToast('已将假说与最小验证方案带入研究对话，补充参数后可直接发送');
+                  window.setTimeout(() => {
+                    const el = textareaRef.current;
+                    if (!el) return;
+                    el.focus();
+                    const end = el.value.length;
+                    try {
+                      el.setSelectionRange(end, end);
+                    } catch {
+                      // ignore
+                    }
+                  }, 80);
+                }}
                 onOpenSettings={(tab) => {
                   setSettingsInitialTab((tab as SettingsTab) || 'chat');
                   setSettingsOpen(true);
@@ -4391,7 +4414,14 @@ export default function App() {
                           </div>
                           <ResearchStartCards
                             disabled={disabled}
-                            onOpenLibrary={() => switchWorkspace('library')}
+                            onOpenLibrary={() => {
+                              setLibraryTargetSubView('papers');
+                              switchWorkspace('library');
+                            }}
+                            onOpenGaps={() => {
+                              setLibraryTargetSubView('gaps');
+                              switchWorkspace('library');
+                            }}
                             onPick={(mode, prompt) => {
                               setWorkflowMode(mode);
                               setInputText(prompt);

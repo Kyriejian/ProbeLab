@@ -29,11 +29,19 @@ import type {
   LeadStatusResponse,
   LibraryChunksResponse,
   LibraryCollectResponse,
+  LibraryHypothesesGenerateResponse,
+  LibraryHypothesesListResponse,
+  LibraryHypothesisDeleteResponse,
+  LibraryHypothesisHandoffResponse,
+  LibraryHypothesisPatchResponse,
   LibraryImportZoteroResponse,
   LibraryListResponse,
   LibraryMatricesResponse,
   LibraryMatrixResponse,
+  LibraryPairwiseReviewResponse,
   LibraryPaper,
+  LibraryPrecedentCheckResponse,
+  LibraryPrecedentChecksListResponse,
   LibraryQueryResponse,
   LibraryUploadResponse,
   LifecycleHookItem,
@@ -61,6 +69,7 @@ import type {
   ReplicationCompareResponse,
   ReplicationRunItem,
   ResearchEvidenceDetail,
+  ResearchHypothesis,
   ResearchRunCompareResponse,
   ResearchRunSummary,
   ResearchBoardItem,
@@ -1617,4 +1626,103 @@ export const api = {
 
   libraryBibtexUrl: (projectId: string) =>
     `/api/projects/${encodeURIComponent(projectId)}/library/bibtex`,
+
+  // ---- Round 3 Track 3C: Research Gap Discovery, Precedent Check & Falsifiable Hypotheses ----
+  listLibraryHypotheses: (projectId: string) =>
+    req<LibraryHypothesesListResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/library/hypotheses`,
+    ),
+
+  generateLibraryHypotheses: (
+    projectId: string,
+    payload: {
+      topic?: string;
+      focus?: string;
+      paper_ids?: string[];
+      count?: number;
+      run_precedent_check?: boolean;
+    },
+  ) =>
+    req<LibraryHypothesesGenerateResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/library/hypotheses/generate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  updateLibraryHypothesis: (
+    projectId: string,
+    hypothesisId: string,
+    patch: Partial<
+      Pick<
+        ResearchHypothesis,
+        | 'title'
+        | 'gap_summary'
+        | 'hypothesis_statement'
+        | 'mechanism_rationale'
+        | 'status'
+        | 'feasibility'
+        | 'falsification_test'
+      >
+    >,
+  ) =>
+    req<LibraryHypothesisPatchResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/library/hypotheses/${encodeURIComponent(hypothesisId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      },
+    ),
+
+  deleteLibraryHypothesis: (projectId: string, hypothesisId: string) =>
+    req<LibraryHypothesisDeleteResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/library/hypotheses/${encodeURIComponent(hypothesisId)}`,
+      { method: 'DELETE' },
+    ),
+
+  runLibraryPrecedentCheck: (
+    projectId: string,
+    payload: {
+      idea_text: string;
+      title?: string;
+      hypothesis_id?: string;
+      sources?: string[];
+      limit?: number;
+    },
+  ) =>
+    req<LibraryPrecedentCheckResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/library/precedent-check`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  listLibraryPrecedentChecks: (projectId: string) =>
+    req<LibraryPrecedentChecksListResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/library/precedent-checks`,
+    ),
+
+  runLibraryPairwiseReview: (
+    projectId: string,
+    payload: { hypothesis_ids: string[]; profile_ids?: string[] },
+  ) =>
+    req<LibraryPairwiseReviewResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/library/hypotheses/pairwise-review`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  getLibraryHypothesisHandoffPrompt: (projectId: string, hypothesisId: string) =>
+    req<LibraryHypothesisHandoffResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/library/hypotheses/${encodeURIComponent(hypothesisId)}/handoff-prompt`,
+      { method: 'POST' },
+    ),
 };

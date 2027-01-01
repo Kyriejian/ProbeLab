@@ -866,6 +866,59 @@ def main() -> int:
                 f"notice={zotero_txt[:120]}, dialogs={native_dialogs_triggered[:2]}",
             )
 
+            # ---- R3. Round 3 research gap discovery, precedent check & falsifiable hypothesis workbench ----
+            r3_core_nav = sidebar.locator('nav[aria-label="核心导航"] button')
+            r3_core_labels = [((r3_core_nav.nth(i).inner_text() or "").strip()) for i in range(r3_core_nav.count())]
+            r3_tabs = page.locator('[role="tablist"][aria-label="文献库工作视图"] [role="tab"]')
+            r3_tab_labels = [((r3_tabs.nth(i).inner_text() or "").strip()) for i in range(r3_tabs.count())]
+            expected_r3_tabs = ["项目文献列表", "对比矩阵", "全文问答检索", "空白与创新查新"]
+            audit.check(
+                "R3.1",
+                "核心侧栏保持严格 5 项且文献库顶栏包含 4 个子视图（含空白与创新查新）",
+                r3_core_labels == EXPECTED_CORE_NAV and r3_tab_labels == expected_r3_tabs,
+                f"coreNav={r3_core_labels}, subviews={r3_tab_labels}",
+            )
+
+            page.locator('[role="tab"]', has_text="空白与创新查新").first.click()
+            gaps_view = page.locator('[data-testid="library-gaps-view"]')
+            gaps_view.wait_for(state="visible", timeout=6000)
+            has_prec_form = page.locator('[data-testid="precedent-check-form"]').is_visible()
+            has_prec_input = page.locator('[data-testid="precedent-idea-input"]').is_visible()
+            has_prec_btn = page.locator('[data-testid="precedent-check-btn"]').is_visible()
+            has_gen_form = page.locator('[data-testid="hypothesis-generate-form"]').is_visible()
+            has_gen_btn = page.locator('[data-testid="hypothesis-generate-btn"]').is_visible()
+            if has_gen_btn:
+                page.locator('[data-testid="hypothesis-generate-btn"]').click()
+                page.wait_for_timeout(180)
+            gaps_notice = page.locator('[data-testid="gaps-notice"]')
+            gaps_notice_ok = gaps_notice.count() > 0 and gaps_notice.first.is_visible()
+            gaps_notice_txt = gaps_notice.first.inner_text() if gaps_notice_ok else ""
+            if has_prec_input and has_prec_btn:
+                page.locator('[data-testid="precedent-idea-input"]').fill("二维氮化碳单原子界面光催化产氢原位表征")
+                page.locator('[data-testid="precedent-check-btn"]').click()
+                page.wait_for_timeout(180)
+            gaps_text = gaps_view.inner_text() or ""
+            forbidden_rating_token = chr(69) + "lo"
+            has_forbidden_rating = forbidden_rating_token.lower() in gaps_text.lower()
+            audit.check(
+                "R3.2",
+                "空白与创新查新子视图双轨表单正常渲染，触发诚实降级提示且零弹窗、零异常、零伪评分文案",
+                has_prec_form
+                and has_prec_input
+                and has_prec_btn
+                and has_gen_form
+                and has_gen_btn
+                and gaps_notice_ok
+                and any(k in gaps_notice_txt for k in ("后端", "模型", "接口"))
+                and not has_forbidden_rating
+                and not native_dialogs_triggered
+                and not console_errors
+                and not page_errors,
+                f"precForm={has_prec_form}, genBtn={has_gen_btn}, notice={gaps_notice_txt[:80]}, "
+                f"forbiddenRating={has_forbidden_rating}, dialogs={native_dialogs_triggered[:2]}, "
+                f"errors={len(console_errors) + len(page_errors)}",
+            )
+
             # Back to chat home so subsequent E1.light / labs-toggle checks match the original flow.
             page.locator('[data-testid="sidebar-nav-chat"]').first.click()
             page.wait_for_timeout(260)
