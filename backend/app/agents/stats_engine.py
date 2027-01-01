@@ -836,12 +836,12 @@ def correlation_analysis(x, y, method: str = "pearson") -> Dict[str, Any]:
     _variable(y)
     warnings = _small(n)
     if method.lower() in ("pearson", "r"):
-        r = float(np.corrcoef(x, y)[0, 1])
-        p = betai((n - 2)/2, .5, 1-r*r)
+        r = float(np.clip(np.corrcoef(x, y)[0, 1], -1.0, 1.0))
+        p = betai((n - 2)/2, .5, max(0.0, 1.0 - r*r))
         if n == 3:
             ci = [-1., 1.]
             warnings.append("Fisher-z interval uninformative for n=3")
-        elif abs(r) == 1:
+        elif abs(r) >= 1.0:
             ci = [r, r]
         else:
             z, delta = math.atanh(r), norm_ppf(.975) / math.sqrt(n-3)
@@ -934,27 +934,41 @@ def run_statistical_test(test_type: str, data, options: Dict[str, Any] | None = 
     options = options or {}
     t = test_type.lower().replace("-", "_").replace(" ", "_")
     if t in ("ttest_independent", "ttest_ind", "independent", "t_test_ind"):
-        return ttest_independent(data["a"], data["b"], options)
+        a = data["a"] if "a" in data else data["x"]
+        b = data["b"] if "b" in data else data["y"]
+        return ttest_independent(a, b, options)
     if t in ("ttest_paired", "paired"):
-        return ttest_paired(data["a"], data["b"])
+        a = data["a"] if "a" in data else data["x"]
+        b = data["b"] if "b" in data else data["y"]
+        return ttest_paired(a, b)
     if t in ("ttest_one_sample", "one_sample"):
-        return ttest_one_sample(data["a"], float(options.get("mu", 0.0)))
+        a = data["a"] if "a" in data else data["x"]
+        mu = float(options.get("mu", data.get("mu", 0.0)))
+        return ttest_one_sample(a, mu)
     if t in ("anova_one_way", "anova"):
         return anova_one_way(*data["groups"])
     if t in ("mann_whitney_u", "mwu"):
-        return mann_whitney_u(data["a"], data["b"])
+        a = data["a"] if "a" in data else data["x"]
+        b = data["b"] if "b" in data else data["y"]
+        return mann_whitney_u(a, b)
     if t in ("wilcoxon_signed_rank", "wilcoxon"):
-        return wilcoxon_signed_rank(data["a"], data.get("b"))
+        a = data["a"] if "a" in data else data["x"]
+        b = data["b"] if "b" in data else data.get("y")
+        return wilcoxon_signed_rank(a, b)
     if t in ("kruskal_wallis", "kw"):
         return kruskal_wallis(*data["groups"])
     if t in ("chi2_independence", "chi2", "chi_square"):
-        return chi2_independence(data["observed"])
+        obs = data["observed"] if "observed" in data else data["table"]
+        return chi2_independence(obs)
     if t in ("fisher_exact_2x2", "fisher"):
-        return fisher_exact_2x2(data["table"])
+        tbl = data["table"] if "table" in data else data["observed"]
+        return fisher_exact_2x2(tbl)
     if t in ("normality", "normality_diagnostics", "jarque_bera"):
-        return normality_diagnostics(data["x"])
+        x = data["x"] if "x" in data else data["a"]
+        return normality_diagnostics(x)
     if t == "adjust_pvalues":
-        values = _sample(data["pvalues"]).tolist()
+        raw_p = data["pvalues"] if "pvalues" in data else data["p_values"]
+        values = _sample(raw_p).tolist()
         method = options.get("method", "bh_fdr")
         adjusted = adjust_pvalues(values, method).tolist()
         return _wrap({"adjusted": adjusted, "method": method}, f"Adjusted {len(values)} P values using {method}.",
@@ -1007,7 +1021,13 @@ def _solve(predict, y, starts, lower, upper, options, *, residual_scale=None):
             if rss <= floor or np.linalg.norm(grad, np.inf) <= 1e-11 * math.sqrt(rss):
                 converged = True
                 break
-            delta = np.linalg.solve(scaled.T @ scaled + damping*np.eye(len(p)), grad)/scale
+            try:
+                delta = np.linalg.solve(scaled.T @ scaled + damping*np.eye(len(p)), grad)/scale
+            except np.linalg.LinAlgError:
+                damping *= 5
+                if damping > 1e12:
+                    break
+                continue
             proposal = np.clip(p+delta, lower, upper)
             trial = y - predict(proposal)
             cost = trial @ trial

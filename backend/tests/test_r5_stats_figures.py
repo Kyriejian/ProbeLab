@@ -329,3 +329,40 @@ def test_no_invented_significance_or_truncated_series():
     assert not render_publication_figure(dict(GROUP,data=bad))['ok']
     assert not render_publication_figure(dict(SCATTER,data=dict(SCATTER['data'],y=[0])))['ok']
     assert not render_publication_figure(dict(SCATTER,data=dict(SCATTER['data'],converged=False)))['ok']
+
+
+def test_unified_statistical_dispatch_and_repro():
+    cases = [
+        ('ttest_independent', {'a': [1, 2, 3, 4], 'b': [2.5, 3.5, 4.5, 5.5]}, None),
+        ('ttest_paired', {'x': [2, 3, 4, 5, 6], 'y': [1, 1.5, 2, 2.5, 3]}, None),
+        ('ttest_one_sample', {'a': [2, 3, 4, 5, 6], 'mu': 1.0}, None),
+        ('anova_one_way', {'groups': [[1, 2, 3], [3, 4, 5], [5, 6, 7]]}, None),
+        ('mann_whitney_u', {'x': [1, 2, 2, 3], 'y': [2, 3, 4, 5]}, None),
+        ('wilcoxon_signed_rank', {'x': [1, -2, 2, 3, 0]}, None),
+        ('kruskal_wallis', {'groups': [[1, 2, 2], [3, 4, 5], [6, 7, 8]]}, None),
+        ('chi2_independence', {'observed': [[10, 20], [20, 10]]}, None),
+        ('fisher_exact_2x2', {'table': [[1, 9], [11, 3]]}, None),
+        ('normality_diagnostics', {'x': [-2, -1, 0, 1, 2]}, None),
+        ('adjust_pvalues', {'pvalues': [0.04, 0.01, 0.03, 0.5]}, {'method': 'bh_fdr'}),
+        ('correlation_analysis', {'x': [1, 2, 3, 4, 5], 'y': [1, 3, 2, 5, 4]}, {'method': 'pearson'}),
+        ('ols_regression', {'X': [[1, 2], [2, 1], [3, 4], [4, 3], [5, 6], [6, 5]],
+                            'y': [3, 3.5, 7.2, 7.1, 11.0, 10.8]}, {'feature_names': ['f1', 'f2']}),
+    ]
+    for test_type, data, opts in cases:
+        res = st.run_statistical_test(test_type, data, opts)
+        assert audit(res) is not None
+
+
+def test_ftir_raman_and_custom_dpi_preview():
+    x = np.linspace(400.0, 4000.0, 361)
+    y = 0.2 + 1.5 * np.exp(-((x - 1650.0) / 80.0) ** 2) + 2.0 * np.exp(-((x - 3400.0) / 120.0) ** 2)
+    for kind in ('ftir', 'raman'):
+        r = st.fit_scientific_model('spectrum_deconvolution', x, y, {'spectrum_kind': kind, 'baseline': 'linear'})
+        assert r['converged'] and r['n_peaks'] == 2
+        close(sorted(pk['center'] for pk in r['peaks']), [1650.0, 3400.0], 1e-4)
+    png150 = render_png_preview_bytes(dict(SCATTER, preset='acs_single'), dpi=150)
+    with Image.open(io.BytesIO(png150)) as img:
+        img.load()
+        assert img.size == (round(84.0 * 150 / 25.4), round(64.0 * 150 / 25.4))
+    with pytest.raises(ValueError):
+        render_png_preview_bytes(SCATTER, dpi=0)

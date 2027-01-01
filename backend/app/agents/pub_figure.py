@@ -474,7 +474,7 @@ def _build_group_comparison(scene, spec, palette):
         if kind in ("sem", "ci95"):
             e /= math.sqrt(len(g))
             if kind == "ci95" and e:
-                from app.agents.stats_engine import t_ppf
+                from .stats_engine import t_ppf
                 e *= t_ppf(0.975, len(g) - 1)
         errors.append(e)
     annotations = data.get("stat_annotations", [])
@@ -848,7 +848,7 @@ def _latex_snippet(spec: Dict[str, Any]) -> str:
     w, h = PRESETS.get(preset, (89.0, 68.0))
     caption = _caption(spec.get("figure_type", "figure"), spec.get("data", {}),
                        preset, "en")
-    escapes = {'%': r'\%', '<': '$<$', '_': r'\_', '&': r'\&', '#': r'\#',
+    escapes = {'%': r'\%', '<': '$<$', '>': '$>$', '_': r'\_', '&': r'\&', '#': r'\#',
                '{': r'\{', '}': r'\}', '$': r'\$', '\\': r'\textbackslash{}',
                '^': r'\textasciicircum{}', '~': r'\textasciitilde{}'}
     caption = ''.join(escapes.get(c, c) for c in caption)
@@ -944,15 +944,18 @@ def render_publication_figure(spec: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def render_png_preview_bytes(spec: Dict[str, Any], dpi: int = 300) -> bytes:
+    dpi_i = int(dpi)
+    if dpi_i <= 0:
+        raise ValueError("dpi must be positive")
     clean, scene, _ = _prepare(spec)
-    return _scene_to_png(scene, *clean["_size"], int(dpi))
+    return _scene_to_png(scene, *clean["_size"], dpi_i)
 
 
 def build_paper_figure_bundle(spec: Dict[str, Any]) -> Dict[str, Any]:
     result = render_publication_figure(spec)
     if not result["ok"]:
         return dict(result, png_bytes=b"", csv_truth_text="", svg_text="")
-    clean = json.loads(json.dumps(spec, default=_plain))
+    clean = json.loads(json.dumps(spec, default=_plain, allow_nan=False))
     _normalize(clean)
     ft, data = clean["figure_type"], clean["data"]
     preset = clean["preset"] = result["preset"]
