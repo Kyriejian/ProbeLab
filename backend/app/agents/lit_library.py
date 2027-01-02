@@ -17,7 +17,8 @@ import httpx
 
 from .. import storage
 from ..config import load_config
-from . import fulltext, literature, privacy
+from ..db import pdf_citations_jobs
+from . import citation_io, fulltext, literature, pdf_struct, privacy
 from .llm_client import complete_chat
 
 DEFAULT_MATRIX_COLUMNS = [
@@ -139,15 +140,63 @@ def _metadata_value(metadata: Any, name: str) -> str:
     return _clean_text(getattr(metadata, name, ""))
 
 
+def _extract_pdf_metadata(raw: bytes) -> dict[str, str]:
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(raw))
+        md = reader.metadata
+        return {key: _metadata_value(md, key) for key in ("title", "author", "subject", "keywords")}
+    except Exception:
+        return {"title": "", "author": "", "subject": "", "keywords": ""}
+
+
 def _extract_pdf_pages(raw: bytes) -> tuple[list[dict[str, Any]], dict[str, str]]:
     errors: list[str] = []
+    # Prefer layout-aware two-column parser with normalized block coordinates
+    try:
+        parsed = pdf_struct.parse_pdf_structured(raw, include_blocks=True)
+        parsed_pages = parsed.get("pages") if isinstance(parsed, dict) else None
+        if isinstance(parsed_pages, list) and parsed_pages:
+            pdf_meta = _extract_pdf_metadata(raw)
+            pages_out: list[dict[str, Any]] = []
+            for idx, sp in enumerate(parsed_pages, 1):
+                raw_blocks = sp.get("blocks") if isinstance(sp.get("blocks"), list) else []
+                clean_blocks = [
+                    b for b in raw_blocks
+                    if isinstance(b, dict) and isinstance(b.get("bbox"), list) and len(b["bbox"]) == 4
+                ]
+                pages_out.append(
+                    {
+                        "page_number": int(sp.get("page_number") or idx),
+                        "text": str(sp.get("text") or ""),
+                        "page_width": float(sp.get("page_width") or 612.0),
+                        "page_height": float(sp.get("page_height") or 792.0),
+                        "is_two_column": bool(sp.get("is_two_column")),
+                        "section": str(sp.get("section") or ""),
+                        "blocks": clean_blocks,
+                        "coordinate_mode": "pdf_blocks" if clean_blocks else "text_only",
+                    }
+                )
+            return pages_out, pdf_meta
+    except Exception as exc:
+        errors.append(type(exc).__name__)
+
     try:
         import fitz
 
         document = fitz.open(stream=raw, filetype="pdf")
         metadata = document.metadata or {}
         pages = [
-            {"page_number": index + 1, "text": page.get_text("text") or ""}
+            {
+                "page_number": index + 1,
+                "text": page.get_text("text") or "",
+                "page_width": float(page.rect.width or 612.0),
+                "page_height": float(page.rect.height or 792.0),
+                "is_two_column": False,
+                "blocks": [],
+                "coordinate_mode": "text_only",
+            }
             for index, page in enumerate(document)
         ]
         document.close()
@@ -159,10 +208,20 @@ def _extract_pdf_pages(raw: bytes) -> tuple[list[dict[str, Any]], dict[str, str]
 
         reader = PdfReader(io.BytesIO(raw))
         metadata = reader.metadata
-        pages = [
-            {"page_number": index + 1, "text": page.extract_text() or ""}
-            for index, page in enumerate(reader.pages)
-        ]
+        pages = []
+        for index, page in enumerate(reader.pages):
+            mb = page.mediabox
+            pages.append(
+                {
+                    "page_number": index + 1,
+                    "text": page.extract_text() or "",
+                    "page_width": float(mb.width or 612.0),
+                    "page_height": float(mb.height or 792.0),
+                    "is_two_column": False,
+                    "blocks": [],
+                    "coordinate_mode": "text_only",
+                }
+            )
         return pages, {key: _metadata_value(metadata, key) for key in ("title", "author", "subject", "keywords")}
     except Exception as exc:
         errors.append(type(exc).__name__)
@@ -206,10 +265,48 @@ def _section_for_text(text: str) -> str:
     return ""
 
 
-def _split_page(page_number: int, text: str, chunk_size: int = 900, overlap: int = 140) -> list[dict[str, Any]]:
+def _map_blocks_to_spans(normalized_text: str, blocks: list[dict[str, Any]] | None) -> list[tuple[int, int, dict[str, Any]]]:
+    """Locate each layout block's character interval inside the normalized page text."""
+    if not normalized_text or not blocks:
+        return []
+    mapped: list[tuple[int, int, dict[str, Any]]] = []
+    cursor = 0
+    for blk in blocks:
+        btxt = str(blk.get("text") or "").replace("\r\n", "\n").strip()
+        if not btxt:
+            continue
+        pos = normalized_text.find(btxt, cursor)
+        if pos == -1:
+            pos = normalized_text.find(btxt)
+        if pos >= 0:
+            end_pos = pos + len(btxt)
+            cursor = max(cursor, end_pos)
+            mapped.append((pos, end_pos, blk))
+            continue
+        # Fallback: match first non-empty line of the block
+        first_ln = next((ln.strip() for ln in btxt.splitlines() if ln.strip()), "")
+        if first_ln:
+            lpos = normalized_text.find(first_ln, cursor)
+            if lpos == -1:
+                lpos = normalized_text.find(first_ln)
+            if lpos >= 0:
+                end_pos = min(len(normalized_text), lpos + len(btxt))
+                cursor = max(cursor, lpos + len(first_ln))
+                mapped.append((lpos, end_pos, blk))
+    return mapped
+
+
+def _split_page(
+    page_number: int,
+    text: str,
+    chunk_size: int = 900,
+    overlap: int = 140,
+    blocks: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     normalized = str(text or "").replace("\r\n", "\n").strip()
     if not normalized:
         return []
+    block_spans = _map_blocks_to_spans(normalized, blocks)
     chunks: list[dict[str, Any]] = []
     start = 0
     chunk_index = 0
@@ -221,7 +318,21 @@ def _split_page(page_number: int, text: str, chunk_size: int = 900, overlap: int
                 end = boundary
         part = normalized[start:end].strip()
         if part:
+            hit_bboxes: list[dict[str, Any]] = []
+            for b_start, b_end, blk in block_spans:
+                if b_end > start and b_start < end:
+                    hit_bboxes.append(
+                        {
+                            "block_id": str(blk.get("block_id") or ""),
+                            "page_number": int(blk.get("page_number") or page_number),
+                            "column": str(blk.get("column") or "single"),
+                            "section": str(blk.get("section") or ""),
+                            "bbox": list(blk.get("bbox") or []),
+                        }
+                    )
+            coord_mode = "pdf_blocks" if hit_bboxes else "text_only"
             chunks.append({
+                "id": uuid.uuid4().hex[:16],
                 "page_number": page_number,
                 "chunk_index": chunk_index,
                 "section": _section_for_text(part),
@@ -229,6 +340,8 @@ def _split_page(page_number: int, text: str, chunk_size: int = 900, overlap: int
                 "text": part,
                 "char_start": start,
                 "char_end": end,
+                "bbox_json": json.dumps(hit_bboxes, ensure_ascii=False),
+                "coordinate_mode": coord_mode,
             })
             chunk_index += 1
         if end >= len(normalized):
@@ -240,9 +353,16 @@ def _split_page(page_number: int, text: str, chunk_size: int = 900, overlap: int
 def _build_chunks(pages: list[dict[str, Any]], abstract: str = "") -> list[dict[str, Any]]:
     chunks: list[dict[str, Any]] = []
     for page in pages:
-        chunks.extend(_split_page(int(page["page_number"]), str(page.get("text") or "")))
+        chunks.extend(
+            _split_page(
+                int(page["page_number"]),
+                str(page.get("text") or ""),
+                blocks=page.get("blocks") if isinstance(page.get("blocks"), list) else None,
+            )
+        )
     if abstract.strip():
         chunks.append({
+            "id": uuid.uuid4().hex[:16],
             "page_number": 0,
             "chunk_index": 0,
             "section": "Abstract",
@@ -250,6 +370,8 @@ def _build_chunks(pages: list[dict[str, Any]], abstract: str = "") -> list[dict[
             "text": _clean_text(abstract),
             "char_start": 0,
             "char_end": len(abstract),
+            "bbox_json": "[]",
+            "coordinate_mode": "text_only",
         })
     return chunks
 
@@ -346,6 +468,7 @@ async def ingest_local_pdf(project_id: str, raw: bytes, filename: str = "paper.p
         raise ValueError("上传文件不是合法 PDF（缺少 %PDF- 文件头）。")
     if len(raw) > MAX_PDF_BYTES:
         raise ValueError("PDF 超过 64 MB 大小限制。")
+    pdf_citations_jobs.ensure_r8_schema()
     pages, pdf_metadata = _extract_pdf_pages(raw)
     paper_metadata = _derive_pdf_metadata(pages, pdf_metadata, metadata)
     paper_metadata.update({"source_type": str((metadata or {}).get("source_type") or "upload")})
@@ -367,8 +490,20 @@ async def ingest_local_pdf(project_id: str, raw: bytes, filename: str = "paper.p
     )
     chunks = _build_chunks(pages, paper_metadata.get("abstract", ""))
     stored_chunks = storage.replace_paper_chunks(project_id, paper["id"], chunks)
+    pdf_citations_jobs.save_paper_layout_and_chunk_bboxes(
+        project_id, paper["id"], pages, stored_chunks, chunks
+    )
+    stored_chunks = storage.list_paper_chunks(project_id, paper["id"])
     final_paper = storage.get_project_paper(project_id, paper["id"])
-    return {"ok": True, "paper": final_paper, "chunks": stored_chunks, "page_count": len(pages), "chunk_count": len(stored_chunks)}
+    has_blocks = any(pg.get("coordinate_mode") == "pdf_blocks" for pg in pages)
+    return {
+        "ok": True,
+        "paper": final_paper,
+        "chunks": stored_chunks,
+        "page_count": len(pages),
+        "chunk_count": len(stored_chunks),
+        "coordinate_mode": "pdf_blocks" if has_blocks else "text_only",
+    }
 
 
 async def fetch_fulltext(project_id: str, paper_id: str) -> dict[str, Any]:
@@ -503,50 +638,160 @@ async def collect_to_library(project_id: str, executor: Any, request: dict[str, 
     }
 
 
+_ZOTERO_ITEM_TYPE_MAP: dict[str, str] = {
+    "journalArticle": "article",
+    "magazineArticle": "article",
+    "newspaperArticle": "article",
+    "conferencePaper": "inproceedings",
+    "book": "book",
+    "bookSection": "incollection",
+    "thesis": "phdthesis",
+    "report": "techreport",
+    "preprint": "misc",
+    "manuscript": "unpublished",
+}
+
+
 async def import_from_zotero(project_id: str) -> dict[str, Any]:
+    pdf_citations_jobs.ensure_r8_schema()
     endpoint = "http://127.0.0.1:23119/api/users/0/items"
+    page_size = 100
+    max_pages = 100
+    start = 0
+    pages_fetched = 0
+    raw_items_all: list[Any] = []
+    seen_item_keys: set[str] = set()
+    warnings: list[str] = []
+
     try:
-        async with httpx.AsyncClient(timeout=2.5) as client:
-            response = await client.get(endpoint, params={"format": "json", "limit": 100})
-            response.raise_for_status()
-            payload = response.json()
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            for _page_idx in range(max_pages):
+                response = await client.get(endpoint, params={"format": "json", "limit": page_size, "start": start})
+                if response.status_code >= 400:
+                    response.raise_for_status()
+                payload = response.json()
+                pages_fetched += 1
+                batch = payload.get("data", payload) if isinstance(payload, dict) else payload
+                if not isinstance(batch, list) or not batch:
+                    break
+
+                batch_keys: list[str] = []
+                for idx_in_batch, it in enumerate(batch):
+                    if isinstance(it, dict):
+                        d = it.get("data", it) if isinstance(it.get("data"), dict) else it
+                        k = str(it.get("key") or d.get("key") or f"idx_{start}_{idx_in_batch}")
+                    else:
+                        k = f"idx_{start}_{idx_in_batch}"
+                    batch_keys.append(k)
+
+                if start > 0 and batch_keys and all(k in seen_item_keys for k in batch_keys):
+                    warnings.append("Zotero 本地接口在分页偏移后返回了重复条目，已停止继续翻页。")
+                    break
+
+                seen_item_keys.update(batch_keys)
+                raw_items_all.extend(batch)
+
+                total_hdr = response.headers.get("Total-Results") or response.headers.get("total-results")
+                total_results: int | None = None
+                if total_hdr and str(total_hdr).strip().isdigit():
+                    total_results = int(str(total_hdr).strip())
+
+                start += len(batch)
+                if len(batch) < page_size:
+                    break
+                if total_results is not None and start >= total_results:
+                    break
+            else:
+                warnings.append(f"Zotero 分页已达到单次同步上限（{max_pages * page_size} 条），其余条目未继续拉取。")
     except Exception:
-        message = "未检测到本机 Zotero；可直接使用软件自带项目文献库。"
-        return {
-            "ok": False,
-            "zotero_reachable": False,
-            "imported": 0,
-            "papers": [],
-            "message": message,
-            "error": message,
-        }
-    items = payload.get("data", payload) if isinstance(payload, dict) else payload
+        if pages_fetched == 0:
+            message = "未检测到本机 Zotero；可直接使用软件自带项目文献库。"
+            return {
+                "ok": False,
+                "zotero_reachable": False,
+                "imported": 0,
+                "papers": [],
+                "pages_fetched": 0,
+                "skipped_attachments": 0,
+                "skipped_notes": 0,
+                "skipped_count": 0,
+                "warnings": [],
+                "message": message,
+                "error": message,
+            }
+        warnings.append("Zotero 分页拉取中途断开，已保留已成功读取的题录。")
+
     imported: list[dict[str, Any]] = []
-    for item in items if isinstance(items, list) else []:
-        data = item.get("data", item) if isinstance(item, dict) else {}
-        if not isinstance(data, dict) or data.get("itemType") in {"attachment", "note"}:
+    skipped_attachments = 0
+    skipped_notes = 0
+    skipped_other = 0
+    for item in raw_items_all:
+        data = item.get("data", item) if isinstance(item, dict) else None
+        if not isinstance(data, dict):
+            skipped_other += 1
             continue
+        item_type = str(data.get("itemType") or "")
+        if item_type == "attachment":
+            skipped_attachments += 1
+            continue
+        if item_type == "note":
+            skipped_notes += 1
+            continue
+        if not str(data.get("title") or "").strip() and not str(data.get("DOI") or "").strip():
+            skipped_other += 1
+            continue
+
         authors = [
             _clean_text(" ".join(filter(None, (creator.get("firstName"), creator.get("lastName"), creator.get("name")))))
             for creator in data.get("creators") or [] if isinstance(creator, dict)
         ]
-        imported.append(storage.upsert_project_paper(project_id, {
-            "title": data.get("title"),
-            "authors": authors,
-            "year": _year_from_text(str(data.get("date") or "")),
-            "journal": data.get("publicationTitle") or data.get("proceedingsTitle") or "",
-            "doi": data.get("DOI") or "",
-            "abstract": data.get("abstractNote") or "",
-            "bibtex_key": data.get("key") or "",
-            "source_type": "zotero",
-            "fulltext_status": "abstract_only" if data.get("abstractNote") else "none",
-        }))
+        tags = [
+            _clean_text(t.get("tag") if isinstance(t, dict) else t)
+            for t in data.get("tags") or []
+            if _clean_text(t.get("tag") if isinstance(t, dict) else t)
+        ]
+        mapped_entry_type = _ZOTERO_ITEM_TYPE_MAP.get(item_type, "article")
+        saved, _action = pdf_citations_jobs.atomic_upsert_project_paper(
+            project_id,
+            {
+                "title": data.get("title"),
+                "authors": authors,
+                "year": _year_from_text(str(data.get("date") or "")),
+                "journal": data.get("publicationTitle") or data.get("proceedingsTitle") or data.get("bookTitle") or "",
+                "doi": citation_io.normalize_doi(data.get("DOI") or "") or str(data.get("DOI") or ""),
+                "abstract": data.get("abstractNote") or "",
+                "bibtex_key": data.get("key") or "",
+                "entry_type": mapped_entry_type,
+                "volume": str(data.get("volume") or ""),
+                "issue": str(data.get("issue") or ""),
+                "pages": str(data.get("pages") or ""),
+                "tags": tags,
+                "source_type": "zotero",
+                "fulltext_status": "abstract_only" if data.get("abstractNote") else "none",
+            },
+            skip_if_duplicate=False,
+        )
+        imported.append(saved)
+
+    skipped_count = skipped_attachments + skipped_notes + skipped_other
+    if skipped_attachments or skipped_notes:
+        warnings.append(
+            f"已跳过 {skipped_attachments} 条附件与 {skipped_notes} 条独立笔记条目（仅导入主文献题录）。"
+        )
+    if skipped_other:
+        warnings.append(f"已跳过 {skipped_other} 条缺少题名和 DOI 的无效条目。")
+
     message = "已只读导入 Zotero 题录，未写入 Zotero 数据库。"
     return {
         "ok": True,
         "zotero_reachable": True,
         "imported": len(imported),
         "papers": imported,
+        "pages_fetched": pages_fetched,
+        "skipped_attachments": skipped_attachments,
+        "skipped_notes": skipped_notes,
+        "skipped_count": skipped_count,
+        "warnings": warnings,
         "message": message,
         "error": "",
     }
@@ -557,39 +802,97 @@ def _normalise_quote(value: Any) -> str:
     return re.sub(r"[^\w\u4e00-\u9fff]+", "", text)
 
 
+def _decode_chunk_blocks(chunk: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = chunk.get("bbox_json")
+    if isinstance(raw, list):
+        return [b for b in raw if isinstance(b, dict)]
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return [b for b in parsed if isinstance(b, dict)]
+        except ValueError:
+            pass
+    return []
+
+
 def verify_cell_provenance(project_id: str, paper_id: str, cell: dict[str, Any] | None) -> dict[str, Any]:
+    pdf_citations_jobs.ensure_r8_schema()
     result = dict(cell or {})
     quote = _clean_text(result.get("exact_quote"))
     result.setdefault("value", "")
     result["exact_quote"] = quote
     result["quote_verified"] = False
+    result["fuzzy_match"] = False
+    result["match_kind"] = "none"
     result["match_score"] = 0.0
     result["source_scope"] = "unverified"
     result["page_number"] = None
+    result["verification_note"] = ""
     if not quote:
         return result
     quote_key = _normalise_quote(quote)
     if not quote_key:
         return result
-    best: tuple[float, dict[str, Any]] | None = None
+
+    quote_tokens = set(re.findall(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]", quote.casefold()))
+    best_exact: dict[str, Any] | None = None
+    best_fuzzy: tuple[float, dict[str, Any]] | None = None
+
     for chunk in storage.list_paper_chunks(project_id, paper_id):
-        text_key = _normalise_quote(chunk.get("text"))
+        chunk_text = str(chunk.get("text") or "")
+        text_key = _normalise_quote(chunk_text)
         if quote_key in text_key:
-            score = 1.0
+            if best_exact is None or (
+                best_exact.get("source_scope") != "fulltext" and chunk.get("source_scope") == "fulltext"
+            ):
+                best_exact = chunk
+                if chunk.get("source_scope") == "fulltext":
+                    break
         else:
-            quote_tokens = set(re.findall(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]", quote.casefold()))
-            text_tokens = set(re.findall(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]", str(chunk.get("text") or "").casefold()))
+            text_tokens = set(re.findall(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]", chunk_text.casefold()))
             score = len(quote_tokens & text_tokens) / max(1, len(quote_tokens))
-        if score >= 0.72 and (best is None or score > best[0] or (score == best[0] and chunk.get("source_scope") == "fulltext")):
-            best = (score, chunk)
-    if best:
-        score, chunk = best
+            if score >= 0.72 and (
+                best_fuzzy is None
+                or score > best_fuzzy[0]
+                or (score == best_fuzzy[0] and chunk.get("source_scope") == "fulltext")
+            ):
+                best_fuzzy = (score, chunk)
+
+    if best_exact is not None:
+        blocks = _decode_chunk_blocks(best_exact)
         result.update({
-            "page_number": int(chunk.get("page_number") or 0),
-            "match_score": round(float(score), 4),
+            "page_number": int(best_exact.get("page_number") or 0),
+            "match_score": 1.0,
             "quote_verified": True,
-            "source_scope": str(chunk.get("source_scope") or "unverified"),
+            "fuzzy_match": False,
+            "match_kind": "exact_substring",
+            "source_scope": str(best_exact.get("source_scope") or "unverified"),
+            "verification_note": "",
+            "coordinate_mode": "pdf_blocks" if blocks else "text_only",
+            "matched_blocks": blocks,
         })
+    elif best_fuzzy is not None:
+        score, chunk = best_fuzzy
+        blocks = _decode_chunk_blocks(chunk)
+        cand_page = int(chunk.get("page_number") or 0)
+        result.update({
+            "page_number": cand_page,
+            "match_score": round(float(score), 4),
+            "quote_verified": False,
+            "fuzzy_match": True,
+            "match_kind": "token_overlap",
+            "source_scope": "unverified",
+            "candidate_source_scope": str(chunk.get("source_scope") or "unverified"),
+            "verification_note": (
+                f"仅检测到词袋模糊重合（相似度 {score:.0%}，候选第 {cand_page} 页），"
+                "非原文逐字精确子串，严禁视为已核验，请人工对照原文复核。"
+            ),
+            "coordinate_mode": "pdf_blocks" if blocks else "text_only",
+            "matched_blocks": blocks,
+        })
+    else:
+        result["verification_note"] = "原文分块中未找到匹配摘录。"
     return result
 
 
@@ -1032,23 +1335,8 @@ async def generate_matrix(project_id: str, paper_ids: list[str] | None = None, t
 
 
 def export_bibtex(project_id: str) -> str:
-    entries: list[str] = []
-    for paper in storage.list_project_papers(project_id, limit=500):
-        authors = paper.get("authors") or []
-        author_text = " and ".join(str(author) for author in authors if author) or "Unknown"
-        first_author = re.sub(r"[^A-Za-z0-9]", "", str(authors[0] if authors else "Paper").split()[-1]) or "Paper"
-        key = paper.get("bibtex_key") or f"{first_author}{paper.get('year') or 'nd'}{paper['id'][:6]}"
-        fields = [
-            ("title", paper.get("title")),
-            ("author", author_text),
-            ("year", paper.get("year")),
-            ("journal", paper.get("journal")),
-            ("doi", paper.get("doi")),
-            ("abstract", paper.get("abstract")),
-        ]
-        body = ",\n".join(f"  {name} = {{{str(value).replace('{', '{{').replace('}', '}}')}}}" for name, value in fields if value not in (None, ""))
-        entries.append(f"@article{{{key},\n{body}\n}}")
-    return "\n\n".join(entries) + ("\n" if entries else "")
+    papers = pdf_citations_jobs.list_all_project_papers(project_id)
+    return citation_io.export_papers_to_bibtex(papers)
 
 
 def get_pdf_path(project_id: str, paper_id: str) -> Path | None:

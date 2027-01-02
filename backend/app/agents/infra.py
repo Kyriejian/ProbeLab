@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import config, storage
+from ..db import pdf_citations_jobs
 
 _SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 _SECRET_REF_RE = re.compile(r"\$\{SECRET:([A-Z][A-Z0-9_]{1,63})\}")
@@ -185,6 +186,10 @@ def redact_vault_secrets(text: str) -> str:
 
 # ---- 2. Token & Cost Usage Telemetry ----
 
+class BudgetExceededError(ValueError):
+    """Raised when a project's configured hard LLM spend limit is exceeded."""
+
+
 def estimate_tokens_fast(text: str) -> int:
     if not text:
         return 0
@@ -193,16 +198,111 @@ def estimate_tokens_fast(text: str) -> int:
     return max(1, int(cjk * 0.65 + other * 0.27))
 
 
-def estimate_cost_usd(model: str, prompt_tokens: int, completion_tokens: int, is_local: bool = False) -> float:
+def estimate_cost_detail(
+    model: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    is_local: bool = False,
+    *,
+    cached_tokens: int = 0,
+    reasoning_tokens: int = 0,
+) -> tuple[float, str]:
+    """Return ``(estimated_usd, cost_status)`` without inventing prices for unknown models."""
+    pt = max(0, int(prompt_tokens or 0))
+    ct = max(0, int(completion_tokens or 0))
+    if pt == 0 and ct == 0 and max(0, int(cached_tokens or 0)) == 0 and max(0, int(reasoning_tokens or 0)) == 0:
+        return 0.0, "no_usage"
     if is_local:
-        return 0.0
+        return 0.0, "estimated_from_pricing_table"
     low = (model or "").lower()
-    in_rate, out_rate = 1.0, 3.0  # conservative default USD / 1M tokens
     for prefix, ir, or_ in _MODEL_PRICING:
         if prefix in low:
-            in_rate, out_rate = ir, or_
-            break
-    return round((prompt_tokens * in_rate + completion_tokens * out_rate) / 1_000_000.0, 6)
+            cost = round((pt * ir + ct * or_) / 1_000_000.0, 6)
+            return cost, "estimated_from_pricing_table"
+    return 0.0, "unknown_model_pricing"
+
+
+def estimate_cost_usd(model: str, prompt_tokens: int, completion_tokens: int, is_local: bool = False) -> float:
+    cost, _status = estimate_cost_detail(model, prompt_tokens, completion_tokens, is_local=is_local)
+    return cost
+
+
+def _period_start_ts(period: str) -> float | None:
+    clean = str(period or "monthly").strip().lower()
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    if clean == "daily":
+        start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+        return start.timestamp()
+    if clean == "weekly":
+        start = (now_dt - datetime.timedelta(days=now_dt.weekday())).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        return start.timestamp()
+    if clean == "monthly":
+        start = now_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        return start.timestamp()
+    return None
+
+
+def check_project_budget(project_id: str, period: str = "monthly") -> dict[str, Any]:
+    """Check project LLM budget thresholds against recorded ledger spend."""
+    pid = str(project_id or "default").strip() or "default"
+    budget = pdf_citations_jobs.get_project_budget(pid, period=period)
+    since_ts = _period_start_ts(budget["period"])
+    rows = pdf_citations_jobs.list_usage_logs_filtered(
+        days=None,
+        project_id=pid,
+        since_ts=since_ts,
+        limit=5000,
+    )
+    agg = _aggregate_usage_rows(rows)
+    spent_usd = float(agg["summary"]["estimated_cost_usd"])
+    soft_usd = float(budget["soft_usd"])
+    hard_usd = float(budget["hard_usd"])
+    soft_exceeded = bool(soft_usd > 0 and spent_usd >= soft_usd)
+    hard_exceeded = bool(hard_usd > 0 and spent_usd >= hard_usd)
+    if hard_exceeded:
+        status = "hard_exceeded"
+        warning = f"项目 {pid} 估算费用 ${spent_usd:.4f} 已触发硬预算上限 ${hard_usd:.4f}。"
+    elif soft_exceeded:
+        status = "soft_exceeded"
+        warning = f"项目 {pid} 估算费用 ${spent_usd:.4f} 已超过软预警阈值 ${soft_usd:.4f}。"
+    elif budget["configured"]:
+        status = "ok"
+        warning = ""
+    else:
+        status = "unconfigured"
+        warning = ""
+
+    return {
+        "project_id": pid,
+        "period": budget["period"],
+        "configured": budget["configured"],
+        "soft_usd": soft_usd,
+        "hard_usd": hard_usd,
+        "spent_usd": round(spent_usd, 6),
+        "soft_exceeded": soft_exceeded,
+        "hard_exceeded": hard_exceeded,
+        "allowed": not hard_exceeded,
+        "status": status,
+        "cost_status": agg["summary"]["cost_status"],
+        "warning": warning,
+        "updated_at": budget["updated_at"],
+    }
+
+
+def set_project_budget(
+    project_id: str,
+    *,
+    period: str = "monthly",
+    soft_usd: float = 0.0,
+    hard_usd: float = 0.0,
+) -> dict[str, Any]:
+    pid = str(project_id or "default").strip() or "default"
+    saved = pdf_citations_jobs.set_project_budget(
+        pid, period=period, soft_usd=soft_usd, hard_usd=hard_usd
+    )
+    return {**check_project_budget(pid, period=saved["period"]), "ok": True}
 
 
 def log_model_usage(
@@ -219,19 +319,74 @@ def log_model_usage(
     latency_ms: int = 0,
     masked_count: int = 0,
     is_local: bool = False,
+    job_id: str = "",
+    budget_gate: str = "",
 ) -> dict[str, Any]:
     u = usage or {}
-    pt = int(u.get("prompt_tokens") or u.get("input_tokens") or 0)
-    ct = int(u.get("completion_tokens") or u.get("output_tokens") or 0)
-    tot = int(u.get("total_tokens") or (pt + ct))
-    if pt == 0 and fallback_prompt_text:
-        pt = estimate_tokens_fast(fallback_prompt_text)
-    if ct == 0 and fallback_output_text:
-        ct = estimate_tokens_fast(fallback_output_text)
-    if tot == 0:
+    raw_pt = u.get("prompt_tokens") if u.get("prompt_tokens") is not None else u.get("input_tokens")
+    raw_ct = u.get("completion_tokens") if u.get("completion_tokens") is not None else u.get("output_tokens")
+    pt = int(raw_pt or 0)
+    ct = int(raw_ct or 0)
+
+    pt_details = u.get("prompt_tokens_details") if isinstance(u.get("prompt_tokens_details"), dict) else {}
+    ct_details = u.get("completion_tokens_details") if isinstance(u.get("completion_tokens_details"), dict) else {}
+    cache_read = int(u.get("cache_read_input_tokens") or 0)
+    cache_create = int(u.get("cache_creation_input_tokens") or 0)
+    cached_tokens = int(
+        u.get("cached_tokens")
+        if u.get("cached_tokens") is not None
+        else (
+            pt_details.get("cached_tokens")
+            if pt_details.get("cached_tokens") is not None
+            else (
+                u.get("prompt_cache_hit_tokens")
+                if u.get("prompt_cache_hit_tokens") is not None
+                else (cache_read + cache_create)
+            )
+        )
+    )
+    reasoning_tokens = int(
+        u.get("reasoning_tokens")
+        if u.get("reasoning_tokens") is not None
+        else (ct_details.get("reasoning_tokens") or 0)
+    )
+
+    raw_tot = int(u.get("total_tokens") or 0)
+    has_provider_usage = pt > 0 or ct > 0 or raw_tot > 0 or cached_tokens > 0 or reasoning_tokens > 0
+    if has_provider_usage:
+        usage_estimated = False
+        tot = raw_tot or (pt + ct)
+    else:
+        usage_estimated = True
+        if fallback_prompt_text:
+            pt = estimate_tokens_fast(fallback_prompt_text)
+        if fallback_output_text:
+            ct = estimate_tokens_fast(fallback_output_text)
         tot = pt + ct
-    cost = estimate_cost_usd(model, pt, ct, is_local=is_local)
-    return storage.record_usage_log(
+
+    cost, cost_status = estimate_cost_detail(
+        model,
+        pt,
+        ct,
+        is_local=is_local,
+        cached_tokens=cached_tokens,
+        reasoning_tokens=reasoning_tokens,
+    )
+
+    resolved_gate = str(budget_gate or "")
+    if not resolved_gate and project_id:
+        budget = pdf_citations_jobs.get_project_budget(project_id, period="monthly")
+        if budget["configured"]:
+            pre = check_project_budget(project_id, period="monthly")
+            projected = float(pre["spent_usd"]) + cost
+            if budget["hard_usd"] > 0 and projected >= budget["hard_usd"]:
+                resolved_gate = "hard_exceeded"
+            elif budget["soft_usd"] > 0 and projected >= budget["soft_usd"]:
+                resolved_gate = "soft_exceeded"
+            else:
+                resolved_gate = "ok"
+
+    recorded = pdf_citations_jobs.record_usage_log_r8(
         source=source,
         provider=provider,
         model=model,
@@ -241,80 +396,192 @@ def log_model_usage(
         prompt_tokens=pt,
         completion_tokens=ct,
         total_tokens=tot,
+        cached_tokens=cached_tokens,
+        reasoning_tokens=reasoning_tokens,
+        usage_estimated=usage_estimated,
         estimated_cost_usd=cost,
         latency_ms=latency_ms,
         masked_count=masked_count,
         is_local=is_local,
+        job_id=job_id,
+        budget_gate=resolved_gate,
     )
+    recorded["cost_status"] = cost_status
+    return recorded
 
 
-def get_usage_dashboard(days: int = 30) -> dict[str, Any]:
-    rows = storage.list_usage_logs(days=days, limit=1500)
+def _aggregate_usage_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
     by_model: dict[str, dict[str, Any]] = {}
     by_purpose: dict[str, dict[str, Any]] = {}
     by_day: dict[str, dict[str, Any]] = {}
 
     tot_calls = len(rows)
+    provider_reported_calls = 0
+    estimated_calls = 0
+    no_usage_calls = 0
     tot_prompt = 0
     tot_comp = 0
     tot_tokens = 0
+    tot_cached = 0
+    tot_reasoning = 0
     tot_cost = 0.0
     local_calls = 0
     tot_masked = 0
+    known_pricing_calls = 0
+    unknown_pricing_calls = 0
 
     for r in rows:
-        pt = r["prompt_tokens"]
-        ct = r["completion_tokens"]
-        tt = r["total_tokens"]
-        cost = r["estimated_cost_usd"]
+        pt = int(r["prompt_tokens"] or 0)
+        ct = int(r["completion_tokens"] or 0)
+        tt = int(r["total_tokens"] or 0)
+        cached_t = int(r.get("cached_tokens") or 0)
+        reason_t = int(r.get("reasoning_tokens") or 0)
+        is_est = bool(r.get("usage_estimated"))
+        is_local = bool(r["is_local"])
+
+        has_tokens = tt > 0 or pt > 0 or ct > 0 or cached_t > 0 or reason_t > 0
+        if not has_tokens:
+            no_usage_calls += 1
+        elif is_est:
+            estimated_calls += 1
+        else:
+            provider_reported_calls += 1
+
+        row_cost, row_cost_status = estimate_cost_detail(
+            r.get("model") or "",
+            pt,
+            ct,
+            is_local=is_local,
+            cached_tokens=cached_t,
+            reasoning_tokens=reason_t,
+        )
+        if row_cost_status == "estimated_from_pricing_table":
+            known_pricing_calls += 1
+        elif row_cost_status == "unknown_model_pricing":
+            unknown_pricing_calls += 1
+
         tot_prompt += pt
         tot_comp += ct
         tot_tokens += tt
-        tot_cost += cost
-        tot_masked += r["masked_count"]
-        if r["is_local"]:
+        tot_cached += cached_t
+        tot_reasoning += reason_t
+        tot_cost += row_cost
+        tot_masked += int(r["masked_count"] or 0)
+        if is_local:
             local_calls += 1
 
         mk = r["model"] or "unknown"
         bm = by_model.setdefault(
             mk,
-            {"model": mk, "source": r["source"], "calls": 0, "total_tokens": 0, "estimated_cost_usd": 0.0, "is_local": r["is_local"]},
+            {
+                "model": mk,
+                "source": r["source"],
+                "calls": 0,
+                "provider_reported_calls": 0,
+                "estimated_calls": 0,
+                "total_tokens": 0,
+                "cached_tokens": 0,
+                "reasoning_tokens": 0,
+                "estimated_cost_usd": 0.0,
+                "cost_status": row_cost_status,
+                "is_local": is_local,
+            },
         )
         bm["calls"] += 1
+        if has_tokens:
+            if is_est:
+                bm["estimated_calls"] += 1
+            else:
+                bm["provider_reported_calls"] += 1
         bm["total_tokens"] += tt
-        bm["estimated_cost_usd"] = round(bm["estimated_cost_usd"] + cost, 6)
+        bm["cached_tokens"] += cached_t
+        bm["reasoning_tokens"] += reason_t
+        bm["estimated_cost_usd"] = round(bm["estimated_cost_usd"] + row_cost, 6)
 
         pk = r["purpose"] or "chat"
-        bp = by_purpose.setdefault(pk, {"purpose": pk, "calls": 0, "total_tokens": 0, "estimated_cost_usd": 0.0})
+        bp = by_purpose.setdefault(
+            pk,
+            {"purpose": pk, "calls": 0, "total_tokens": 0, "estimated_cost_usd": 0.0},
+        )
         bp["calls"] += 1
         bp["total_tokens"] += tt
-        bp["estimated_cost_usd"] = round(bp["estimated_cost_usd"] + cost, 6)
+        bp["estimated_cost_usd"] = round(bp["estimated_cost_usd"] + row_cost, 6)
 
         day_str = datetime.datetime.fromtimestamp(r["created_at"]).strftime("%m-%d")
-        bd = by_day.setdefault(day_str, {"day": day_str, "calls": 0, "total_tokens": 0, "estimated_cost_usd": 0.0})
+        bd = by_day.setdefault(
+            day_str,
+            {"day": day_str, "calls": 0, "total_tokens": 0, "estimated_cost_usd": 0.0},
+        )
         bd["calls"] += 1
         bd["total_tokens"] += tt
-        bd["estimated_cost_usd"] = round(bd["estimated_cost_usd"] + cost, 6)
+        bd["estimated_cost_usd"] = round(bd["estimated_cost_usd"] + row_cost, 6)
+
+    if tot_calls == 0 or (tot_tokens == 0 and tot_cached == 0 and tot_reasoning == 0):
+        overall_cost_status = "no_usage"
+    elif unknown_pricing_calls > 0:
+        overall_cost_status = "unknown_model_pricing"
+    elif known_pricing_calls > 0:
+        overall_cost_status = "estimated_from_pricing_table"
+    else:
+        overall_cost_status = "no_usage"
 
     models_sorted = sorted(by_model.values(), key=lambda x: x["total_tokens"], reverse=True)
     purposes_sorted = sorted(by_purpose.values(), key=lambda x: x["total_tokens"], reverse=True)
     daily_sorted = sorted(by_day.values(), key=lambda x: x["day"])
 
     return {
-        "days": days,
         "summary": {
             "calls": tot_calls,
+            "provider_reported_calls": provider_reported_calls,
+            "estimated_calls": estimated_calls,
+            "no_usage_calls": no_usage_calls,
             "prompt_tokens": tot_prompt,
             "completion_tokens": tot_comp,
             "total_tokens": tot_tokens,
+            "cached_tokens": tot_cached,
+            "reasoning_tokens": tot_reasoning,
             "estimated_cost_usd": round(tot_cost, 4),
+            "cost_status": overall_cost_status,
+            "cost_is_estimated": True,
+            "unknown_pricing_calls": unknown_pricing_calls,
             "local_calls": local_calls,
             "shield_masked_total": tot_masked,
+            "cost_note": "费用依据本地价目表估算，非服务商实测账单；未收录定价的模型不估算金额。",
         },
         "by_model": models_sorted[:15],
         "by_purpose": purposes_sorted,
         "daily": daily_sorted[-14:],
+    }
+
+
+def get_usage_dashboard(days: int = 30) -> dict[str, Any]:
+    rows = pdf_citations_jobs.list_usage_logs_filtered(days=days, limit=1500)
+    agg = _aggregate_usage_rows(rows)
+    return {
+        "days": days,
+        "summary": agg["summary"],
+        "by_model": agg["by_model"],
+        "by_purpose": agg["by_purpose"],
+        "daily": agg["daily"],
         "recent": rows[:20],
+    }
+
+
+def get_conversation_usage_summary(conversation_id: str) -> dict[str, Any]:
+    conv = storage.get_conversation(conversation_id)
+    project_id = str((conv or {}).get("project_id") or "default")
+    rows = pdf_citations_jobs.list_usage_logs_filtered(
+        days=None, conversation_id=conversation_id, limit=2000
+    )
+    agg = _aggregate_usage_rows(rows)
+    return {
+        "conversation_id": conversation_id,
+        "project_id": project_id,
+        **agg["summary"],
+        "by_model": agg["by_model"],
+        "by_purpose": agg["by_purpose"],
+        "recent": rows[:20],
+        "budget": check_project_budget(project_id),
     }
 
 
