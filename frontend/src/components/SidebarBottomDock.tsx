@@ -576,7 +576,7 @@ export const SidebarBottomDock: React.FC<SidebarBottomDockProps> = ({
                   {usageLedgerReady && usageSummary?.available ? (
                     <div className="space-y-1.5">
                       {renderLedgerBucket('本会话累计', usageSummary.session)}
-                      {renderLedgerBucket('今日全站', usageSummary.today)}
+                      {renderLedgerBucket(usageSummary.today_scope === 'global' ? '今日全站' : '本会话今日', usageSummary.today)}
                       <p className="text-[11.5px] leading-snug" style={{ color: 'var(--dl-text-muted)' }}>
                         {usageSummary.pricing_note ||
                           '费用按内置参考价目估算，仅供预算参考，不代表服务商精确账单。'}

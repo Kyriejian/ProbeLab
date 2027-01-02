@@ -490,9 +490,10 @@ export const api = {
     }),
 
   // ---- Paper Studio 2.0: Persistent Manuscripts, Figure Manager, Vision FDV, Audit & BibTeX ----
-  listPapers: (projectId?: string) =>
+  listPapers: (projectId?: string, signal?: AbortSignal) =>
     req<{ papers: PaperProject[] }>(
       projectId && projectId !== 'all' ? `/api/papers?project_id=${encodeURIComponent(projectId)}` : '/api/papers',
+      signal ? { signal } : undefined,
     ),
 
   createPaper: (payload: {
@@ -511,7 +512,8 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  getPaper: (paperId: string) => req<{ paper: PaperProject }>(`/api/papers/${encodeURIComponent(paperId)}`),
+  getPaper: (paperId: string, signal?: AbortSignal) =>
+    req<{ paper: PaperProject }>(`/api/papers/${encodeURIComponent(paperId)}`, signal ? { signal } : undefined),
 
   updatePaper: (
     paperId: string,
@@ -1589,8 +1591,11 @@ export const api = {
   // ---- Round 2 Track 2C: Project Literature Library & Page-Level Provenance ----
   libraryBase: (projectId: string) => `/api/projects/${encodeURIComponent(projectId)}/library`,
 
-  listLibraryPapers: (projectId: string) =>
-    req<LibraryListResponse>(`/api/projects/${encodeURIComponent(projectId)}/library/papers`),
+  listLibraryPapers: (projectId: string, signal?: AbortSignal) =>
+    req<LibraryListResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/library/papers`,
+      signal ? { signal } : undefined,
+    ),
 
   collectLibrary: (
     projectId: string,
@@ -1643,11 +1648,13 @@ export const api = {
   queryLibrary: (
     projectId: string,
     payload: { question: string; top_k?: number; use_rcs?: boolean; paper_ids?: string[] },
+    signal?: AbortSignal,
   ) =>
     req<LibraryQueryResponse>(`/api/projects/${encodeURIComponent(projectId)}/library/query`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal,
     }),
 
   listLibraryMatrices: (projectId: string) =>

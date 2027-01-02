@@ -156,6 +156,7 @@ export interface ConversationUsageSummary {
   conversation_id: string;
   session: TokenCostBucket;
   today: TokenCostBucket;
+  today_scope?: 'global' | 'session';
   currency?: string;
   pricing_note?: string;
   budget_warning?: string | null;

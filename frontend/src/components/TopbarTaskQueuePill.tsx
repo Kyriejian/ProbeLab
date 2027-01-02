@@ -50,17 +50,29 @@ export const TopbarTaskQueuePill: React.FC<TopbarTaskQueuePillProps> = ({
   const [killing, setKilling] = useState(false);
   const [notice, setNotice] = useState('');
   const rootRef = useRef<HTMLDivElement>(null);
+  const refreshSeqRef = useRef(0);
+  const refreshAbortRef = useRef<AbortController | null>(null);
 
   const refresh = useCallback(
     async (force = false) => {
+      refreshAbortRef.current?.abort();
+      const controller = new AbortController();
+      refreshAbortRef.current = controller;
+      const seq = ++refreshSeqRef.current;
       if (force) setLoading(true);
       try {
-        const res = await listBackgroundJobs(projectId, false, { force });
+        const res = await listBackgroundJobs(projectId, false, {
+          force,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || refreshSeqRef.current !== seq) return;
         setAvailable(res.available);
         setJobs(res.jobs);
         setActiveCount(res.active_count);
       } finally {
-        if (force) setLoading(false);
+        if (!controller.signal.aborted && refreshSeqRef.current === seq && force) {
+          setLoading(false);
+        }
       }
     },
     [projectId],
@@ -79,6 +91,9 @@ export const TopbarTaskQueuePill: React.FC<TopbarTaskQueuePillProps> = ({
     return () => {
       disposed = true;
       if (timer) window.clearInterval(timer);
+      refreshAbortRef.current?.abort();
+      refreshSeqRef.current += 1;
+      setLoading(false);
     };
   }, [refresh]);
 
@@ -178,7 +193,7 @@ export const TopbarTaskQueuePill: React.FC<TopbarTaskQueuePillProps> = ({
           role="dialog"
           aria-label="后台任务队列"
           data-testid="topbar-task-queue-popover"
-          className="dl-popover dl-pop-in absolute right-0 top-[34px] z-50 w-[310px] max-w-[92vw] rounded-[13px] p-3 space-y-2.5 text-[12px]"
+          className="dl-popover dl-pop-in absolute right-0 top-[34px] z-50 w-[310px] max-w-[calc(100vw-24px)] rounded-[13px] p-3 space-y-2.5 text-[12px]"
           style={{
             backgroundColor: 'var(--dl-elevated)',
             borderColor: 'var(--dl-border)',
@@ -312,7 +327,7 @@ export const TopbarTaskQueuePill: React.FC<TopbarTaskQueuePillProps> = ({
                     style={{
                       backgroundColor: 'var(--dl-status-err)',
                       borderColor: 'var(--dl-status-err)',
-                      color: '#ffffff',
+                      color: 'var(--dl-bg)',
                     }}
                   >
                     {killing && <Loader2 className="h-3 w-3 animate-spin" />}

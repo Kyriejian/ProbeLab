@@ -3,6 +3,7 @@ import type {
   PaperQualityGateReport,
   PaperQualityGateSummary,
   QualityGateCheckItem,
+  QualityGateIssueItem,
   QualityGateStatus,
   R8Capabilities,
   StaleLineageEdge,
@@ -20,24 +21,51 @@ function hasPathPattern(paths: Record<string, unknown>, matcher: (path: string) 
 }
 
 /**
- * Probe registered backend routes via FastAPI's `/openapi.json` (HTTP 200)
- * so unmerged Track 8A routes degrade silently without browser 404 console errors.
+ * Probe R8 integrity capabilities via `/api/meta` first, with `/openapi.json`
+ * fallback for older servers. Never poisons the cache on transient non-OK responses.
  */
 export function probeR8Capabilities(force = false): Promise<R8Capabilities> {
   if (!force && cachedR8Caps) return Promise.resolve(cachedR8Caps);
   if (!force && cachedR8CapsPromise) return cachedR8CapsPromise;
 
-  const p = fetch('/openapi.json', { headers: { Accept: 'application/json' } })
+  const fallbackOpenApi = async (): Promise<R8Capabilities> => {
+    const resp = await fetch('/openapi.json', { headers: { Accept: 'application/json' } });
+    if (!resp.ok) {
+      cachedR8CapsPromise = null;
+      return { analysisRuns: false, lineage: false, qualityGate: false };
+    }
+    const data = (await resp.json()) as { paths?: Record<string, unknown> };
+    const paths = data && typeof data.paths === 'object' && data.paths ? data.paths : {};
+    const resolved: R8Capabilities = {
+      analysisRuns: hasPathPattern(paths, (k) => k.includes('/analysis-runs')),
+      lineage: hasPathPattern(paths, (k) => k.includes('/lineage/stale') || k.includes('/lineage/')),
+      qualityGate: hasPathPattern(paths, (k) => k.includes('/quality-gate')),
+    };
+    cachedR8Caps = resolved;
+    return resolved;
+  };
+
+  const p = fetch('/api/meta', { headers: { Accept: 'application/json' } })
     .then(async (resp) => {
       if (!resp.ok) {
-        return { analysisRuns: false, lineage: false, qualityGate: false };
+        return await fallbackOpenApi();
       }
-      const data = (await resp.json()) as { paths?: Record<string, unknown> };
-      const paths = data && typeof data.paths === 'object' && data.paths ? data.paths : {};
+      const data = (await resp.json()) as { capabilities?: Record<string, unknown> };
+      const caps =
+        data && typeof data.capabilities === 'object' && data.capabilities ? data.capabilities : {};
+      const hasAnyIntegrityKey =
+        'r8_integrity' in caps ||
+        'analysis_runs' in caps ||
+        'entity_lineage' in caps ||
+        'quality_gate' in caps;
+      if (!hasAnyIntegrityKey) {
+        return await fallbackOpenApi();
+      }
+      const hasIntegrity = Boolean(caps.r8_integrity);
       const resolved: R8Capabilities = {
-        analysisRuns: hasPathPattern(paths, (k) => k.includes('/analysis-runs')),
-        lineage: hasPathPattern(paths, (k) => k.includes('/lineage/stale') || k.includes('/lineage/')),
-        qualityGate: hasPathPattern(paths, (k) => k.includes('/quality-gate')),
+        analysisRuns: Boolean(hasIntegrity || caps.analysis_runs),
+        lineage: Boolean(hasIntegrity || caps.entity_lineage),
+        qualityGate: Boolean(hasIntegrity || caps.quality_gate),
       };
       cachedR8Caps = resolved;
       return resolved;
@@ -220,17 +248,53 @@ function normalizeQualityGateReport(
     .map((c, idx) => {
       const subItems = Array.isArray(c.items) ? c.items : [];
       const extractedLines: number[] = [];
+      const normalizedItems: QualityGateIssueItem[] = [];
       for (const sub of subItems) {
         if (!sub || typeof sub !== 'object') continue;
         const sObj = sub as Record<string, unknown>;
+        const itemLines: number[] = [];
         if (typeof sObj.line_no === 'number' && Number.isFinite(sObj.line_no)) {
           extractedLines.push(sObj.line_no);
         }
         if (Array.isArray(sObj.lines)) {
           for (const ln of sObj.lines) {
-            if (typeof ln === 'number' && Number.isFinite(ln)) extractedLines.push(ln);
+            if (typeof ln === 'number' && Number.isFinite(ln)) {
+              extractedLines.push(ln);
+              itemLines.push(ln);
+            }
           }
         }
+        normalizedItems.push({
+          bib_key: typeof sObj.bib_key === 'string' ? sObj.bib_key : undefined,
+          ref: typeof sObj.ref === 'string' ? sObj.ref : undefined,
+          crystal_id: typeof sObj.crystal_id === 'string' ? sObj.crystal_id : undefined,
+          title: typeof sObj.title === 'string' ? sObj.title : undefined,
+          status: typeof sObj.status === 'string' ? sObj.status : undefined,
+          reason: typeof sObj.reason === 'string' ? sObj.reason : undefined,
+          field: typeof sObj.field === 'string' ? sObj.field : undefined,
+          leak_type: typeof sObj.leak_type === 'string' ? sObj.leak_type : undefined,
+          preview: typeof sObj.preview === 'string' ? sObj.preview : undefined,
+          missing_fields: Array.isArray(sObj.missing_fields)
+            ? sObj.missing_fields.map((f) => String(f))
+            : undefined,
+          completeness: typeof sObj.completeness === 'string' ? sObj.completeness : undefined,
+          source_label: typeof sObj.source_label === 'string' ? sObj.source_label : undefined,
+          target_label: typeof sObj.target_label === 'string' ? sObj.target_label : undefined,
+          edge_id: typeof sObj.edge_id === 'string' ? sObj.edge_id : undefined,
+          line_no:
+            typeof sObj.line_no === 'number' && Number.isFinite(sObj.line_no)
+              ? sObj.line_no
+              : undefined,
+          lines: itemLines.length > 0 ? itemLines : undefined,
+          verification_invalidated:
+            typeof sObj.verification_invalidated === 'boolean'
+              ? sObj.verification_invalidated
+              : undefined,
+          verification_invalidated_reason:
+            typeof sObj.verification_invalidated_reason === 'string'
+              ? sObj.verification_invalidated_reason
+              : undefined,
+        });
       }
       const lineNumbers = Array.isArray(c.line_numbers)
         ? c.line_numbers.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
@@ -261,6 +325,7 @@ function normalizeQualityGateReport(
               ? subItems.length
               : undefined,
         line_numbers: lineNumbers,
+        items: normalizedItems.length > 0 ? normalizedItems : undefined,
         blocking:
           typeof c.blocking === 'boolean'
             ? c.blocking
@@ -458,7 +523,7 @@ export async function ackLineageEdge(
 export async function runPaperQualityGate(
   paperId: string,
   projectId?: string,
-  options?: { force?: boolean },
+  options?: { force?: boolean; signal?: AbortSignal },
 ): Promise<{ available: boolean; report: PaperQualityGateReport | null; error?: string }> {
   const id = (paperId || '').trim();
   if (!id) return { available: false, report: null, error: '缺少稿件 ID' };
@@ -473,6 +538,7 @@ export async function runPaperQualityGate(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(projectId ? { project_id: normalizePid(projectId) } : {}),
+      signal: options?.signal,
     });
     if (!resp.ok) {
       if (isUnavailableStatus(resp.status)) {

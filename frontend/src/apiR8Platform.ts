@@ -441,7 +441,7 @@ export async function getPrismaSummary(
 export async function listBackgroundJobs(
   projectId?: string,
   activeOnly = false,
-  options?: { force?: boolean },
+  options?: { force?: boolean; signal?: AbortSignal },
 ): Promise<BackgroundJobsResponse> {
   if (!options?.force) {
     const caps = await probeR8Capabilities();
@@ -454,7 +454,10 @@ export async function listBackgroundJobs(
   if (activeOnly) qs.set('active_only', 'true');
   const suffix = qs.toString();
   try {
-    const data = await reqR8<Record<string, unknown>>(`/api/jobs${suffix ? `?${suffix}` : ''}`);
+    const data = await reqR8<Record<string, unknown>>(
+      `/api/jobs${suffix ? `?${suffix}` : ''}`,
+      options?.signal ? { signal: options.signal } : undefined,
+    );
     const rawJobs = Array.isArray(data.jobs) ? data.jobs : [];
     const jobs = rawJobs
       .filter((j): j is Record<string, unknown> => Boolean(j && typeof j === 'object'))
@@ -533,36 +536,93 @@ export async function killAllActivity(): Promise<KillAllActivityResponse> {
   }
 }
 
-function normalizeBucket(raw: unknown): TokenCostBucket {
-  if (!raw || typeof raw !== 'object') return emptyBucket();
-  const obj = raw as Record<string, unknown>;
-  const providerTokens = Number(obj.provider_tokens ?? 0) || 0;
-  const estimatedTokens = Number(obj.estimated_tokens ?? 0) || 0;
-  const totalTokens = Number(obj.total_tokens ?? providerTokens + estimatedTokens) || 0;
+function resolveMeasurement(providerTokens: number, estimatedTokens: number, rawMeasurement?: unknown): TokenCostBucket['measurement'] {
+  const s = String(rawMeasurement || '').toLowerCase();
+  if (s === 'provider_reported' || s === 'estimated' || s === 'mixed') return s;
+  if (providerTokens > 0 && estimatedTokens > 0) return 'mixed';
+  if (providerTokens > 0) return 'provider_reported';
+  if (estimatedTokens > 0) return 'estimated';
+  return 'unknown';
+}
+
+function normalizeAggregateBucket(
+  obj: Record<string, unknown>,
+  byModelRaw?: unknown,
+  recentRaw?: unknown,
+): TokenCostBucket {
+  const totalCalls = Number(obj.total_calls ?? obj.calls ?? 0) || 0;
+  const unknownCalls =
+    Number(obj.unpriced_calls ?? obj.unknown_price_calls ?? obj.unknown_pricing_calls ?? 0) || 0;
+  const totalTokens = Number(obj.total_tokens ?? 0) || 0;
+  const estCalls = Number(obj.estimated_calls ?? 0) || 0;
+  const provCalls = Number(obj.provider_reported_calls ?? 0) || 0;
+  const costStatus = String(obj.cost_status || '').toLowerCase();
   const rawCost = obj.estimated_cost_usd;
+  const numCost = rawCost === null || rawCost === undefined || rawCost === '' ? null : Number(rawCost);
   const estimatedCost =
-    rawCost === null || rawCost === undefined || rawCost === '' ? null : Number(rawCost);
-  const rawMeasurement = String(obj.measurement || '').toLowerCase();
-  const measurement: TokenCostBucket['measurement'] =
-    rawMeasurement === 'provider_reported' ||
-    rawMeasurement === 'estimated' ||
-    rawMeasurement === 'mixed'
-      ? rawMeasurement
-      : providerTokens > 0 && estimatedTokens > 0
-        ? 'mixed'
-        : providerTokens > 0
-          ? 'provider_reported'
-          : estimatedTokens > 0
-            ? 'estimated'
-            : 'unknown';
+    costStatus === 'unknown_model_pricing' && (!numCost || numCost === 0)
+      ? null
+      : numCost !== null && Number.isFinite(numCost)
+        ? numCost
+        : null;
+
+  let providerTokens = 0;
+  let estimatedTokens = 0;
+  const hasExplicitSplit =
+    obj.provider_tokens !== undefined || obj.estimated_tokens !== undefined;
+  if (hasExplicitSplit) {
+    providerTokens = Number(obj.provider_tokens ?? 0) || 0;
+    estimatedTokens = Number(obj.estimated_tokens ?? 0) || 0;
+  } else if (estCalls === 0 && provCalls > 0) {
+    providerTokens = totalTokens;
+  } else if (provCalls === 0 && estCalls > 0) {
+    estimatedTokens = totalTokens;
+  } else {
+    const recent = Array.isArray(recentRaw)
+      ? recentRaw.filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+      : [];
+    if (recent.length > 0 && recent.length >= totalCalls) {
+      for (const r of recent) {
+        const tt = Number(r.total_tokens ?? 0) || 0;
+        if (r.usage_estimated) estimatedTokens += tt;
+        else providerTokens += tt;
+      }
+    } else if (totalTokens > 0) {
+      const byModel = Array.isArray(byModelRaw)
+        ? byModelRaw.filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+        : [];
+      let knownProv = 0;
+      let knownEst = 0;
+      for (const m of byModel) {
+        const mt = Number(m.total_tokens ?? 0) || 0;
+        const mp = Number(m.provider_reported_calls ?? 0) || 0;
+        const me = Number(m.estimated_calls ?? 0) || 0;
+        if (mp > 0 && me === 0) knownProv += mt;
+        else if (me > 0 && mp === 0) knownEst += mt;
+      }
+      const remaining = Math.max(0, totalTokens - knownProv - knownEst);
+      const totalAttributedCalls = provCalls + estCalls;
+      if (remaining > 0 && totalAttributedCalls > 0) {
+        const addProv = Math.round((remaining * provCalls) / totalAttributedCalls);
+        providerTokens = knownProv + addProv;
+        estimatedTokens = knownEst + (remaining - addProv);
+      } else {
+        providerTokens = knownProv;
+        estimatedTokens = knownEst;
+      }
+    }
+  }
+
+  const resolvedTotal =
+    totalTokens > 0 ? totalTokens : providerTokens + estimatedTokens;
   return {
     provider_tokens: providerTokens,
     estimated_tokens: estimatedTokens,
-    total_tokens: totalTokens,
-    estimated_cost_usd: estimatedCost !== null && Number.isFinite(estimatedCost) ? estimatedCost : null,
-    unknown_price_calls: Number(obj.unknown_price_calls ?? 0) || 0,
-    calls: Number(obj.calls ?? 0) || 0,
-    measurement,
+    total_tokens: resolvedTotal,
+    estimated_cost_usd: estimatedCost,
+    unknown_price_calls: unknownCalls,
+    calls: totalCalls,
+    measurement: resolveMeasurement(providerTokens, estimatedTokens, obj.measurement),
   };
 }
 
@@ -576,6 +636,7 @@ export async function getConversationUsageSummary(
       conversation_id: '',
       session: emptyBucket(),
       today: emptyBucket(),
+      today_scope: 'session',
     };
   }
   if (!options?.force) {
@@ -586,76 +647,55 @@ export async function getConversationUsageSummary(
         conversation_id: conversationId,
         session: emptyBucket(),
         today: emptyBucket(),
+        today_scope: 'session',
       };
     }
   }
   try {
-    const data = await reqR8<Record<string, unknown>>(
-      `/api/conversations/${encodeURIComponent(conversationId)}/usage-summary`,
-    );
-    const hasNested =
-      Boolean(data.session && typeof data.session === 'object') ||
-      Boolean(data.today && typeof data.today === 'object');
-    let sessionBucket: TokenCostBucket;
+    const [data, infraUsage] = await Promise.all([
+      reqR8<Record<string, unknown>>(
+        `/api/conversations/${encodeURIComponent(conversationId)}/usage-summary`,
+      ),
+      reqR8<Record<string, unknown>>('/api/infra/usage?days=1').catch(() => null),
+    ]);
+
+    const recent = Array.isArray(data.recent)
+      ? (data.recent.filter((r) => Boolean(r && typeof r === 'object')) as Array<Record<string, unknown>>)
+      : [];
+
+    const sessionObj =
+      data.session && typeof data.session === 'object'
+        ? (data.session as Record<string, unknown>)
+        : data;
+    const sessionBucket = normalizeAggregateBucket(sessionObj, data.by_model, recent);
+
     let todayBucket: TokenCostBucket;
-    if (hasNested) {
-      sessionBucket = normalizeBucket(data.session);
-      todayBucket = normalizeBucket(data.today);
+    let todayScope: 'global' | 'session' = 'session';
+    const backendTodayGlobal =
+      data.today_global && typeof data.today_global === 'object'
+        ? (data.today_global as Record<string, unknown>)
+        : null;
+
+    if (backendTodayGlobal) {
+      todayBucket = normalizeAggregateBucket(backendTodayGlobal);
+      todayScope = 'global';
+    } else if (
+      infraUsage &&
+      typeof infraUsage === 'object' &&
+      ((infraUsage.today && typeof infraUsage.today === 'object') ||
+        (infraUsage.summary && typeof infraUsage.summary === 'object'))
+    ) {
+      const globalRaw = (
+        infraUsage.today && typeof infraUsage.today === 'object'
+          ? infraUsage.today
+          : infraUsage.summary
+      ) as Record<string, unknown>;
+      todayBucket = normalizeAggregateBucket(globalRaw, infraUsage.by_model, infraUsage.recent);
+      todayScope = 'global';
+    } else if (data.today && typeof data.today === 'object') {
+      todayBucket = normalizeAggregateBucket(data.today as Record<string, unknown>);
+      todayScope = 'session';
     } else {
-      const recent = Array.isArray(data.recent)
-        ? (data.recent.filter((r) => Boolean(r && typeof r === 'object')) as Array<Record<string, unknown>>)
-        : [];
-      const totalCalls = Number(data.calls ?? 0) || 0;
-      const estCalls = Number(data.estimated_calls ?? 0) || 0;
-      const provCalls = Number(data.provider_reported_calls ?? 0) || 0;
-      const totalTokens = Number(data.total_tokens ?? 0) || 0;
-      const unknownCalls = Number(data.unknown_pricing_calls ?? 0) || 0;
-      const costStatus = String(data.cost_status || '').toLowerCase();
-      const rawCost = data.estimated_cost_usd;
-      const numCost =
-        rawCost === null || rawCost === undefined || rawCost === '' ? null : Number(rawCost);
-      const sessionCost =
-        costStatus === 'unknown_model_pricing' && (!numCost || numCost === 0)
-          ? null
-          : numCost !== null && Number.isFinite(numCost)
-            ? numCost
-            : null;
-      let providerTokens = 0;
-      let estimatedTokens = 0;
-      if (recent.length > 0 && recent.length >= totalCalls) {
-        for (const r of recent) {
-          const tt = Number(r.total_tokens ?? 0) || 0;
-          if (r.usage_estimated) estimatedTokens += tt;
-          else providerTokens += tt;
-        }
-      } else if (estCalls === 0 && provCalls > 0) {
-        providerTokens = totalTokens;
-      } else if (provCalls === 0 && estCalls > 0) {
-        estimatedTokens = totalTokens;
-      } else if (recent.length > 0) {
-        for (const r of recent) {
-          const tt = Number(r.total_tokens ?? 0) || 0;
-          if (r.usage_estimated) estimatedTokens += tt;
-          else providerTokens += tt;
-        }
-      }
-      const measurement: TokenCostBucket['measurement'] =
-        providerTokens > 0 && estimatedTokens > 0
-          ? 'mixed'
-          : providerTokens > 0
-            ? 'provider_reported'
-            : estimatedTokens > 0
-              ? 'estimated'
-              : 'unknown';
-      sessionBucket = {
-        provider_tokens: providerTokens,
-        estimated_tokens: estimatedTokens,
-        total_tokens: totalTokens || providerTokens + estimatedTokens,
-        estimated_cost_usd: sessionCost,
-        unknown_price_calls: unknownCalls,
-        calls: totalCalls,
-        measurement,
-      };
       const startOfDaySec = new Date().setHours(0, 0, 0, 0) / 1000;
       const todayRows = recent.filter((r) => Number(r.created_at ?? 0) >= startOfDaySec);
       let tProv = 0;
@@ -670,14 +710,6 @@ export async function getConversationUsageSummary(
         if (rc > 0) tCost += rc;
         else if (!r.is_local && tt > 0) tUnknown += 1;
       }
-      const tMeas: TokenCostBucket['measurement'] =
-        tProv > 0 && tEst > 0
-          ? 'mixed'
-          : tProv > 0
-            ? 'provider_reported'
-            : tEst > 0
-              ? 'estimated'
-              : 'unknown';
       todayBucket = {
         provider_tokens: tProv,
         estimated_tokens: tEst,
@@ -685,9 +717,11 @@ export async function getConversationUsageSummary(
         estimated_cost_usd: tUnknown > 0 && tCost === 0 ? null : tCost,
         unknown_price_calls: tUnknown,
         calls: todayRows.length,
-        measurement: tMeas,
+        measurement: resolveMeasurement(tProv, tEst),
       };
+      todayScope = 'session';
     }
+
     const budgetObj =
       data.budget && typeof data.budget === 'object' ? (data.budget as Record<string, unknown>) : null;
     const budgetWarning = data.budget_warning
@@ -700,6 +734,7 @@ export async function getConversationUsageSummary(
       conversation_id: String(data.conversation_id || conversationId),
       session: sessionBucket,
       today: todayBucket,
+      today_scope: todayScope,
       currency: data.currency ? String(data.currency) : 'USD',
       pricing_note: data.pricing_note
         ? String(data.pricing_note)
@@ -714,6 +749,7 @@ export async function getConversationUsageSummary(
       conversation_id: conversationId,
       session: emptyBucket(),
       today: emptyBucket(),
+      today_scope: 'session',
       message: isUnavailableError(err) ? undefined : errorMessageOf(err),
     };
   }

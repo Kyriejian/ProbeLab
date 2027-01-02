@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -8,7 +8,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import { runPaperQualityGate } from '../apiR8Integrity';
-import type { PaperQualityGateReport, QualityGateCheckItem } from '../types/r8Integrity';
+import type {
+  PaperQualityGateReport,
+  QualityGateCheckItem,
+  QualityGateIssueItem,
+} from '../types/r8Integrity';
 import { Badge, type BadgeVariant } from './ui/Badge';
 import { StatusBanner } from './ui/StatusBanner';
 
@@ -54,6 +58,38 @@ function getMeta(status: string) {
   return STATUS_META[key] || STATUS_META.info;
 }
 
+function collectItemLines(item: QualityGateIssueItem): number[] {
+  const lines: number[] = [];
+  if (typeof item.line_no === 'number' && Number.isFinite(item.line_no)) {
+    lines.push(item.line_no);
+  }
+  if (Array.isArray(item.lines)) {
+    for (const ln of item.lines) {
+      if (typeof ln === 'number' && Number.isFinite(ln)) lines.push(ln);
+    }
+  }
+  return Array.from(new Set(lines)).sort((a, b) => a - b);
+}
+
+function describeIssueReason(item: QualityGateIssueItem): string {
+  if (item.missing_fields && item.missing_fields.length > 0) {
+    return `缺 ${item.missing_fields.join(' / ')}`;
+  }
+  if (item.reason === 'missing_in_bib') return '未收录于 references.bib';
+  if (item.reason === 'missing_in_bib_and_library') return '未收录于 .bib 与项目文献库';
+  if (item.reason === 'unmapped_in_project_papers') return '未匹配项目文献库';
+  if (item.completeness) return `完整度 ${item.completeness}`;
+  if (item.verification_invalidated) {
+    return item.verification_invalidated_reason
+      ? `核验已失效（${item.verification_invalidated_reason}）`
+      : '核验已失效';
+  }
+  if (item.status === 'missing') return '未找到结晶记录';
+  if (item.status) return `状态：${item.status}`;
+  if (item.reason) return item.reason;
+  return '';
+}
+
 export const SubmissionGatePanel: React.FC<SubmissionGatePanelProps> = ({
   paperId,
   projectId,
@@ -65,14 +101,24 @@ export const SubmissionGatePanel: React.FC<SubmissionGatePanelProps> = ({
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'block' | 'warn' | 'pass'>('all');
+  const gateSeqRef = useRef(0);
+  const gateAbortRef = useRef<AbortController | null>(null);
 
   const executeGate = useCallback(
     async (force = false) => {
       if (!paperId) return;
+      gateAbortRef.current?.abort();
+      const controller = new AbortController();
+      gateAbortRef.current = controller;
+      const seq = ++gateSeqRef.current;
       setError(null);
       setRunning(true);
       try {
-        const res = await runPaperQualityGate(paperId, projectId, { force });
+        const res = await runPaperQualityGate(paperId, projectId, {
+          force,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || gateSeqRef.current !== seq) return;
         setAvailable(res.available);
         if (res.report) {
           setReport(res.report);
@@ -80,7 +126,9 @@ export const SubmissionGatePanel: React.FC<SubmissionGatePanelProps> = ({
           setError(res.error);
         }
       } finally {
-        setRunning(false);
+        if (!controller.signal.aborted && gateSeqRef.current === seq) {
+          setRunning(false);
+        }
       }
     },
     [paperId, projectId],
@@ -91,6 +139,10 @@ export const SubmissionGatePanel: React.FC<SubmissionGatePanelProps> = ({
     setError(null);
     setFilter('all');
     void executeGate(false);
+    return () => {
+      gateAbortRef.current?.abort();
+      gateSeqRef.current += 1;
+    };
   }, [executeGate]);
 
   const checks = useMemo<QualityGateCheckItem[]>(
@@ -257,7 +309,8 @@ export const SubmissionGatePanel: React.FC<SubmissionGatePanelProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
               {filteredChecks.map((check) => {
                 const meta = getMeta(check.status);
-                const firstLine = check.line_numbers && check.line_numbers.length > 0 ? check.line_numbers[0] : null;
+                const lineNumbers = Array.isArray(check.line_numbers) ? check.line_numbers : [];
+                const checkItems = Array.isArray(check.items) ? check.items : [];
                 return (
                   <div
                     key={check.id}
@@ -276,25 +329,141 @@ export const SubmissionGatePanel: React.FC<SubmissionGatePanelProps> = ({
                           {check.label}
                         </span>
                       </div>
-                      {firstLine !== null && onJumpToLine && (
-                        <button
-                          type="button"
-                          onClick={() => onJumpToLine(firstLine)}
-                          className="dl-interactive rounded border px-1.5 py-0.5 font-mono text-[11.5px] shrink-0"
-                          style={{
-                            borderColor: 'var(--dl-border)',
-                            backgroundColor: 'var(--dl-bg)',
-                            color: 'var(--dl-text-secondary)',
-                          }}
-                        >
-                          L{firstLine}
-                        </button>
+                      {lineNumbers.length > 0 && onJumpToLine && (
+                        <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
+                          {lineNumbers.map((ln) => (
+                            <button
+                              key={ln}
+                              type="button"
+                              onClick={() => onJumpToLine(ln)}
+                              className="dl-interactive rounded border px-1.5 py-0.5 font-mono text-[11.5px] shrink-0 cursor-pointer"
+                              style={{
+                                borderColor: 'var(--dl-border)',
+                                backgroundColor: 'var(--dl-bg)',
+                                color: 'var(--dl-text-secondary)',
+                              }}
+                              title={`跳转到第 ${ln} 行`}
+                            >
+                              L{ln}
+                            </button>
+                          ))}
+                        </div>
                       )}
                     </div>
                     {check.detail && (
                       <div className="text-[12px] leading-snug" style={{ color: 'var(--dl-text-secondary)' }}>
                         {check.detail}
                       </div>
+                    )}
+                    {checkItems.length > 0 && (
+                      <ul
+                        data-testid={`gate-check-items-${check.id}`}
+                        className="rounded-md border px-2.5 py-1.5 space-y-1 max-h-40 overflow-y-auto text-[11.5px]"
+                        style={{
+                          backgroundColor: 'var(--dl-subtle)',
+                          borderColor: 'var(--dl-border-soft)',
+                          color: 'var(--dl-text-secondary)',
+                        }}
+                      >
+                        {checkItems.map((item, itemIdx) => {
+                          const itemLines = collectItemLines(item);
+                          const reasonText = describeIssueReason(item);
+                          return (
+                            <li
+                              key={`${check.id}-item-${itemIdx}`}
+                              className="flex flex-wrap items-center justify-between gap-1.5 leading-snug"
+                            >
+                              <div className="min-w-0 flex-1 break-words space-x-1.5">
+                                {item.bib_key && (
+                                  <code
+                                    className="font-mono font-medium rounded px-1 py-0.2 border"
+                                    style={{
+                                      backgroundColor: 'var(--dl-card)',
+                                      borderColor: 'var(--dl-border)',
+                                      color: 'var(--dl-text)',
+                                    }}
+                                  >
+                                    \cite&#123;{item.bib_key}&#125;
+                                  </code>
+                                )}
+                                {item.ref && (
+                                  <code
+                                    className="font-mono font-medium rounded px-1 py-0.2 border"
+                                    style={{
+                                      backgroundColor: 'var(--dl-card)',
+                                      borderColor: 'var(--dl-border)',
+                                      color: 'var(--dl-text)',
+                                    }}
+                                  >
+                                    \ref&#123;{item.ref}&#125;
+                                  </code>
+                                )}
+                                {item.crystal_id && (
+                                  <code
+                                    className="font-mono font-medium rounded px-1 py-0.2 border"
+                                    style={{
+                                      backgroundColor: 'var(--dl-card)',
+                                      borderColor: 'var(--dl-border)',
+                                      color: 'var(--dl-text)',
+                                    }}
+                                  >
+                                    {item.crystal_id}
+                                  </code>
+                                )}
+                                {!item.bib_key && !item.ref && !item.crystal_id && (item.leak_type || item.preview) && (
+                                  <code
+                                    className="font-mono font-medium rounded px-1 py-0.2 border"
+                                    style={{
+                                      backgroundColor: 'var(--dl-card)',
+                                      borderColor: 'var(--dl-border)',
+                                      color: 'var(--dl-text)',
+                                    }}
+                                  >
+                                    {item.field ? `${item.field}: ` : ''}
+                                    {item.preview || item.leak_type}
+                                  </code>
+                                )}
+                                {!item.bib_key &&
+                                  !item.ref &&
+                                  !item.crystal_id &&
+                                  !item.leak_type &&
+                                  !item.preview &&
+                                  (item.source_label || item.target_label || item.edge_id) && (
+                                    <span className="font-medium" style={{ color: 'var(--dl-text)' }}>
+                                      {item.source_label || '上游'} → {item.target_label || '下游'}
+                                    </span>
+                                  )}
+                                {item.title && (
+                                  <span style={{ color: 'var(--dl-text)' }}>{item.title}</span>
+                                )}
+                                {reasonText && (
+                                  <span style={{ color: 'var(--dl-text-muted)' }}>{reasonText}</span>
+                                )}
+                              </div>
+                              {itemLines.length > 0 && onJumpToLine && (
+                                <div className="flex flex-wrap items-center gap-1 shrink-0">
+                                  {itemLines.map((ln) => (
+                                    <button
+                                      key={ln}
+                                      type="button"
+                                      onClick={() => onJumpToLine(ln)}
+                                      className="dl-interactive rounded border px-1.5 py-0.2 font-mono text-[11.5px] cursor-pointer"
+                                      style={{
+                                        borderColor: 'var(--dl-border)',
+                                        backgroundColor: 'var(--dl-card)',
+                                        color: 'var(--dl-text-secondary)',
+                                      }}
+                                      title={`跳转到第 ${ln} 行`}
+                                    >
+                                      L{ln}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
                     )}
                     {check.suggestion && (
                       <div className="text-[11.5px] leading-snug" style={{ color: 'var(--dl-text-muted)' }}>
