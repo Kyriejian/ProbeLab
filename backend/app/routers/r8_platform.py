@@ -22,8 +22,9 @@ router = APIRouter(tags=["r8_platform"])
 _MAX_CITATION_UPLOAD_BYTES = 16 * 1024 * 1024
 _PDF_STREAM_CHUNK_BYTES = 64 * 1024
 # Polyglot detection: expand from 512 to 4096 bytes to catch embedded XML/Entity/MathML
+# Also match <!ENTITY for XML entity declarations
 _POLYGLOT_TAG_RE = re.compile(
-    rb"<\s*(?:html|script|svg|!doctype|\?xml|entity|math)", re.I
+    rb"<\s*(?:html|script|svg|!doctype|!entity|\?xml|math)", re.I
 )
 
 
@@ -440,8 +441,10 @@ def api_list_jobs(
 ) -> dict[str, Any]:
     try:
         # P1: active_only=True 时仅返回 queued 或 running 状态
+        # status参数可以是单个状态或逗号分隔的状态列表（如"pending,running"）
+        # 注意：job_runner.create_job创建的job默认status是"pending"
         if active_only and not status:
-            status = "queued,running"
+            status = "pending,running"  # Active jobs: pending (queued) or running
         jobs = job_runner.list_jobs(project_id=project_id, status=status, limit=limit)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

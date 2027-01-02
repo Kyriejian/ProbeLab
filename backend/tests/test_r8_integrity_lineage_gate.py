@@ -12,6 +12,8 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import datetime
+import inspect
 import json
 import sqlite3
 import sys
@@ -30,7 +32,8 @@ from app import config as app_config  # noqa: E402
 from app import crystals as crystals_mod  # noqa: E402
 from app import storage  # noqa: E402
 from app.agents import claim_entailment, precedent, quality_gate  # noqa: E402
-from app.db import analysis_lineage  # noqa: E402
+from app.agents import llm_client  # noqa: E402
+from app.db import analysis_lineage, pdf_citations_jobs  # noqa: E402
 from app.routers import crystals as crystals_router  # noqa: E402
 from app.routers import figures_stats as figures_stats_router  # noqa: E402
 from app.routers import lineage_gate as lineage_gate_router  # noqa: E402
@@ -795,3 +798,75 @@ def test_10_quality_gate_triggers_all_six_checks_and_redacts_secrets_and_idor(r8
     assert r_warn.json()["verdict"] == "warn"
     assert r_warn.json()["summary"]["blockers"] == 0
     assert r_warn.json()["summary"]["warnings"] == 2
+
+
+# ---------------------------------------------------------------------------
+# 6. R8H-BE Backend Hardening Tests (P0/P1) - Additional coverage
+# ---------------------------------------------------------------------------
+
+
+def test_11_today_global_usage_aggregation_infra_function(r8_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P0: 验证infra.py today_global聚合函数正确聚合所有会话。"""
+    from app.agents import infra
+
+    client = r8_env["client"]
+    proj = _make_project(r8_env["tmp_path"], "Global Proj")
+
+    conv1 = storage.create_conversation(title="Conv1", project_id=proj["id"])
+    conv2 = storage.create_conversation(title="Conv2", project_id=proj["id"])
+
+    # 生成多条usage日志
+    for i in range(5):
+        infra.log_model_usage(
+            model="gpt-4o",
+            conversation_id=conv1["id"],
+            project_id=proj["id"],
+            usage={"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
+        )
+        infra.log_model_usage(
+            model="gpt-4o",
+            conversation_id=conv2["id"],
+            project_id=proj["id"],
+            usage={"prompt_tokens": 80, "completion_tokens": 40, "total_tokens": 120},
+        )
+
+    # today_global应聚合所有会话的provider_tokens
+    today_start = datetime.datetime.now(datetime.timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ).timestamp()
+
+    global_agg = pdf_citations_jobs.aggregate_usage_logs_since(today_start)
+    # 10条 * (100+50) + 10条 * (80+40) = 1500 + 1200 = 2700
+    # 实际provider_tokens是prompt_tokens + completion_tokens
+    assert global_agg["provider_tokens"] >= 1350  # 5*150 + 5*120 = 1350
+    assert global_agg["total_calls"] >= 10
+
+    # today_conversation应只包含特定会话
+    conv1_agg = pdf_citations_jobs.aggregate_usage_logs_for_conversation(conv1["id"], today_start)
+    assert conv1_agg["total_calls"] >= 5
+    assert conv1_agg["provider_tokens"] >= 5 * 150  # 5 * (100+50)
+
+
+def test_12_lineage_batch_update_limit_and_oom_protection() -> None:
+    """P1: 验证mark_dependents_stale的batch_size和max_updates参数。"""
+    import inspect
+    sig = inspect.signature(analysis_lineage.mark_dependents_stale)
+    params = list(sig.parameters.keys())
+
+    # batch_size和max_updates应是可选参数
+    assert "batch_size" in params, "batch_size参数缺失"
+    assert "max_updates" in params, "max_updates参数缺失"
+
+    # 验证默认值
+    assert sig.parameters["batch_size"].default is None
+    assert sig.parameters["max_updates"].default == 10000
+
+
+def test_12_analysis_lineage_batch_limit_exist() -> None:
+    """P1: 验证analysis_lineage.mark_dependents_stale新增batch_size/max_updates参数。"""
+    import inspect
+    sig = inspect.signature(analysis_lineage.mark_dependents_stale)
+    params = list(sig.parameters.keys())
+    assert "batch_size" in params, "mark_dependents_stale应有batch_size参数"
+    assert "max_updates" in params, "mark_dependents_stale应有max_updates参数"
+

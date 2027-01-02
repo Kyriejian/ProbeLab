@@ -1027,10 +1027,20 @@ def list_job_records(
             params.append(str(project_id).strip())
         if status is not None and str(status).strip():
             st = str(status).strip().lower()
-            if st not in _JOB_STATUS_SET:
-                raise ValueError(f"无效的任务状态：{status!r}")
-            clauses.append("status = ?")
-            params.append(st)
+            # P1: 支持逗号分隔的状态列表（用于active_only参数）
+            if "," in st:
+                statuses = [s.strip() for s in st.split(",")]
+                valid_statuses = [s for s in statuses if s in _JOB_STATUS_SET]
+                if not valid_statuses:
+                    raise ValueError(f"无效的任务状态：{status!r}")
+                status_placeholders = ", ".join("?" * len(valid_statuses))
+                clauses.append(f"status IN ({status_placeholders})")
+                params.extend(valid_statuses)
+            else:
+                if st not in _JOB_STATUS_SET:
+                    raise ValueError(f"无效的任务状态：{status!r}")
+                clauses.append("status = ?")
+                params.append(st)
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         safe_limit = max(1, min(500, int(limit)))
         rows = conn.execute(
