@@ -6,6 +6,7 @@ import base64
 import csv
 import io
 import json
+import logging
 import re
 import shutil
 import statistics
@@ -21,8 +22,12 @@ from pypdf import PdfReader
 
 from .. import storage
 from ..config import load_config, resolve_model_profile
+from ..db import pdf_citations_jobs
+from . import omml_math, pub_export_gate
 from .llm_client import complete_chat
 from .privacy import PrivacyBlockedError, is_local_url
+
+logger = logging.getLogger(__name__)
 
 DISCIPLINES = [
     "All disciplines",
@@ -1089,6 +1094,30 @@ def build_submission_zip(paper: dict[str, Any]) -> bytes:
             f"Or upload this ZIP directly to Overleaf.\n"
         )
         zf.writestr("README_compile.txt", readme)
+        try:
+            readiness = pub_export_gate.evaluate_export_readiness(
+                str(paper.get("id") or ""),
+                project_id=str(paper.get("project_id") or "") or None,
+                export_format="zip",
+            )
+            zf.writestr("export_audit_manifest.json", readiness["export_audit_manifest_json"])
+        except Exception as exc:
+            logger.warning("生成 export_audit_manifest.json 失败，已降级写入基础脱敏清单：%s", exc)
+            fallback_manifest = pub_export_gate.serialize_export_audit_manifest(
+                {
+                    "format": "probelab-export-audit-manifest",
+                    "schema_version": 1,
+                    "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "paper_id": str(paper.get("id") or ""),
+                    "project_id": str(paper.get("project_id") or "default"),
+                    "paper_title": str(paper.get("title") or ""),
+                    "export_format": "zip",
+                    "verdict": "warn",
+                    "ready_for_export": True,
+                    "warning": str(exc),
+                }
+            )
+            zf.writestr("export_audit_manifest.json", fallback_manifest)
     return buf.getvalue()
 
 
@@ -1097,7 +1126,7 @@ def import_library_bibtex(paper: dict[str, Any], paper_ids: list[str] | None = N
     from . import paper_audit
 
     project_id = str(paper.get("project_id") or "default")
-    all_lib_papers = storage.list_project_papers(project_id, limit=500)
+    all_lib_papers = pdf_citations_jobs.list_all_project_papers(project_id)
     if paper_ids:
         by_id = {p["id"]: p for p in all_lib_papers}
         selected = [by_id[pid] for pid in paper_ids if pid in by_id]
@@ -1473,6 +1502,152 @@ def _clean_inline_latex(
     return " ".join(s.split())
 
 
+_STYLE_CMD_RE = re.compile(r"\\(textbf|textit|emph)\s*\{")
+
+
+def _pos_in_math_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
+    for s, e in spans:
+        if s <= pos < e:
+            return True
+        if pos < s:
+            break
+    return False
+
+
+def _append_omml_or_fallback(paragraph: Any, expr: str, *, display: bool) -> bool:
+    """Inject native OMML into a paragraph; fall back to clean readable text with warning on failure."""
+    clean_expr = re.sub(r"\\(?:label|tag)\*?\{[^}]*\}", "", str(expr or "")).strip()
+    if not clean_expr:
+        return False
+    before_runs = len(paragraph.runs)
+    ok = omml_math.append_omml_to_paragraph(paragraph, clean_expr, display=display)
+    if ok:
+        return True
+    if len(paragraph.runs) == before_runs:
+        fallback = _clean_latex_math(clean_expr) or clean_expr
+        logger.warning("OMML 公式转换降级为纯文本：%s", fallback[:120])
+        run = paragraph.add_run(fallback)
+        run.italic = True
+    return False
+
+
+def _emit_styled_prose_chunk(
+    paragraph: Any,
+    chunk: str,
+    *,
+    cite_fn: Any,
+    ref_fn: Any,
+    bold_all: bool,
+    italic_all: bool,
+    has_prior_content: bool,
+) -> bool:
+    if not chunk:
+        return has_prior_content
+    leading_ws = chunk[:1].isspace()
+    trailing_ws = chunk[-1:].isspace()
+    cleaned = _clean_inline_latex(chunk, cite_fn=cite_fn, ref_fn=ref_fn)
+    if not cleaned:
+        return has_prior_content
+    prev_ends_space = False
+    if paragraph.runs and len(paragraph._p) > 0 and paragraph._p[-1] is paragraph.runs[-1]._r:
+        prev_ends_space = paragraph.runs[-1].text.endswith(" ")
+    prefix = ""
+    if (
+        has_prior_content
+        and leading_ws
+        and not prev_ends_space
+        and not cleaned.startswith((".", ",", ";", ":", "!", "?", ")", "]", "%"))
+    ):
+        prefix = " "
+    suffix = " " if trailing_ws else ""
+    run = paragraph.add_run(prefix + cleaned + suffix)
+    if bold_all:
+        run.bold = True
+    if italic_all:
+        run.italic = True
+    return True
+
+
+def _append_rich_latex_to_paragraph(
+    paragraph: Any,
+    raw_text: str,
+    *,
+    cite_fn: Any,
+    ref_fn: Any,
+    bold_all: bool = False,
+    italic_all: bool = False,
+    has_prior_content: bool = False,
+) -> bool:
+    """Append mixed LaTeX prose (bold/italic) and native Word OMML math into ``paragraph``."""
+    s = str(raw_text or "")
+    if not s:
+        return has_prior_content
+
+    segments = omml_math.extract_math_segments(s)
+    math_spans = [(int(seg["start"]), int(seg["end"])) for seg in segments if seg["kind"] != "text"]
+
+    has_style_outside_math = any(
+        not _pos_in_math_spans(m.start(), math_spans) for m in _STYLE_CMD_RE.finditer(s)
+    )
+    if has_style_outside_math:
+        pos = 0
+        while pos < len(s):
+            m = _STYLE_CMD_RE.search(s, pos)
+            while m is not None and _pos_in_math_spans(m.start(), math_spans):
+                m = _STYLE_CMD_RE.search(s, m.end())
+            if not m:
+                has_prior_content = _append_rich_latex_to_paragraph(
+                    paragraph,
+                    s[pos:],
+                    cite_fn=cite_fn,
+                    ref_fn=ref_fn,
+                    bold_all=bold_all,
+                    italic_all=italic_all,
+                    has_prior_content=has_prior_content,
+                )
+                break
+            if m.start() > pos:
+                has_prior_content = _append_rich_latex_to_paragraph(
+                    paragraph,
+                    s[pos : m.start()],
+                    cite_fn=cite_fn,
+                    ref_fn=ref_fn,
+                    bold_all=bold_all,
+                    italic_all=italic_all,
+                    has_prior_content=has_prior_content,
+                )
+            inner, end_pos = _read_balanced_braces(s, m.end() - 1)
+            cmd = m.group(1)
+            has_prior_content = _append_rich_latex_to_paragraph(
+                paragraph,
+                inner,
+                cite_fn=cite_fn,
+                ref_fn=ref_fn,
+                bold_all=bold_all or (cmd == "textbf"),
+                italic_all=italic_all or (cmd in {"textit", "emph"}),
+                has_prior_content=has_prior_content,
+            )
+            pos = end_pos
+        return has_prior_content
+
+    for seg in segments:
+        if seg["kind"] == "text":
+            has_prior_content = _emit_styled_prose_chunk(
+                paragraph,
+                seg["content"],
+                cite_fn=cite_fn,
+                ref_fn=ref_fn,
+                bold_all=bold_all,
+                italic_all=italic_all,
+                has_prior_content=has_prior_content,
+            )
+        else:
+            ok = _append_omml_or_fallback(paragraph, seg["content"], display=bool(seg["display"]))
+            if ok or len(paragraph.runs) > 0:
+                has_prior_content = True
+    return has_prior_content
+
+
 def _add_latex_paragraph(
     doc: Any,
     raw_text: str,
@@ -1484,44 +1659,25 @@ def _add_latex_paragraph(
     italic_all: bool = False,
     bold_all: bool = False,
 ) -> None:
-    """Render a paragraph preserving bold/italic runs while guaranteeing zero raw LaTeX commands."""
+    """Render a paragraph preserving bold/italic runs and native OMML math with zero raw LaTeX commands."""
     s = str(raw_text or "").strip()
     if not s:
         return
-    # Tokenize top-level \textbf{...} and \textit{...}/\emph{...}
-    segments: list[tuple[str, bool, bool]] = []
-    pos = 0
-    pat = re.compile(r"\\(textbf|textit|emph)\s*\{")
-    while pos < len(s):
-        m = pat.search(s, pos)
-        if not m:
-            tail = _clean_inline_latex(s[pos:], cite_fn=cite_fn, ref_fn=ref_fn)
-            if tail:
-                segments.append((tail, bold_all, italic_all))
-            break
-        if m.start() > pos:
-            pre = _clean_inline_latex(s[pos : m.start()], cite_fn=cite_fn, ref_fn=ref_fn)
-            if pre:
-                segments.append((pre, bold_all, italic_all))
-        inner, end_pos = _read_balanced_braces(s, m.end() - 1)
-        clean_inner = _clean_inline_latex(inner, cite_fn=cite_fn, ref_fn=ref_fn)
-        if clean_inner:
-            cmd = m.group(1)
-            segments.append((clean_inner, bold_all or cmd == "textbf", italic_all or cmd in {"textit", "emph"}))
-        pos = end_pos
-
-    if not segments:
+    segs = omml_math.extract_math_segments(s)
+    has_math = any(seg["kind"] != "text" and str(seg["content"]).strip() for seg in segs)
+    if not has_math and not _clean_inline_latex(s, cite_fn=cite_fn, ref_fn=ref_fn):
         return
     p = doc.add_paragraph(style=style) if style else doc.add_paragraph()
     if alignment is not None:
         p.alignment = alignment
-    for idx, (seg_text, is_b, is_i) in enumerate(segments):
-        prefix = " " if idx > 0 and not seg_text.startswith((".", ",", ";", ":", "!", "?", ")", "]", "%")) else ""
-        run = p.add_run(prefix + seg_text)
-        if is_b:
-            run.bold = True
-        if is_i:
-            run.italic = True
+    _append_rich_latex_to_paragraph(
+        p,
+        s,
+        cite_fn=cite_fn,
+        ref_fn=ref_fn,
+        bold_all=bold_all,
+        italic_all=italic_all,
+    )
 
 
 def _resolve_figure_image_bytes(cwd: Path | None, include_path: str, paper: dict[str, Any]) -> io.BytesIO | None:
@@ -1579,8 +1735,8 @@ def _parse_latex_tabular(table_body: str, *, cite_fn: Any, ref_fn: Any) -> list[
         if not cleaned_row:
             continue
         raw_cells = re.split(r"(?<!\\)&", cleaned_row)
-        cells = [_clean_inline_latex(c, cite_fn=cite_fn, ref_fn=ref_fn) for c in raw_cells]
-        if any(cells):
+        cells = [c.strip() for c in raw_cells]
+        if any(_clean_inline_latex(c, cite_fn=cite_fn, ref_fn=ref_fn) for c in cells):
             rows.append(cells)
     return rows
 
@@ -1732,22 +1888,36 @@ def export_paper_docx(paper: dict[str, Any]) -> bytes:
                     pic_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
                     pic_p.add_run().add_picture(img_stream, width=Inches(5.5))
             raw_cap = _extract_latex_command_arg(fig_block, "caption")
-            clean_cap = _clean_inline_latex(raw_cap, cite_fn=_cite_fn, ref_fn=_ref_fn)
-            cap_text = f"Figure {fig_counter}. {clean_cap}" if clean_cap else f"Figure {fig_counter}."
             cap_p = doc.add_paragraph()
             cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            cap_run = cap_p.add_run(cap_text)
-            cap_run.italic = True
+            prefix_run = cap_p.add_run(f"Figure {fig_counter}. " if raw_cap.strip() else f"Figure {fig_counter}.")
+            prefix_run.italic = True
+            if raw_cap.strip():
+                _append_rich_latex_to_paragraph(
+                    cap_p,
+                    raw_cap.strip(),
+                    cite_fn=_cite_fn,
+                    ref_fn=_ref_fn,
+                    italic_all=True,
+                    has_prior_content=True,
+                )
         elif m.group("table"):
             tab_counter += 1
             tab_block = m.group("table")
             raw_cap = _extract_latex_command_arg(tab_block, "caption")
-            clean_cap = _clean_inline_latex(raw_cap, cite_fn=_cite_fn, ref_fn=_ref_fn)
-            if clean_cap:
+            if raw_cap.strip():
                 tcap_p = doc.add_paragraph()
                 tcap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                tcap_run = tcap_p.add_run(f"Table {tab_counter}. {clean_cap}")
-                tcap_run.bold = True
+                tprefix_run = tcap_p.add_run(f"Table {tab_counter}. ")
+                tprefix_run.bold = True
+                _append_rich_latex_to_paragraph(
+                    tcap_p,
+                    raw_cap.strip(),
+                    cite_fn=_cite_fn,
+                    ref_fn=_ref_fn,
+                    bold_all=True,
+                    has_prior_content=True,
+                )
             rows = _parse_latex_tabular(tab_block, cite_fn=_cite_fn, ref_fn=_ref_fn)
             if rows:
                 n_cols = max(len(r) for r in rows)
@@ -1755,13 +1925,18 @@ def export_paper_docx(paper: dict[str, Any]) -> bytes:
                 tbl.style = "Table Grid"
                 for r_idx, row_vals in enumerate(rows):
                     for c_idx in range(n_cols):
-                        cell_val = row_vals[c_idx] if c_idx < len(row_vals) else ""
+                        cell_raw = row_vals[c_idx] if c_idx < len(row_vals) else ""
                         cell = tbl.cell(r_idx, c_idx)
-                        cell.text = cell_val
-                        if r_idx == 0:
-                            for p in cell.paragraphs:
-                                for run in p.runs:
-                                    run.bold = True
+                        cell_p = cell.paragraphs[0]
+                        cell_p.text = ""
+                        if cell_raw.strip():
+                            _append_rich_latex_to_paragraph(
+                                cell_p,
+                                cell_raw.strip(),
+                                cite_fn=_cite_fn,
+                                ref_fn=_ref_fn,
+                                bold_all=(r_idx == 0),
+                            )
         elif m.group("itemize") or m.group("enumerate"):
             is_enum = bool(m.group("enumerate"))
             raw_list = m.group("enumerate") if is_enum else m.group("itemize")
@@ -1773,18 +1948,23 @@ def export_paper_docx(paper: dict[str, Any]) -> bytes:
                 if trimmed:
                     _add_latex_paragraph(doc, trimmed, cite_fn=_cite_fn, ref_fn=_ref_fn, style=list_style)
         elif m.group("math_env") or m.group("math_bracket") or m.group("math_dollar"):
-            raw_math = m.group("math_env") or m.group("math_bracket") or m.group("math_dollar")
-            inner_math = re.sub(
-                r"^\\begin\{(?:equation|align|gather|multline)\*?\}|\\end\{(?:equation|align|gather|multline)\*?\}$|^\\\[|\\\]$|^\$\$|\$\$$",
-                "",
-                raw_math.strip(),
-            )
-            cleaned_math = _clean_latex_math(inner_math)
-            if cleaned_math:
+            raw_math = (m.group("math_env") or m.group("math_bracket") or m.group("math_dollar")).strip()
+            inner_math = ""
+            if m.group("math_bracket") or m.group("math_dollar"):
+                math_segs = [seg for seg in omml_math.extract_math_segments(raw_math) if seg["kind"] != "text"]
+                if math_segs:
+                    inner_math = str(math_segs[0]["content"] or "").strip()
+            if not inner_math:
+                inner_math = re.sub(
+                    r"^\\begin\{(?:equation|align|gather|multline)\*?\}|\\end\{(?:equation|align|gather|multline)\*?\}$|^\\\[|\\\]$|^\$\$|\$\$$",
+                    "",
+                    raw_math,
+                ).strip()
+            inner_math = re.sub(r"\\(?:label|tag)\*?\{[^}]*\}", "", inner_math).strip()
+            if inner_math:
                 eq_p = doc.add_paragraph()
                 eq_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                eq_run = eq_p.add_run(cleaned_math)
-                eq_run.italic = True
+                _append_omml_or_fallback(eq_p, inner_math, display=True)
 
     # Formatted References section
     ref_keys = list(cite_order) if cite_order else [e["key"] for e in bib_entries if e.get("key")]
