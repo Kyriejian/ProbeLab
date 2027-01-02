@@ -343,10 +343,10 @@ _HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
 
 class AppearanceConfig(BaseModel):
-    preset: str = Field(default="percho", max_length=32)
-    accent_color: str = "#18181b"
-    surface_tint: Literal["pure", "soft", "warm", "custom"] = "pure"
-    custom_bg: str = "#ffffff"
+    preset: str = Field(default="warm", max_length=32)
+    accent_color: str = "#1f1e1b"
+    surface_tint: Literal["pure", "soft", "warm", "custom"] = "warm"
+    custom_bg: str = "#faf8f2"
     font_scale: Literal["compact", "normal", "comfortable"] = "normal"
     splash_enabled: bool = False
     brand_name: str = Field(default="ProbeLab", max_length=40)

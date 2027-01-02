@@ -51,6 +51,7 @@ class UpdateCrystalReq(BaseModel):
     tags: list[str] | None = None
     pinned: bool | None = None
     auto_recall: bool | None = None
+    reverify_confirmed: bool = False
 
 
 class BridgeKnowledgeReq(BaseModel):
@@ -222,7 +223,13 @@ def api_update_crystal(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not updated:
         raise HTTPException(status_code=404, detail="找不到该科研结晶。")
-    return {"ok": True, "crystal": updated}
+    return {
+        "ok": True,
+        "crystal": updated,
+        "verification_invalidated": bool(updated.get("verification_invalidated")),
+        "verification_invalidated_reason": str(updated.get("verification_invalidated_reason") or ""),
+        "content_sha256": str(updated.get("content_sha256") or ""),
+    }
 
 
 @router.delete("/api/crystals/{crystal_id}")

@@ -5,20 +5,25 @@ import re
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import Response
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from .. import storage
 from ..agents import paper_studio, pub_figure, stats_booktabs, stats_engine
+from ..db import analysis_lineage
 
 router = APIRouter(tags=["figures_and_stats"])
+
+
+from fastapi.responses import Response
 
 
 class StatsRunReq(BaseModel):
     test_type: str
     data: Any
     options: dict[str, Any] | None = None
+    project_id: str = ""
+    dataset_label: str = ""
 
 
 class StatsFitReq(BaseModel):
@@ -26,6 +31,8 @@ class StatsFitReq(BaseModel):
     x: list[float]
     y: list[float]
     options: dict[str, Any] | None = None
+    project_id: str = ""
+    dataset_label: str = ""
 
 
 class StatsBooktabsReq(BaseModel):
@@ -58,10 +65,14 @@ class FigureSaveToPaperReq(BaseModel):
     label: str | None = None
     caption: str | None = None
     title: str | None = None
+    analysis_run_id: str = ""
 
 
 @router.post("/api/stats/run")
 def api_stats_run(req: StatsRunReq) -> dict[str, Any]:
+    pid = str(req.project_id or "").strip()
+    if pid and pid != "default" and not storage.get_project(pid):
+        raise HTTPException(status_code=404, detail=f"找不到科研项目：{pid}")
     try:
         result = stats_engine.run_statistical_test(req.test_type, req.data, req.options or {})
     except (ValueError, KeyError, TypeError, ZeroDivisionError, ArithmeticError) as exc:
@@ -80,18 +91,94 @@ def api_stats_run(req: StatsRunReq) -> dict[str, Any]:
                 )
                 if isinstance(preferred.get("p"), (int, float)):
                     result["p_value"] = preferred["p"]
+        if pid:
+            data_sha = analysis_lineage.compute_canonical_sha256(req.data)
+            summary_txt = str(
+                result.get("report_snippet_zh") or result.get("report_snippet_en") or ""
+            ).strip()
+            saved = analysis_lineage.create_analysis_run(
+                project_id=pid,
+                kind="stats_test",
+                test_type=str(result.get("test_type") or req.test_type),
+                dataset_label=str(req.dataset_label or "").strip(),
+                data_sha256=data_sha,
+                params=req.options or {},
+                input_snapshot={
+                    "test_type": req.test_type,
+                    "data": req.data,
+                    "options": req.options or {},
+                },
+                result=result,
+                summary_text=summary_txt,
+                repro_code=str(result.get("reproduce_python") or ""),
+            )
+            result["analysis_run_id"] = saved["id"]
+            result["data_sha256"] = saved["data_sha256"]
+            result["persisted"] = True
     return result
 
 
 @router.post("/api/stats/fit")
 def api_stats_fit(req: StatsFitReq) -> dict[str, Any]:
+    pid = str(req.project_id or "").strip()
+    if pid and pid != "default" and not storage.get_project(pid):
+        raise HTTPException(status_code=404, detail=f"找不到科研项目：{pid}")
     try:
         result = stats_engine.fit_scientific_model(req.model_type, req.x, req.y, req.options or {})
     except (ValueError, KeyError, TypeError, ZeroDivisionError, ArithmeticError) as exc:
         raise HTTPException(status_code=400, detail=f"科学模型拟合失败：{exc}") from exc
     if isinstance(result, dict):
         result.setdefault("model_type", result.get("model") or req.model_type)
+        if pid:
+            data_sha = analysis_lineage.compute_canonical_sha256({"x": req.x, "y": req.y})
+            summary_txt = str(
+                result.get("report_snippet_zh") or result.get("report_snippet_en") or ""
+            ).strip()
+            saved = analysis_lineage.create_analysis_run(
+                project_id=pid,
+                kind="curve_fit",
+                test_type=str(result.get("model_type") or req.model_type),
+                dataset_label=str(req.dataset_label or "").strip(),
+                data_sha256=data_sha,
+                params=req.options or {},
+                input_snapshot={
+                    "model_type": req.model_type,
+                    "x": req.x,
+                    "y": req.y,
+                    "options": req.options or {},
+                },
+                result=result,
+                summary_text=summary_txt,
+                repro_code=str(result.get("reproduce_python") or ""),
+            )
+            result["analysis_run_id"] = saved["id"]
+            result["data_sha256"] = saved["data_sha256"]
+            result["persisted"] = True
     return result
+
+
+@router.get("/api/projects/{project_id}/analysis-runs")
+def api_list_analysis_runs(
+    project_id: str,
+    kind: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, Any]:
+    pid = str(project_id or "").strip()
+    if pid != "default" and not storage.get_project(pid):
+        raise HTTPException(status_code=404, detail=f"找不到科研项目：{pid}")
+    items, total = analysis_lineage.list_analysis_runs(pid, kind=kind, limit=limit)
+    return {"items": items, "total": total}
+
+
+@router.get("/api/projects/{project_id}/analysis-runs/{run_id}")
+def api_get_analysis_run(project_id: str, run_id: str) -> dict[str, Any]:
+    pid = str(project_id or "").strip()
+    if pid != "default" and not storage.get_project(pid):
+        raise HTTPException(status_code=404, detail=f"找不到科研项目：{pid}")
+    item = analysis_lineage.get_analysis_run(pid, run_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="找不到该项目的统计分析记录。")
+    return {"item": item}
 
 
 @router.post("/api/stats/booktabs")
@@ -158,6 +245,17 @@ def api_figures_save_to_paper(req: FigureSaveToPaperReq) -> dict[str, Any]:
     paper = storage.get_paper_project(req.paper_id)
     if not paper:
         raise HTTPException(status_code=404, detail="找不到该论文项目。")
+
+    linked_run: dict[str, Any] | None = None
+    req_run_id = str(req.analysis_run_id or "").strip()
+    if req_run_id:
+        paper_pid = str(paper.get("project_id") or "default")
+        linked_run = analysis_lineage.get_analysis_run(paper_pid, req_run_id)
+        if not linked_run:
+            owner = analysis_lineage.find_analysis_run_owner(req_run_id)
+            if owner and owner != paper_pid:
+                raise HTTPException(status_code=403, detail="无权跨项目关联其他项目的统计分析记录。")
+            raise HTTPException(status_code=404, detail=f"找不到要关联的统计分析记录：{req_run_id}")
     try:
         pub_figure._validate_figure_spec(req.spec)
         bundle = pub_figure.build_paper_figure_bundle(req.spec)
@@ -244,7 +342,22 @@ def api_figures_save_to_paper(req: FigureSaveToPaperReq) -> dict[str, Any]:
     paper_studio.sync_paper_workspace_files(updated_paper)
     latex_snippet = paper_studio.build_figure_latex(fig, two_column=bool(updated_paper.get("two_column")))
     enriched_fig = {**fig, "latex_snippet": latex_snippet}
-    return {
+
+    lineage_edge_id = ""
+    if linked_run is not None:
+        edge = analysis_lineage.record_lineage_edge(
+            project_id=str(paper.get("project_id") or "default"),
+            source_kind="analysis_run",
+            source_id=str(linked_run["id"]),
+            source_label=str(linked_run.get("dataset_label") or linked_run.get("test_type") or linked_run["id"]),
+            target_kind="paper_figure",
+            target_id=str(fig["id"]),
+            target_label=f"{fig['label']} · {fig['title']}".strip(" ·"),
+            recorded_source_sha256=str(linked_run.get("data_sha256") or ""),
+        )
+        lineage_edge_id = str(edge["id"])
+
+    resp_payload: dict[str, Any] = {
         "ok": True,
         "paper_id": req.paper_id,
         "figure_id": fig["id"],
@@ -259,3 +372,7 @@ def api_figures_save_to_paper(req: FigureSaveToPaperReq) -> dict[str, Any]:
         },
         "warnings": bundle.get("warnings") or [],
     }
+    if lineage_edge_id:
+        resp_payload["lineage_edge_id"] = lineage_edge_id
+        resp_payload["analysis_run_id"] = str(linked_run["id"])
+    return resp_payload

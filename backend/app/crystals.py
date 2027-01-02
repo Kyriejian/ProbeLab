@@ -8,6 +8,7 @@ Crystals follow a strict epistemic lifecycle:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -33,8 +34,43 @@ VALID_SOURCE_KINDS = frozenset(
 )
 
 
+def compute_crystal_content_sha256(
+    *,
+    title: str = "",
+    content: str = "",
+    evidence_quote: str = "",
+    source_kind: str = "research_note",
+    origin_type: str | None = None,
+    citation_key: str = "",
+    source_uri: str = "",
+    source_label: str = "",
+    source_ref: str | None = None,
+) -> str:
+    """Compute canonical SHA-256 over a crystal's scientific content fields."""
+    norm_origin = (
+        str(origin_type).strip().lower()
+        if origin_type is not None
+        else ("literature" if str(source_kind or "").strip().lower() == "literature_quote" else "internal")
+    )
+    norm_source_ref = (
+        str(source_ref).strip()
+        if source_ref is not None
+        else "|".join([str(source_uri or "").strip(), str(source_label or "").strip()])
+    )
+    payload = {
+        "title": str(title or "").strip(),
+        "content": str(content or "").strip(),
+        "evidence_quote": str(evidence_quote or "").strip(),
+        "origin_type": norm_origin,
+        "citation_key": str(citation_key or "").strip(),
+        "source_ref": norm_source_ref,
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def init_crystals_table(conn: sqlite3.Connection) -> None:
-    """Idempotently create the research_crystals table and supporting indexes."""
+    """Idempotently create the research_crystals table, version-binding columns, and indexes."""
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS research_crystals (
@@ -55,6 +91,9 @@ def init_crystals_table(conn: sqlite3.Connection) -> None:
             pinned INTEGER NOT NULL DEFAULT 0,
             auto_recall INTEGER NOT NULL DEFAULT 1,
             usage_count INTEGER NOT NULL DEFAULT 0,
+            content_sha256 TEXT NOT NULL DEFAULT '',
+            verified_content_hash TEXT NOT NULL DEFAULT '',
+            verification_invalidated_reason TEXT NOT NULL DEFAULT '',
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL
         );
@@ -65,6 +104,19 @@ def init_crystals_table(conn: sqlite3.Connection) -> None:
             ON research_crystals(scope, status, auto_recall, pinned DESC);
         """
     )
+    existing_cols = {
+        str(r[1])
+        for r in conn.execute("PRAGMA table_info(research_crystals)").fetchall()
+    }
+    for col_name in (
+        "content_sha256",
+        "verified_content_hash",
+        "verification_invalidated_reason",
+    ):
+        if col_name not in existing_cols:
+            conn.execute(
+                f"ALTER TABLE research_crystals ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''"
+            )
 
 
 def _now() -> float:
@@ -105,6 +157,21 @@ def _crystal_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     d["origin_type"] = (
         "literature" if d.get("source_kind") == "literature_quote" else "internal"
     )
+    computed_sha = compute_crystal_content_sha256(
+        title=str(d.get("title") or ""),
+        content=str(d.get("content") or ""),
+        evidence_quote=str(d.get("evidence_quote") or ""),
+        source_kind=str(d.get("source_kind") or "research_note"),
+        citation_key=str(d.get("citation_key") or ""),
+        source_uri=str(d.get("source_uri") or ""),
+        source_label=str(d.get("source_label") or ""),
+    )
+    d["content_sha256"] = str(d.get("content_sha256") or "").strip() or computed_sha
+    d["verified_content_hash"] = str(d.get("verified_content_hash") or "").strip()
+    d["verification_invalidated_reason"] = str(
+        d.get("verification_invalidated_reason") or ""
+    ).strip()
+    d["verification_invalidated"] = bool(d["verification_invalidated_reason"])
     return d
 
 
@@ -168,6 +235,16 @@ def create_crystal(
     )
     clean_supersedes = str(supersedes_id or "").strip()[:64]
     tag_list = _clean_tags(tags)
+    content_sha256 = compute_crystal_content_sha256(
+        title=clean_title,
+        content=clean_content,
+        evidence_quote=clean_quote,
+        source_kind=clean_source_kind,
+        citation_key=clean_cite,
+        source_uri=clean_uri,
+        source_label=clean_label,
+    )
+    verified_hash = content_sha256 if clean_status == "verified" else ""
     now = _now()
     cid = f"cry_{uuid.uuid4().hex[:14]}"
 
@@ -194,8 +271,9 @@ def create_crystal(
                 id, project_id, scope, crystal_type, status, source_kind,
                 title, content, evidence_quote, source_uri, source_label,
                 citation_key, supersedes_id, tags_json, pinned, auto_recall,
-                usage_count, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                usage_count, content_sha256, verified_content_hash,
+                verification_invalidated_reason, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, '', ?, ?)
             """,
             (
                 cid,
@@ -214,6 +292,8 @@ def create_crystal(
                 json.dumps(tag_list, ensure_ascii=False),
                 1 if (pinned and clean_status != "superseded") else 0,
                 1 if auto_recall else 0,
+                content_sha256,
+                verified_hash,
                 now,
                 now,
             ),
@@ -324,12 +404,25 @@ def update_crystal(
     crystal_id: str,
     *,
     expected_project_id: str | None = None,
+    reverify_confirmed: bool = False,
     **fields: Any,
 ) -> dict[str, Any] | None:
-    """Update mutable fields on a crystal, supporting verification, pinning, auto_recall, and superseding."""
+    """Update mutable fields on a crystal with version-bound verification invalidation.
+
+    Hard rule: Modifying scientific content of a ``verified`` crystal automatically
+    downgrades it to ``candidate``, clears ``verified_content_hash``, and sets
+    ``verification_invalidated_reason='content_modified'`` unless ``reverify_confirmed=True``
+    is explicitly provided alongside ``status='verified'``.
+    """
     cid = str(crystal_id or "").strip()
     if not cid:
         return None
+    if "reverify_confirmed" in fields:
+        reverify_confirmed = bool(fields.pop("reverify_confirmed"))
+
+    notify_stale_sha: str | None = None
+    notify_stale_reason: str = ""
+
     with storage.get_conn() as conn:
         init_crystals_table(conn)
         existing_row = conn.execute("SELECT * FROM research_crystals WHERE id = ?", (cid,)).fetchone()
@@ -347,24 +440,35 @@ def update_crystal(
         params: list[Any] = []
         now = _now()
 
+        next_title = existing["title"]
+        next_content = existing["content"]
+        next_quote = existing["evidence_quote"]
+        next_uri = existing["source_uri"]
+        next_label = existing["source_label"]
+
         if "title" in fields and fields["title"] is not None:
             t = str(fields["title"]).strip()[:260]
             if not t:
                 raise ValueError("科研结晶标题不能为空。")
+            next_title = t
             updates.append("title = ?")
             params.append(t)
         if "content" in fields and fields["content"] is not None:
+            next_content = str(fields["content"]).strip()[:12000]
             updates.append("content = ?")
-            params.append(str(fields["content"]).strip()[:12000])
+            params.append(next_content)
         if "evidence_quote" in fields and fields["evidence_quote"] is not None:
+            next_quote = str(fields["evidence_quote"]).strip()[:4000]
             updates.append("evidence_quote = ?")
-            params.append(str(fields["evidence_quote"]).strip()[:4000])
+            params.append(next_quote)
         if "source_uri" in fields and fields["source_uri"] is not None:
+            next_uri = str(fields["source_uri"]).strip()[:600]
             updates.append("source_uri = ?")
-            params.append(str(fields["source_uri"]).strip()[:600])
+            params.append(next_uri)
         if "source_label" in fields and fields["source_label"] is not None:
+            next_label = str(fields["source_label"]).strip()[:260]
             updates.append("source_label = ?")
-            params.append(str(fields["source_label"]).strip()[:260])
+            params.append(next_label)
         if "scope" in fields and fields["scope"] is not None:
             updates.append("scope = ?")
             params.append(_validate_enum(fields["scope"], VALID_SCOPES, "scope"))
@@ -379,17 +483,58 @@ def update_crystal(
             params.append(next_source_kind)
 
         # Academic provenance redline: non-literature crystals MUST NOT retain or acquire a citation_key.
+        next_cite = existing["citation_key"]
         if next_source_kind != "literature_quote":
+            next_cite = ""
             if ("citation_key" in fields and fields["citation_key"] is not None) or existing.get("citation_key"):
                 updates.append("citation_key = ?")
                 params.append("")
         elif "citation_key" in fields and fields["citation_key"] is not None:
+            next_cite = str(fields["citation_key"]).strip()[:120]
             updates.append("citation_key = ?")
-            params.append(str(fields["citation_key"]).strip()[:120])
+            params.append(next_cite)
 
-        next_status = existing["status"]
+        requested_status: str | None = None
         if "status" in fields and fields["status"] is not None:
-            next_status = _validate_enum(fields["status"], VALID_STATUSES, "status")
+            requested_status = _validate_enum(fields["status"], VALID_STATUSES, "status")
+
+        existing_hash = existing["content_sha256"]
+        effective_verified_hash = (
+            existing["verified_content_hash"]
+            or (existing_hash if existing["status"] == "verified" else "")
+        )
+        new_hash = compute_crystal_content_sha256(
+            title=next_title,
+            content=next_content,
+            evidence_quote=next_quote,
+            source_kind=next_source_kind,
+            citation_key=next_cite,
+            source_uri=next_uri,
+            source_label=next_label,
+        )
+
+        next_status = requested_status if requested_status is not None else existing["status"]
+        next_verified_hash = existing["verified_content_hash"]
+        next_invalidated_reason = existing["verification_invalidated_reason"]
+        invalidated_now = False
+
+        if existing["status"] == "verified" and new_hash != effective_verified_hash:
+            if reverify_confirmed and requested_status == "verified":
+                next_status = "verified"
+                next_verified_hash = new_hash
+                next_invalidated_reason = ""
+            else:
+                next_status = "candidate"
+                next_verified_hash = ""
+                next_invalidated_reason = "content_modified"
+                invalidated_now = True
+        elif next_status == "verified":
+            next_verified_hash = new_hash
+            next_invalidated_reason = ""
+        elif requested_status == "candidate" and existing["status"] == "verified":
+            next_verified_hash = ""
+
+        if requested_status is not None or next_status != existing["status"]:
             updates.append("status = ?")
             params.append(next_status)
             if next_status == "superseded" and "pinned" not in fields:
@@ -444,12 +589,43 @@ def update_crystal(
         if not updates:
             return existing
 
-        updates.append("updated_at = ?")
-        params.append(now)
-        params.append(cid)
+        updates.extend(
+            [
+                "content_sha256 = ?",
+                "verified_content_hash = ?",
+                "verification_invalidated_reason = ?",
+                "updated_at = ?",
+            ]
+        )
+        params.extend([new_hash, next_verified_hash, next_invalidated_reason, now, cid])
         conn.execute(f"UPDATE research_crystals SET {', '.join(updates)} WHERE id = ?", params)
         row = conn.execute("SELECT * FROM research_crystals WHERE id = ?", (cid,)).fetchone()
-        return _crystal_dict(row)
+        updated = _crystal_dict(row)
+        if updated is not None and invalidated_now:
+            updated["verification_invalidated"] = True
+            updated["verification_invalidated_reason"] = "content_modified"
+        if new_hash != existing_hash or invalidated_now or next_status == "superseded":
+            notify_stale_sha = new_hash
+            notify_stale_reason = (
+                "content_modified"
+                if invalidated_now or new_hash != existing_hash
+                else "crystal_superseded"
+            )
+
+    if notify_stale_sha is not None:
+        try:
+            from .db import analysis_lineage
+
+            analysis_lineage.mark_dependents_stale(
+                source_kind="crystal",
+                source_id=cid,
+                current_sha256=notify_stale_sha,
+                reason=notify_stale_reason,
+            )
+        except Exception:
+            pass
+
+    return updated
 
 
 def delete_crystal(crystal_id: str, *, expected_project_id: str | None = None) -> bool:

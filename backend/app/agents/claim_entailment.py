@@ -27,8 +27,70 @@ import json
 import re
 from typing import Any, Callable
 
-from .. import config
+from .. import config, storage
 from .privacy import PrivacySession, is_local_url
+
+OFFLINE_CONFIDENCE_CAP = 0.68
+OFFLINE_SUPPORTED_RATIONALE_PREFIX = "离线规则一致（未发现数值或否定方向冲突，未经语义模型/人工证实）"
+
+
+def _parse_bboxes(raw: Any) -> list[Any]:
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return parsed
+        except (TypeError, ValueError):
+            return []
+    return []
+
+
+def _lookup_chunk_bboxes_from_db(chunk_ids: list[str]) -> dict[str, list[Any]]:
+    """Best-effort lookup of ``bbox_json`` from ``paper_chunks`` (compatible with older DBs lacking the column)."""
+    clean_ids = [cid for cid in dict.fromkeys(str(c or "").strip() for c in chunk_ids) if cid]
+    if not clean_ids:
+        return {}
+    try:
+        with storage.get_conn() as conn:
+            cols = {
+                str(r[1])
+                for r in conn.execute("PRAGMA table_info(paper_chunks)").fetchall()
+            }
+            if "bbox_json" not in cols:
+                return {}
+            placeholders = ",".join("?" for _ in clean_ids)
+            rows = conn.execute(
+                f"SELECT id, bbox_json FROM paper_chunks WHERE id IN ({placeholders})",
+                clean_ids,
+            ).fetchall()
+            out: dict[str, list[Any]] = {}
+            for row in rows:
+                boxes = _parse_bboxes(row["bbox_json"])
+                if boxes:
+                    out[str(row["id"])] = boxes
+            return out
+    except Exception:
+        return {}
+
+
+def _display_verdict_label(verdict: str, verification_mode: str) -> str:
+    if verification_mode == "llm_verified":
+        return {
+            "supported": "语义模型初核一致",
+            "partial": "语义模型部分支持",
+            "contradicted": "语义模型检出冲突",
+            "unverified_no_fulltext": "缺少全文（未核验）",
+            "missing_bib_entry": "缺失 BibTeX 条目",
+        }.get(verdict, verdict)
+    return {
+        "supported": "规则一致（非语义证实）",
+        "partial": "规则部分匹配（待核对）",
+        "contradicted": "规则检出冲突",
+        "unverified_no_fulltext": "缺少全文（未核验）",
+        "missing_bib_entry": "缺失 BibTeX 条目",
+    }.get(verdict, verdict)
 
 _CITE_CMD_RE = re.compile(
     r"\\(?:cite|citep|citet|autocite|textcite|parencite|citealp|citealt|citeauthor|citeyear)\*?(?:\[[^\]]*\])*\{([^}]+)\}"
@@ -962,6 +1024,8 @@ def _retrieve_top_evidence(
                     {
                         "bib_key": ch["bib_key"],
                         "paper_id": ch["paper_id"],
+                        "chunk_id": str(ch.get("chunk_id") or ""),
+                        "bboxes": list(ch.get("bboxes") or []),
                         "title": ch["title"],
                         "year": ch["year"],
                         "page_number": int(ch.get("page_number") or 0),
@@ -1090,7 +1154,7 @@ def _deterministic_entailment(
                 )
         return {
             "verdict": "contradicted",
-            "confidence": 0.93 if has_numeric_conflict else 0.88,
+            "confidence": OFFLINE_CONFIDENCE_CAP if has_numeric_conflict else 0.66,
             "rationale": "；".join(reasons),
             "mismatch_details": mismatches,
             "has_numeric_conflict": has_numeric_conflict,
@@ -1102,8 +1166,12 @@ def _deterministic_entailment(
             ev0 = overlapping_ev[0]
             return {
                 "verdict": "supported",
-                "confidence": min(0.95, round(0.80 + 0.15 * min(top_ov, 1.0), 3)),
-                "rationale": f"数值与方向均与所引文献 {ev0['bib_key']} (p.{ev0['page_number']}) 原文吻合（匹配 {len(matched_num_indices)}/{len(claim_nums)} 项量化值）。",
+                "confidence": min(OFFLINE_CONFIDENCE_CAP, round(0.58 + 0.10 * min(top_ov, 1.0), 3)),
+                "rationale": (
+                    f"{OFFLINE_SUPPORTED_RATIONALE_PREFIX}，"
+                    f"所引文献 {ev0['bib_key']} (p.{ev0['page_number']}) 匹配 "
+                    f"{len(matched_num_indices)}/{len(claim_nums)} 项量化值。"
+                ),
                 "mismatch_details": [],
                 "has_numeric_conflict": False,
                 "has_polarity_conflict": False,
@@ -1136,8 +1204,11 @@ def _deterministic_entailment(
         ev0 = overlapping_ev[0]
         return {
             "verdict": "supported",
-            "confidence": min(0.86, round(0.70 + 0.18 * min(top_ov, 1.0), 3)),
-            "rationale": f"声明语义与所引文献 {ev0['bib_key']} (p.{ev0['page_number']}) 原文高度吻合，未发现方向或否定冲突。",
+            "confidence": min(OFFLINE_CONFIDENCE_CAP, round(0.54 + 0.14 * min(top_ov, 1.0), 3)),
+            "rationale": (
+                f"{OFFLINE_SUPPORTED_RATIONALE_PREFIX}，"
+                f"命中引文 {ev0['bib_key']} (p.{ev0['page_number']}) 词汇规则匹配。"
+            ),
             "mismatch_details": [],
             "has_numeric_conflict": False,
             "has_polarity_conflict": False,
@@ -1158,6 +1229,8 @@ def _strip_private_keys(ev_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
         {
             "bib_key": e["bib_key"],
             "paper_id": e["paper_id"],
+            "chunk_id": str(e.get("chunk_id") or ""),
+            "bboxes": list(e.get("bboxes") or []),
             "title": e["title"],
             "year": e["year"],
             "page_number": e["page_number"],
@@ -1285,6 +1358,18 @@ def audit_paper_citations(
         "missing_bib_entry": 0,
     }
 
+    # Pre-fetch bbox_json from paper_chunks for any chunk_id lacking inline bboxes
+    pending_bbox_chunk_ids: list[str] = []
+    for raw_list in (paper_chunks_by_id or {}).values():
+        for chunk in raw_list or []:
+            if not isinstance(chunk, dict):
+                continue
+            cid = str(chunk.get("id") or chunk.get("chunk_id") or "").strip()
+            has_inline = bool(_parse_bboxes(chunk.get("bboxes") if "bboxes" in chunk else chunk.get("bbox_json")))
+            if cid and not has_inline:
+                pending_bbox_chunk_ids.append(cid)
+    db_chunk_bboxes = _lookup_chunk_bboxes_from_db(pending_bbox_chunk_ids)
+
     for cl in extracted:
         cite_keys = cl["cite_keys"]
         claim_text = cl["clean_claim"]
@@ -1312,8 +1397,18 @@ def audit_paper_citations(
                 text = str(chunk.get("text") or "").strip()
                 if not text or scope not in {"fulltext", "abstract"}:
                     continue
-                item = {**base, "source_scope": scope, "text": text,
-                        "page_number": int(chunk.get("page_number") or chunk.get("page") or 0)}
+                cid = str(chunk.get("id") or chunk.get("chunk_id") or "").strip()
+                bboxes = _parse_bboxes(chunk.get("bboxes") if "bboxes" in chunk else chunk.get("bbox_json"))
+                if not bboxes and cid:
+                    bboxes = db_chunk_bboxes.get(cid, [])
+                item = {
+                    **base,
+                    "chunk_id": cid,
+                    "bboxes": bboxes,
+                    "source_scope": scope,
+                    "text": text,
+                    "page_number": int(chunk.get("page_number") or chunk.get("page") or 0),
+                }
                 if scope == "fulltext":
                     fulltext_candidates.append(item)
                     has_fulltext = True
@@ -1323,7 +1418,16 @@ def audit_paper_citations(
                 no_fulltext_keys.append(k)
                 abstract = res["paper"].get("abstract")
                 if abstract:
-                    abstract_candidates.append({**base, "source_scope": "abstract", "text": abstract, "page_number": 0})
+                    abstract_candidates.append(
+                        {
+                            **base,
+                            "chunk_id": "",
+                            "bboxes": [],
+                            "source_scope": "abstract",
+                            "text": abstract,
+                            "page_number": 0,
+                        }
+                    )
 
         abstract_evidence = _strip_private_keys(_retrieve_top_evidence(claim_text, abstract_candidates, top_k))
         missing_details = ([{"type": "missing_bib_entry", "bib_key": k} for k in missing_keys]
@@ -1339,6 +1443,8 @@ def audit_paper_citations(
                     "cite_keys": cite_keys,
                     "claim_text": claim_text,
                     "verdict": verdict,
+                    "verification_mode": "deterministic_rule",
+                    "display_verdict_label": _display_verdict_label(verdict, "deterministic_rule"),
                     "confidence": 1.0,
                     "rationale": f"references.bib 中未找到引文键：{', '.join(missing_keys)}，无法关联文献核验。",
                     "mismatch_details": [
@@ -1366,6 +1472,8 @@ def audit_paper_citations(
                     "cite_keys": cite_keys,
                     "claim_text": claim_text,
                     "verdict": verdict,
+                    "verification_mode": "deterministic_rule",
+                    "display_verdict_label": _display_verdict_label(verdict, "deterministic_rule"),
                     "confidence": 0.0,
                     "rationale": "；".join(notes) or "未找到所引论文全文，无法完成句级事实验证。",
                     "mismatch_details": missing_details,
@@ -1388,6 +1496,7 @@ def audit_paper_citations(
         confidence = det["confidence"]
         rationale = det["rationale"]
         mismatch_details = list(det["mismatch_details"])
+        claim_verification_mode = "deterministic_rule"
 
         # Track 2: Optional structured LLM NLI judge (strictly skipped when local_only=True)
         if use_llm and llm_judge_fn is not None and clean_evidence:
@@ -1425,6 +1534,7 @@ def audit_paper_citations(
                             confidence = round(response["confidence"], 3)
                             rationale = session.restore_text(response["rationale"].strip())
                             clean_evidence.insert(0, clean_evidence.pop(index))
+                            claim_verification_mode = "llm_verified"
                 except Exception:
                     rationale += "（LLM 复核失败，采用本地结果。）"
 
@@ -1434,6 +1544,8 @@ def audit_paper_citations(
             if verdict == "supported":
                 verdict = "partial"
                 confidence = min(confidence, 0.62)
+        if claim_verification_mode == "deterministic_rule":
+            confidence = min(confidence, OFFLINE_CONFIDENCE_CAP)
         clean_evidence.extend(abstract_evidence)
         counts[verdict] += 1
         claims_out.append(
@@ -1442,6 +1554,8 @@ def audit_paper_citations(
                 "cite_keys": cite_keys,
                 "claim_text": claim_text,
                 "verdict": verdict,
+                "verification_mode": claim_verification_mode,
+                "display_verdict_label": _display_verdict_label(verdict, claim_verification_mode),
                 "confidence": confidence,
                 "rationale": rationale,
                 "mismatch_details": mismatch_details,
@@ -1455,6 +1569,11 @@ def audit_paper_citations(
         if total_claims > 0
         else 0.0
     )
+    overall_verification_mode = (
+        "llm_verified"
+        if any(c.get("verification_mode") == "llm_verified" for c in claims_out)
+        else "deterministic_rule"
+    )
 
     return {
         "summary": {
@@ -1467,6 +1586,7 @@ def audit_paper_citations(
             "entailment_score": entailment_score,
         },
         "mode": mode,
+        "verification_mode": overall_verification_mode,
         "privacy_blocked_llm": privacy_blocked_llm,
         "key_resolution": {
             k: {kk: vv for kk, vv in v.items() if kk != "paper"}

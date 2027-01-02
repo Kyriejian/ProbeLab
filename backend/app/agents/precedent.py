@@ -1408,12 +1408,12 @@ def _default_summary_and_advice(
             else "未发现高重合直接先驱"
         )
         summary = (
-            f"经多源文献反查新，未发现同时覆盖核心体系、方法与目标任务的直接撞车论文（{top_desc}），"
-            "初步判断具备较高组合新颖性。"
+            f"在本次多源文献检索范围内，未发现同时覆盖核心体系、方法与目标任务的直接撞车论文（{top_desc}）；"
+            "低重合仅表明当前检索范围内未见强近邻，不构成全局首创证明。"
         )
         advice = (
-            "建议在启动主实验前先做最小可行性验证（MVP）与核心物理/化学假设检验，"
-            "排除“无人做是因为路线不可行”的隐性风险，并持续跟踪子领域同义词文献。"
+            "建议在启动主实验前先补充同义术语、专利与引文溯源复核，并开展最小可行性验证（MVP）与核心物理/化学假设检验，"
+            "排除“无人做是因为路线不可行”的隐性风险。"
         )
     else:
         if local_only:
@@ -1775,14 +1775,41 @@ async def check_precedent(
         summary = llm_summary or default_summary
         differentiation_advice = llm_advice or default_advice
 
+    novelty_caveats = {
+        "high_novelty": (
+            "低重合仅表示在本次检索范围与关键词覆盖内未见强近邻先驱，不构成全局首创证明；"
+            "建议结合同义术语扩展、专利库检索与人工引文追踪进一步核验。"
+        ),
+        "partial_overlap": (
+            "当前重合度仅覆盖本次检索返回的近邻文献，仍需人工核对实验条件、定量指标及未检索子领域。"
+        ),
+        "likely_duplicate": (
+            "已检出高重合先驱文献（正向撞车证据），建议立即核对全文实验细节并重构差异化切入点。"
+        ),
+        "insufficient_evidence": (
+            "当前检索范围受限或返回样本不足，低重合/无命中不构成全局首创证明。"
+        ),
+    }
+    novelty_caveat = novelty_caveats.get(verdict, novelty_caveats["insufficient_evidence"])
+
     if verdict == "insufficient_evidence":
         confidence = 0.25
     elif verdict == "likely_duplicate":
+        # Positive collision evidence (>= 3 matched core concepts and high overlap)
         confidence = round(min(0.96, 0.72 + max(0.0, top_score - 0.78) * 1.0), 2)
     elif verdict == "partial_overlap":
-        confidence = round(min(0.88, 0.58 + max(0.0, top_score - 0.45) * 0.7), 2)
+        if llm_used:
+            confidence = round(min(0.85, 0.58 + max(0.0, top_score - 0.45) * 0.65), 2)
+        else:
+            confidence = round(min(0.65, 0.50 + max(0.0, top_score - 0.45) * 0.45), 2)
     else:
-        confidence = round(max(0.55, min(0.9, 0.86 - top_score)), 2)
+        # high_novelty: NEVER monotonically raise novelty confidence as overlap drops;
+        # absence of lexical collision in a bounded query does not prove global novelty.
+        evidence_breadth = min(len(precedents), 5)
+        if llm_used:
+            confidence = round(min(0.72, 0.54 + 0.03 * evidence_breadth), 2)
+        else:
+            confidence = round(min(0.65, 0.45 + 0.03 * evidence_breadth), 2)
 
     return {
         "ok": True,
@@ -1793,6 +1820,7 @@ async def check_precedent(
         "novelty_verdict": verdict,
         "verdict_label": VERDICT_LABELS[verdict],
         "confidence": confidence,
+        "novelty_caveat": novelty_caveat,
         "summary": summary,
         "differentiation_advice": differentiation_advice,
         "decomposed_facets": facets,
