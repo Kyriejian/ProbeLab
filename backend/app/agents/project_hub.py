@@ -1268,7 +1268,11 @@ def build_knowledge_context(project_id: str, *, target: str = "chat", max_chars:
                     continue
                 pin = "★ " if cry.get("pinned") else ""
                 origin = "文献摘录" if cry.get("source_kind") == "literature_quote" else "内部结晶"
-                cite = f" [@{cry['citation_key']}]" if cry.get("citation_key") else ""
+                cite = (
+                    f" [@{cry['citation_key']}]"
+                    if (cry.get("source_kind") == "literature_quote" and cry.get("citation_key"))
+                    else ""
+                )
                 snippet = str(cry.get("content") or "")[:160].replace("\n", " ")
                 ln = f"- {pin}[{origin}/{cry.get('crystal_type', 'insight')}]{cite} **{cry['title']}**：{snippet}"
                 if c_used + len(ln) + 2 > remaining_c:

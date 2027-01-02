@@ -12,6 +12,7 @@ any dependence on a system SVG renderer.
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 import csv
 import io
 import json
@@ -81,9 +82,13 @@ def _fmt_num(v: float, sig: int = 3) -> str:
 
 
 def _nice_ticks(lo: float, hi: float, n: int = 5) -> List[float]:
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        raise ValueError("Axis limits must be finite")
     if hi <= lo:
         return [lo]
     span = hi - lo
+    if not math.isfinite(span) or span <= 0.0:
+        raise ValueError("Axis span overflows finite limits")
     step0 = span / max(n, 1)
     mag = 10.0 ** math.floor(math.log10(step0))
     step = 1.0
@@ -185,34 +190,64 @@ def _load_font(size: int, *, prefer_cjk: bool = False):
         return ImageFont.load_default()
 
 
-_FONT_CACHE: Dict[Tuple[int, str], Any] = {}
-_GLYPH_CACHE: Dict[Tuple[int, str], bool] = {}
-_NOTDEF_CACHE: Dict[int, Tuple[Tuple[int, int], bytes]] = {}
+MAX_LABEL_LEN = 500
+_FONT_CACHE_MAX = 256
+_GLYPH_CACHE_MAX = 4096
+_NOTDEF_CACHE_MAX = 256
+
+_FONT_CACHE: OrderedDict[Tuple[int, str], Any] = OrderedDict()
+_GLYPH_CACHE: OrderedDict[Tuple[str, str], bool] = OrderedDict()
+_NOTDEF_CACHE: OrderedDict[Tuple[str, int], Tuple[Tuple[int, int], bytes]] = OrderedDict()
+
+
+def _lru_get(cache: OrderedDict, key: Any) -> Any:
+    if key in cache:
+        cache.move_to_end(key)
+        return cache[key]
+    return None
+
+
+def _lru_set(cache: OrderedDict, key: Any, value: Any, maxsize: int) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > maxsize:
+        cache.popitem(last=False)
+
+
+def _font_path_key(font: Any) -> str:
+    path = getattr(font, "path", None)
+    index = getattr(font, "index", 0)
+    if path:
+        return f"{path}#{index}"
+    return f"{type(font).__name__}#{index}"
 
 
 def _font(size: int, *, cjk: bool = False, family: str | None = None):
     role = family if family is not None else ("cjk" if cjk else "latin")
     sz = max(int(round(size)), 6)
     key = (sz, role)
-    if key not in _FONT_CACHE:
-        if role == "symbol":
-            f = _load_first_font(_SYMBOL_FONT_CANDIDATES, sz)
-            if f is None:
-                f = _load_font(sz, prefer_cjk=False)
-            _FONT_CACHE[key] = f
-        elif role == "cjk":
-            _FONT_CACHE[key] = _load_font(sz, prefer_cjk=True)
-        else:
-            _FONT_CACHE[key] = _load_font(sz, prefer_cjk=False)
-    return _FONT_CACHE[key]
+    cached = _lru_get(_FONT_CACHE, key)
+    if cached is not None:
+        return cached
+    if role == "symbol":
+        f = _load_first_font(_SYMBOL_FONT_CANDIDATES, sz)
+        if f is None:
+            f = _load_font(sz, prefer_cjk=False)
+    elif role == "cjk":
+        f = _load_font(sz, prefer_cjk=True)
+    else:
+        f = _load_font(sz, prefer_cjk=False)
+    _lru_set(_FONT_CACHE, key, f, _FONT_CACHE_MAX)
+    return f
 
 
 def _font_candidates_for_size(size: int, role: str) -> List[Any]:
     """Return ordered distinct font objects for a given role without duplicates."""
     sz = max(int(round(size)), 6)
     cache_key = (sz, f"list:{role}")
-    if cache_key in _FONT_CACHE:
-        return _FONT_CACHE[cache_key]
+    cached = _lru_get(_FONT_CACHE, cache_key)
+    if cached is not None:
+        return cached
     if role == "symbol":
         cands = _SYMBOL_FONT_CANDIDATES
     elif role == "cjk":
@@ -232,27 +267,30 @@ def _font_candidates_for_size(size: int, role: str) -> List[Any]:
             continue
     if not out:
         out.append(_font(sz, family=role))
-    _FONT_CACHE[cache_key] = out
+    _lru_set(_FONT_CACHE, cache_key, out, _FONT_CACHE_MAX)
     return out
 
 
 def _notdef_signature(font) -> Tuple[Tuple[int, int], bytes]:
-    fid = id(font)
-    if fid not in _NOTDEF_CACHE:
-        try:
-            m = font.getmask("\ufffe")
-            _NOTDEF_CACHE[fid] = (tuple(m.size), bytes(m))
-        except Exception:
-            _NOTDEF_CACHE[fid] = ((0, 0), b"")
-    return _NOTDEF_CACHE[fid]
+    fkey = (_font_path_key(font), int(getattr(font, "size", 0) or 0))
+    cached = _lru_get(_NOTDEF_CACHE, fkey)
+    if cached is not None:
+        return cached
+    try:
+        m = font.getmask("\ufffe")
+        sig = (tuple(m.size), bytes(m))
+    except Exception:
+        sig = ((0, 0), b"")
+    _lru_set(_NOTDEF_CACHE, fkey, sig, _NOTDEF_CACHE_MAX)
+    return sig
 
 
 def _font_has_glyph(font, ch: str) -> bool:
     """Detect whether `font` has a genuine glyph for `ch` (not .notdef tofu box)."""
     if not ch or ch.isspace():
         return True
-    key = (id(font), ch)
-    cached = _GLYPH_CACHE.get(key)
+    key = (_font_path_key(font), ch)
+    cached = _lru_get(_GLYPH_CACHE, key)
     if cached is not None:
         return cached
     try:
@@ -268,7 +306,7 @@ def _font_has_glyph(font, ch: str) -> bool:
                 has_it = False
     except Exception:
         has_it = False
-    _GLYPH_CACHE[key] = has_it
+    _lru_set(_GLYPH_CACHE, key, has_it, _GLYPH_CACHE_MAX)
     return has_it
 
 
@@ -281,6 +319,8 @@ def _segment_by_font(txt: str, size_px: float) -> List[Tuple[str, Any, str]]:
     """
     if not txt:
         return []
+    if len(txt) > MAX_LABEL_LEN:
+        txt = txt[:MAX_LABEL_LEN]
     sz = max(int(round(size_px)), 6)
     sub_sz = max(int(round(size_px * 0.7)), 6)
     latin_fonts = _font_candidates_for_size(sz, "latin")
@@ -616,8 +656,14 @@ def _axes(scene, spec, xs, ys, *, categories=None, headers=(), square=False, bra
 
     def limits(arrays):
         low, high = min(float(np.min(a)) for a in arrays), max(float(np.max(a)) for a in arrays)
-        pad = (high - low or abs(high) or 1) * 0.09
-        return low - pad, high + pad
+        span = high - low
+        if not (math.isfinite(low) and math.isfinite(high) and math.isfinite(span)):
+            raise ValueError("Data range overflows finite floating-point limits")
+        pad = (span or abs(high) or 1.0) * 0.09
+        lo_out, hi_out = low - pad, high + pad
+        if not (math.isfinite(lo_out) and math.isfinite(hi_out) and math.isfinite(hi_out - lo_out)):
+            raise ValueError("Padded axis limits overflow finite floating-point limits")
+        return lo_out, hi_out
 
     if square:
         xmin, xmax = ymin, ymax = limits([*xs, *ys, [0]])
@@ -629,6 +675,8 @@ def _axes(scene, spec, xs, ys, *, categories=None, headers=(), square=False, bra
         if reserve > h - 5:
             raise ValueError("Too many significance brackets for panel height")
         ymax += (ymax - ymin) * reserve / (h - reserve)
+        if not (math.isfinite(ymax) and math.isfinite(ymax - ymin)):
+            raise ValueError("Axis limits overflow finite floating-point limits")
     fx, fy = _axis_mappers(xmin, xmax, ymin, ymax, left, top, w, h)
     bottom = top + h
     scene.extend([_line(left, bottom, left + w, bottom, _AXIS_GRAY, 0.3),
@@ -879,15 +927,26 @@ def _validate_dpi(dpi: Any) -> int:
     return dpi_i
 
 
+def _check_label_len(val: Any, field_name: str) -> None:
+    if val is None:
+        return
+    if len(str(val)) > MAX_LABEL_LEN:
+        raise ValueError(f"字段 {field_name} 长度超过上限（最多 {MAX_LABEL_LEN} 字符）。")
+
+
 def _validate_figure_spec(spec: Any, *, _depth: int = 0) -> None:
     if not isinstance(spec, dict):
         raise ValueError("图表规格 spec 必须是对象。")
     ft = spec.get("figure_type", "scatter_fit")
     if not isinstance(ft, str) or ft not in _BUILDERS:
         raise ValueError(f"不支持的图表类型：{ft!r}，可选：{sorted(_BUILDERS.keys())}")
+    for key in ("title", "x_label", "y_label", "label"):
+        _check_label_len(spec.get(key), key)
     data = spec.get("data")
     if not isinstance(data, dict):
         raise ValueError("spec.data 必须是 JSON 对象。")
+    _check_label_len(data.get("annotation"), "data.annotation")
+    _check_label_len(data.get("label"), "data.label")
     if "dpi" in spec and spec["dpi"] is not None:
         _validate_dpi(spec["dpi"])
     if ft == "group_comparison":
@@ -897,12 +956,17 @@ def _validate_figure_spec(spec: Any, *, _depth: int = 0) -> None:
         for idx, g in enumerate(groups):
             if not isinstance(g, dict):
                 raise ValueError(f"group_comparison 的第 {idx + 1} 个分组必须是对象。")
+            _check_label_len(g.get("label"), f"groups[{idx}].label")
             vals = g.get("values")
             if not isinstance(vals, (list, tuple, np.ndarray)) or len(vals) == 0:
                 raise ValueError(f"group_comparison 的第 {idx + 1} 个分组缺少非空 values 数组。")
         anns = data.get("stat_annotations")
-        if anns is not None and not isinstance(anns, list):
-            raise ValueError("stat_annotations 必须是数组。")
+        if anns is not None:
+            if not isinstance(anns, list):
+                raise ValueError("stat_annotations 必须是数组。")
+            for idx, ann in enumerate(anns):
+                if isinstance(ann, dict):
+                    _check_label_len(ann.get("label"), f"stat_annotations[{idx}].label")
     elif ft == "kinetics_isotherm":
         series = data.get("series")
         if not isinstance(series, list) or not series:
@@ -910,6 +974,8 @@ def _validate_figure_spec(spec: Any, *, _depth: int = 0) -> None:
         for idx, s in enumerate(series):
             if not isinstance(s, dict):
                 raise ValueError(f"kinetics_isotherm 的第 {idx + 1} 条序列必须是对象。")
+            _check_label_len(s.get("label"), f"series[{idx}].label")
+            _check_label_len(s.get("annotation"), f"series[{idx}].annotation")
     elif ft == "multi_panel":
         if _depth > 0:
             raise ValueError("Nested multi_panel is unsupported")

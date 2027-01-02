@@ -25,6 +25,23 @@ _LATEX_ESCAPES = {
 }
 
 
+_CSV_NUMERIC_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$")
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _sanitize_csv_cell(val: Any) -> str:
+    """Defend against CSV formula injection (CWE-1236) while preserving valid numeric literals."""
+    s = str(val if val is not None else "")
+    if not s:
+        return s
+    stripped = s.strip()
+    if _CSV_NUMERIC_RE.fullmatch(stripped):
+        return s
+    if s[0] in _CSV_FORMULA_PREFIXES or (stripped and stripped[0] in _CSV_FORMULA_PREFIXES):
+        return "'" + s
+    return s
+
+
 def escape_latex(value: Any) -> str:
     raw = str(value if value is not None else "")
     out: list[str] = []
@@ -474,8 +491,9 @@ def format_stats_booktabs(
     # CSV
     buf = io.StringIO(newline="")
     writer = csv.writer(buf)
-    writer.writerow(headers)
-    writer.writerows(rows)
+    writer.writerow([_sanitize_csv_cell(h) for h in headers])
+    for row in rows:
+        writer.writerow([_sanitize_csv_cell(cell) for cell in row])
     csv_text = buf.getvalue()
 
     return {
@@ -580,10 +598,10 @@ def format_direct_booktabs(
 
     buf = io.StringIO(newline="")
     writer = csv.writer(buf)
-    writer.writerow(clean_headers)
+    writer.writerow([_sanitize_csv_cell(h) for h in clean_headers])
     for row in clean_rows:
         padded = row + [""] * max(0, len(clean_headers) - len(row))
-        writer.writerow(padded[: len(clean_headers)])
+        writer.writerow([_sanitize_csv_cell(cell) for cell in padded[: len(clean_headers)]])
     csv_text = buf.getvalue()
 
     return {

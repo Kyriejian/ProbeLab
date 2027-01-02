@@ -7,6 +7,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from pydantic import BaseModel
 
 from .. import crystals as crystals_mod
+from .. import storage
 
 router = APIRouter(tags=["research_crystals"])
 
@@ -35,6 +36,7 @@ class CreateCrystalReq(BaseModel):
 
 
 class UpdateCrystalReq(BaseModel):
+    project_id: str | None = None
     scope: str | None = None
     crystal_type: str | None = None
     status: str | None = None
@@ -52,6 +54,7 @@ class UpdateCrystalReq(BaseModel):
 
 
 class BridgeKnowledgeReq(BaseModel):
+    project_id: str | None = None
     scope: str = "project"
     pinned: bool | None = None
     auto_recall: bool = True
@@ -115,13 +118,16 @@ def api_list_crystals(
 
 @router.post("/api/crystals")
 def api_create_crystal(req: CreateCrystalReq) -> dict[str, Any]:
+    pid = str(req.project_id or "default").strip() or "default"
+    if pid != "default" and not storage.get_project(pid):
+        raise HTTPException(status_code=404, detail=f"找不到科研项目：{pid}")
+
     resolved_evidence = (req.evidence_quote or req.source_quote or "").strip()
     resolved_source_kind = str(req.source_kind or "research_note").strip().lower()
     if resolved_source_kind == "library_matrix":
         origin_hint = str(req.origin_type or "").strip().lower()
-        is_lit = (
+        is_lit = origin_hint != "internal" and (
             origin_hint == "literature"
-            or bool((req.citation_key or "").strip())
             or bool((req.doi or "").strip())
             or bool((req.paper_id or "").strip())
         )
@@ -137,7 +143,7 @@ def api_create_crystal(req: CreateCrystalReq) -> dict[str, Any]:
 
     try:
         crystal = crystals_mod.create_crystal(
-            project_id=req.project_id,
+            project_id=pid,
             scope=req.scope,
             crystal_type=req.crystal_type,
             status=req.status,
@@ -163,9 +169,15 @@ def api_create_crystal(req: CreateCrystalReq) -> dict[str, Any]:
 @router.post("/api/crystals/from-knowledge/{card_id}")
 def api_crystal_from_knowledge(
     card_id: str,
+    project_id: str | None = Query(default=None),
     req: BridgeKnowledgeReq | None = Body(default=None),
 ) -> dict[str, Any]:
     opts = req or BridgeKnowledgeReq()
+    q_pid = (project_id or "").strip()
+    b_pid = (opts.project_id or "").strip()
+    if q_pid and b_pid and q_pid != b_pid:
+        raise HTTPException(status_code=403, detail="请求中的 project_id 不一致。")
+    eff_pid = q_pid or b_pid or None
     try:
         crystal = crystals_mod.bridge_from_knowledge_card(
             card_id,
@@ -173,7 +185,10 @@ def api_crystal_from_knowledge(
             pinned=opts.pinned,
             auto_recall=opts.auto_recall,
             crystal_type_override=opts.crystal_type,
+            expected_project_id=eff_pid,
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -182,10 +197,25 @@ def api_crystal_from_knowledge(
 
 
 @router.patch("/api/crystals/{crystal_id}")
-def api_update_crystal(crystal_id: str, req: UpdateCrystalReq) -> dict[str, Any]:
+def api_update_crystal(
+    crystal_id: str,
+    req: UpdateCrystalReq,
+    project_id: str | None = Query(default=None),
+) -> dict[str, Any]:
     payload = req.model_dump(exclude_unset=True)
+    body_pid = str(payload.pop("project_id", None) or "").strip()
+    q_pid = str(project_id or "").strip()
+    if q_pid and body_pid and q_pid != body_pid:
+        raise HTTPException(status_code=403, detail="请求中的 project_id 不一致。")
+    eff_pid = q_pid or body_pid or None
     try:
-        updated = crystals_mod.update_crystal(crystal_id, **payload)
+        updated = crystals_mod.update_crystal(
+            crystal_id,
+            expected_project_id=eff_pid,
+            **payload,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -196,8 +226,17 @@ def api_update_crystal(crystal_id: str, req: UpdateCrystalReq) -> dict[str, Any]
 
 
 @router.delete("/api/crystals/{crystal_id}")
-def api_delete_crystal(crystal_id: str) -> dict[str, Any]:
-    ok = crystals_mod.delete_crystal(crystal_id)
+def api_delete_crystal(
+    crystal_id: str,
+    project_id: str | None = Query(default=None),
+) -> dict[str, Any]:
+    try:
+        ok = crystals_mod.delete_crystal(
+            crystal_id,
+            expected_project_id=(project_id or "").strip() or None,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     if not ok:
         raise HTTPException(status_code=404, detail="找不到该科研结晶。")
     return {"ok": True, "deleted": True, "id": crystal_id}

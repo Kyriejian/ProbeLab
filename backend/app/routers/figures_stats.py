@@ -116,7 +116,7 @@ def api_stats_booktabs(req: StatsBooktabsReq) -> dict[str, Any]:
                 style=req.style,
             )
         raise ValueError("请提供 result（统计/拟合结果对象）或 headers+rows（直接表格规格）。")
-    except (ValueError, KeyError, TypeError, AttributeError, IndexError, ZeroDivisionError) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError) as exc:
         raise HTTPException(status_code=400, detail=f"LaTeX 三线表生成失败：{exc}") from exc
 
 
@@ -125,7 +125,7 @@ def api_figures_render(req: FigureRenderReq) -> dict[str, Any]:
     try:
         pub_figure._validate_figure_spec(req.spec)
         result = pub_figure.render_publication_figure(req.spec)
-    except (ValueError, KeyError, TypeError, AttributeError, IndexError, ZeroDivisionError) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError) as exc:
         raise HTTPException(status_code=400, detail=f"出版级图件渲染失败：{exc}") from exc
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=str(result.get("error") or "出版级图件渲染失败。"))
@@ -141,7 +141,7 @@ def api_figures_export_png(req: FigureExportPngReq) -> Response:
         dpi = pub_figure._validate_dpi(req.dpi)
         pub_figure._validate_figure_spec(req.spec)
         png_bytes = pub_figure.render_png_preview_bytes(req.spec, dpi=dpi)
-    except (ValueError, KeyError, TypeError, AttributeError, IndexError, ZeroDivisionError) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError) as exc:
         raise HTTPException(status_code=400, detail=f"PNG 导出失败：{exc}") from exc
     raw_name = (req.filename or str(req.spec.get("figure_type") or "figure")).strip()
     safe_stem = re.sub(r"[^A-Za-z0-9_\-.]+", "_", Path(raw_name).stem).strip("._-") or "figure"
@@ -161,7 +161,7 @@ def api_figures_save_to_paper(req: FigureSaveToPaperReq) -> dict[str, Any]:
     try:
         pub_figure._validate_figure_spec(req.spec)
         bundle = pub_figure.build_paper_figure_bundle(req.spec)
-    except (ValueError, KeyError, TypeError, AttributeError, IndexError, ZeroDivisionError) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError) as exc:
         raise HTTPException(status_code=400, detail=f"论文图件生成失败：{exc}") from exc
     if not bundle.get("ok"):
         raise HTTPException(status_code=400, detail=str(bundle.get("error") or "论文图件生成失败。"))

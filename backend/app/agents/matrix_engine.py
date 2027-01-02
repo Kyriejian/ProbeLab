@@ -10,12 +10,14 @@ machinery while adding:
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import csv
 import io
 import json
 import re
+import sqlite3
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from .. import storage
 from . import lit_library
@@ -91,6 +93,55 @@ _LATEX_ESCAPES = {
     "<": r"$<$",
     ">": r"$>$",
 }
+
+
+_CSV_NUMERIC_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$")
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _sanitize_single_line(val: Any) -> str:
+    """Strip newlines and ASCII/Unicode control characters so output stays strictly on one line."""
+    return re.sub(r"[\r\n\x00-\x1f\x7f\u2028\u2029]+", " ", str(val if val is not None else "")).strip()
+
+
+def _sanitize_csv_cell(val: Any) -> str:
+    """Defend against CSV formula injection (CWE-1236) while preserving valid numeric literals."""
+    s = str(val if val is not None else "")
+    if not s:
+        return s
+    stripped = s.strip()
+    if _CSV_NUMERIC_RE.fullmatch(stripped):
+        return s
+    if s[0] in _CSV_FORMULA_PREFIXES or (stripped and stripped[0] in _CSV_FORMULA_PREFIXES):
+        return "'" + s
+    return s
+
+
+@contextmanager
+def _immediate_tx() -> Iterator[sqlite3.Connection]:
+    """Open an explicit SQLite BEGIN IMMEDIATE transaction for race-free read-modify-write."""
+    storage.ensure_directories()
+    conn = sqlite3.connect(
+        str(storage.DB_PATH),
+        timeout=30.0,
+        check_same_thread=False,
+        isolation_level=None,
+    )
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+        conn.execute("COMMIT")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
 
 
 def escape_latex(text: Any) -> str:
@@ -213,88 +264,120 @@ def update_matrix_cells(
     updates: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Apply cell-level human edits / verification flags while preserving provenance & original_value."""
-    matrix = get_matrix(project_id, matrix_id)
-    if not matrix:
+    mid = str(matrix_id or "").strip()
+    pid = str(project_id or "").strip()
+    if not mid or not pid:
         raise LookupError("找不到该文献对比矩阵。")
     if not updates:
         raise ValueError("请提供至少一条单元格修订项。")
 
-    columns = [str(c) for c in (matrix.get("columns") or [])]
-    col_set = set(columns)
-    rows = [dict(r) for r in (matrix.get("rows") or [])]
-    rows_by_paper = {str(r.get("paper_id") or ""): r for r in rows}
     now = time.time()
     updated_cells: list[dict[str, Any]] = []
 
-    for upd in updates:
-        if not isinstance(upd, dict):
-            raise ValueError("单元格修订项必须是对象。")
-        paper_id = str(upd.get("paper_id") or "").strip()
-        column = str(upd.get("column") or "").strip()
-        if not paper_id or paper_id not in rows_by_paper:
-            raise LookupError(f"矩阵中找不到论文行：{paper_id}")
-        if not column or column not in col_set:
-            raise ValueError(f"矩阵中不存在列：{column}")
+    with _immediate_tx() as conn:
+        row_db = conn.execute(
+            "SELECT * FROM literature_matrices WHERE id = ? AND project_id = ?",
+            (mid, pid),
+        ).fetchone()
+        raw = storage._matrix_dict(row_db)
+        if not raw:
+            raise LookupError("找不到该文献对比矩阵。")
 
-        row = rows_by_paper[paper_id]
-        cells = dict(row.get("cells") or {})
-        existing_cell = dict(cells.get(column) or {})
+        columns = [str(c) for c in (raw.get("columns") or [])]
+        col_set = set(columns)
+        rows = [dict(r) for r in (raw.get("rows") or [])]
+        rows_by_paper = {str(r.get("paper_id") or ""): r for r in rows}
 
-        # Preserve original_value on first manual edit
-        if "value" in upd and upd["value"] is not None:
-            new_val = str(upd["value"]).strip()
-            old_val = str(existing_cell.get("value") or "")
-            if "original_value" not in existing_cell and new_val != old_val:
-                existing_cell["original_value"] = old_val
-            elif "original_value" not in existing_cell:
-                existing_cell["original_value"] = old_val
-            existing_cell["value"] = new_val
-            existing_cell["human_edited"] = True
+        for upd in updates:
+            if not isinstance(upd, dict):
+                raise ValueError("单元格修订项必须是对象。")
+            paper_id = str(upd.get("paper_id") or "").strip()
+            column = str(upd.get("column") or "").strip()
+            if not paper_id or paper_id not in rows_by_paper:
+                raise LookupError(f"矩阵中找不到论文行：{paper_id}")
+            if not column or column not in col_set:
+                raise ValueError(f"矩阵中不存在列：{column}")
 
-        # Preserve existing source_quote / exact_quote and page_number provenance
-        existing_quote = str(
-            existing_cell.get("source_quote") or existing_cell.get("exact_quote") or ""
+            row = rows_by_paper[paper_id]
+            cells = dict(row.get("cells") or {})
+            existing_cell = dict(cells.get(column) or {})
+
+            # Preserve original_value on first manual edit; only mark human_edited when value actually changes.
+            if "value" in upd and upd["value"] is not None:
+                new_val = str(upd["value"]).strip()
+                old_val = str(existing_cell.get("value") or "")
+                if new_val != old_val:
+                    if "original_value" not in existing_cell:
+                        existing_cell["original_value"] = old_val
+                    existing_cell["value"] = new_val
+                    existing_cell["human_edited"] = True
+                else:
+                    existing_cell.setdefault("value", old_val)
+
+            # Preserve existing source_quote / exact_quote and page_number provenance
+            existing_quote = str(
+                existing_cell.get("source_quote") or existing_cell.get("exact_quote") or ""
+            )
+            if "source_quote" in upd and upd["source_quote"] is not None and not existing_quote:
+                existing_quote = str(upd["source_quote"]).strip()
+            if "exact_quote" in upd and upd["exact_quote"] is not None and not existing_quote:
+                existing_quote = str(upd["exact_quote"]).strip()
+            existing_cell["exact_quote"] = existing_quote
+            existing_cell["source_quote"] = existing_quote
+
+            if "page_number" in upd and upd["page_number"] is not None and existing_cell.get("page_number") is None:
+                try:
+                    existing_cell["page_number"] = int(upd["page_number"])
+                except (TypeError, ValueError):
+                    pass
+            else:
+                existing_cell.setdefault("page_number", None)
+
+            if "verified" in upd and upd["verified"] is not None:
+                vflag = bool(upd["verified"])
+                existing_cell["verified"] = vflag
+                existing_cell["human_verified"] = vflag
+                existing_cell["manual_verified"] = vflag
+
+            note_val = upd.get("flag_note")
+            if note_val is None and "note" in upd:
+                note_val = upd.get("note")
+            if note_val is not None:
+                clean_note = _sanitize_single_line(note_val)[:400]
+                existing_cell["flag_note"] = clean_note
+                existing_cell["note"] = clean_note
+            else:
+                existing_cell.setdefault("flag_note", "")
+
+            existing_cell["edited_at"] = now
+            cells[column] = existing_cell
+            row["cells"] = cells
+            updated_cells.append(
+                {"paper_id": paper_id, "column": column, "cell": existing_cell}
+            )
+
+        summary = _recompute_summary(columns, rows)
+        conn.execute(
+            """
+            UPDATE literature_matrices
+            SET rows_json = ?, verification_summary_json = ?
+            WHERE id = ? AND project_id = ?
+            """,
+            (
+                json.dumps(rows, ensure_ascii=False),
+                json.dumps(summary, ensure_ascii=False),
+                mid,
+                pid,
+            ),
         )
-        if "source_quote" in upd and upd["source_quote"] is not None and not existing_quote:
-            existing_quote = str(upd["source_quote"]).strip()
-        if "exact_quote" in upd and upd["exact_quote"] is not None and not existing_quote:
-            existing_quote = str(upd["exact_quote"]).strip()
-        existing_cell["exact_quote"] = existing_quote
-        existing_cell["source_quote"] = existing_quote
+        saved_row = conn.execute(
+            "SELECT * FROM literature_matrices WHERE id = ? AND project_id = ?",
+            (mid, pid),
+        ).fetchone()
+        saved_raw = storage._matrix_dict(saved_row)
+        assert saved_raw is not None
 
-        if "page_number" in upd and upd["page_number"] is not None and existing_cell.get("page_number") is None:
-            try:
-                existing_cell["page_number"] = int(upd["page_number"])
-            except (TypeError, ValueError):
-                pass
-        else:
-            existing_cell.setdefault("page_number", None)
-
-        if "verified" in upd and upd["verified"] is not None:
-            vflag = bool(upd["verified"])
-            existing_cell["verified"] = vflag
-            existing_cell["human_verified"] = vflag
-            existing_cell["manual_verified"] = vflag
-
-        note_val = upd.get("flag_note")
-        if note_val is None and "note" in upd:
-            note_val = upd.get("note")
-        if note_val is not None:
-            clean_note = str(note_val).strip()[:400]
-            existing_cell["flag_note"] = clean_note
-            existing_cell["note"] = clean_note
-        else:
-            existing_cell.setdefault("flag_note", "")
-
-        existing_cell["edited_at"] = now
-        cells[column] = existing_cell
-        row["cells"] = cells
-        updated_cells.append(
-            {"paper_id": paper_id, "column": column, "cell": existing_cell}
-        )
-
-    summary = _recompute_summary(columns, rows)
-    saved = _persist_matrix(project_id, matrix_id, rows=rows, summary=summary)
+    saved = lit_library.enrich_matrix(pid, saved_raw)
     return {
         "ok": True,
         "matrix": saved,
@@ -347,6 +430,7 @@ async def append_papers_to_matrix(
         return {
             "ok": True,
             "matrix": matrix,
+            "added": 0,
             "added_paper_ids": [],
             "skipped_paper_ids": skipped_ids,
             "missing_paper_ids": missing_ids,
@@ -430,29 +514,70 @@ async def append_papers_to_matrix(
             }
         )
 
-    combined_rows = existing_rows + appended_rows
-    summary = _recompute_summary(columns, combined_rows)
-    next_mode = (
-        str(matrix.get("extraction_mode") or "rcs_verified")
-        if not all_empty
-        else (
-            "partial_manual"
-            if existing_rows
-            else "requires_model"
+    mid = str(matrix_id or "").strip()
+    pid = str(project_id or "").strip()
+    with _immediate_tx() as conn:
+        latest_db = conn.execute(
+            "SELECT * FROM literature_matrices WHERE id = ? AND project_id = ?",
+            (mid, pid),
+        ).fetchone()
+        latest_raw = storage._matrix_dict(latest_db)
+        if not latest_raw:
+            raise LookupError("找不到该文献对比矩阵。")
+        latest_columns = [str(c) for c in (latest_raw.get("columns") or [])] or columns
+        latest_rows = [dict(r) for r in (latest_raw.get("rows") or [])]
+        latest_ids = {str(r.get("paper_id") or "") for r in latest_rows}
+
+        actually_added_rows: list[dict[str, Any]] = []
+        actually_added_ids: list[str] = []
+        for new_row in appended_rows:
+            npid = str(new_row.get("paper_id") or "")
+            if npid in latest_ids:
+                if npid not in skipped_ids:
+                    skipped_ids.append(npid)
+                continue
+            latest_ids.add(npid)
+            actually_added_rows.append(new_row)
+            actually_added_ids.append(npid)
+
+        combined_rows = latest_rows + actually_added_rows
+        summary = _recompute_summary(latest_columns, combined_rows)
+        next_mode = (
+            str(latest_raw.get("extraction_mode") or "rcs_verified")
+            if not all_empty
+            else (
+                "partial_manual"
+                if latest_rows
+                else "requires_model"
+            )
         )
-    )
-    saved = _persist_matrix(
-        project_id,
-        matrix_id,
-        rows=combined_rows,
-        summary=summary,
-        extraction_mode=next_mode,
-    )
+        conn.execute(
+            """
+            UPDATE literature_matrices
+            SET rows_json = ?, verification_summary_json = ?, extraction_mode = ?
+            WHERE id = ? AND project_id = ?
+            """,
+            (
+                json.dumps(combined_rows, ensure_ascii=False),
+                json.dumps(summary, ensure_ascii=False),
+                next_mode,
+                mid,
+                pid,
+            ),
+        )
+        saved_row = conn.execute(
+            "SELECT * FROM literature_matrices WHERE id = ? AND project_id = ?",
+            (mid, pid),
+        ).fetchone()
+        saved_raw = storage._matrix_dict(saved_row)
+        assert saved_raw is not None
+
+    saved = lit_library.enrich_matrix(pid, saved_raw)
     return {
         "ok": True,
         "matrix": saved,
-        "added": len(new_papers),
-        "added_paper_ids": [p["id"] for p in new_papers],
+        "added": len(actually_added_ids),
+        "added_paper_ids": actually_added_ids,
         "skipped_paper_ids": skipped_ids,
         "missing_paper_ids": missing_ids,
         "extraction_mode": next_mode,
@@ -494,18 +619,18 @@ def export_matrix(project_id: str, matrix_id: str, fmt: str = "csv") -> tuple[st
     if kind == "csv":
         buf = io.StringIO(newline="")
         writer = csv.writer(buf)
-        writer.writerow(["文献标题", "年份", "DOI", *columns])
+        writer.writerow([_sanitize_csv_cell(h) for h in ("文献标题", "年份", "DOI", *columns)])
         for row in rows:
             cells = row.get("cells") if isinstance(row.get("cells"), dict) else {}
             vals = []
             for col in columns:
                 cell = cells.get(col) if isinstance(cells.get(col), dict) else {}
-                vals.append(str(cell.get("value") or ""))
+                vals.append(_sanitize_csv_cell(cell.get("value") or ""))
             writer.writerow(
                 [
-                    str(row.get("title") or ""),
-                    str(row.get("year") or ""),
-                    str(row.get("doi") or ""),
+                    _sanitize_csv_cell(row.get("title") or ""),
+                    _sanitize_csv_cell(row.get("year") or ""),
+                    _sanitize_csv_cell(row.get("doi") or ""),
                     *vals,
                 ]
             )
@@ -513,11 +638,11 @@ def export_matrix(project_id: str, matrix_id: str, fmt: str = "csv") -> tuple[st
 
     if kind in {"markdown", "md"}:
         def _md_cell(text: str) -> str:
-            return re.sub(r"\s+", " ", str(text or "")).strip().replace("|", r"\|")
+            return _sanitize_single_line(re.sub(r"\s+", " ", str(text or ""))).replace("|", r"\|")
 
         headers = ["文献", "年份", *columns]
         lines = [
-            f"### {title}",
+            f"### {_md_cell(title)}",
             "",
             "| " + " | ".join(_md_cell(h) for h in headers) + " |",
             "| " + " | ".join("---" for _ in headers) + " |",
@@ -529,11 +654,11 @@ def export_matrix(project_id: str, matrix_id: str, fmt: str = "csv") -> tuple[st
             for col in columns:
                 cell = cells.get(col) if isinstance(cells.get(col), dict) else {}
                 val = _md_cell(str(cell.get("value") or "—"))
-                flag = str(cell.get("flag_note") or "").strip()
+                flag = _md_cell(str(cell.get("flag_note") or ""))
                 if flag or _cell_is_low_confidence(cell):
                     val = f"{val} *(待核)*"
                     if flag:
-                        notes.append(f"- 行 {idx}「{col}」备注：{flag}")
+                        notes.append(f"- 行 {idx}「{_md_cell(col)}」备注：{flag}")
                 rendered_cols.append(val)
             lines.append(
                 "| "
@@ -558,7 +683,7 @@ def export_matrix(project_id: str, matrix_id: str, fmt: str = "csv") -> tuple[st
             "\\begin{table}[htbp]",
             "  \\centering",
             f"  \\caption{{{escape_latex(title)}}}",
-            f"  \\label{{tab:matrix_{escape_latex(slug)}}}",
+            f"  \\label{{tab:matrix_{slug}}}",
             f"  \\begin{{tabular}}{{{col_spec}}}",
             "    \\toprule",
             "    " + " & ".join(f"\\textbf{{{escape_latex(h)}}}" for h in headers) + r" \\",
@@ -580,8 +705,10 @@ def export_matrix(project_id: str, matrix_id: str, fmt: str = "csv") -> tuple[st
                     has_unverified = True
                     val_tex = f"{val_tex}$^{{\\dagger}}$"
                     reason = flag or "low confidence / pending verification"
+                    safe_col = _sanitize_single_line(col)
+                    safe_reason = _sanitize_single_line(reason)
                     audit_comments.append(
-                        f"% [Audit Row {idx} | {col}] {reason}"
+                        f"% [Audit Row {idx} | {safe_col}] {safe_reason}"
                     )
                 rendered_cols.append(val_tex)
             latex_lines.append("    " + " & ".join([row_title, row_year, *rendered_cols]) + r" \\")

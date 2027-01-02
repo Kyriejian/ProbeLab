@@ -86,7 +86,12 @@ def settings(params):
 class WorkerTools(ToolExecutor):
     """Shared read access, independent tool records, per-worker output paths."""
     def __init__(self, parent, folder):
-        super().__init__(parent.workspace_root, parent.extra_read_roots, project_id=getattr(parent, "project_id", ""))
+        super().__init__(
+            parent.workspace_root,
+            parent.extra_read_roots,
+            project_id=getattr(parent, "project_id", ""),
+            isolated=bool(getattr(parent, "isolated", False)),
+        )
         self.folder = folder
         self.parent = parent
         self.document_only = True

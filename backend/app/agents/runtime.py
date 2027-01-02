@@ -28,6 +28,7 @@ from .tools import ToolExecutor, _R5_SUMMARY_TOOLS, _tool_summary, is_destructiv
 
 
 _CODE_EXECUTION_TOOLS = frozenset({"run_python", "run_shell", "run_self_healing_analysis"})
+_ISOLATED_BLOCKED_TOOLS = frozenset({"search_research_crystals", "save_research_crystal"})
 
 
 def _extract_tool_summary(tool_name: str, executor: ToolExecutor, output_text: str) -> str:
@@ -153,6 +154,8 @@ async def _run_react_loop(
         cfg.model = run_state.progress["review_model"]
     conv_msgs = [{"role": "system", "content": system_prompt}] + list(messages)
     tools = tool_definitions()
+    if getattr(executor, "isolated", False):
+        tools = [tool for tool in tools if tool["function"]["name"] not in _ISOLATED_BLOCKED_TOOLS]
     if executor.document_only:
         tools = [tool for tool in tools if tool["function"]["name"] not in _CODE_EXECUTION_TOOLS]
     tools = [t for t in tools if discovery.tool_allowed(run_state.progress, t["function"]["name"])]
@@ -723,11 +726,13 @@ async def _run_background_turn(
                 },
             )
 
+        isolated_mode = bool((conv.get("metadata") or {}).get("isolated")) or bool(mode_params.get("isolated"))
         extra_roots = [Path(s["directory"]) for s in skill_blocks if s.get("directory")]
         executor = ToolExecutor(
             conv["cwd"],
             extra_read_roots=extra_roots,
             project_id=str(conv.get("project_id") or "default"),
+            isolated=isolated_mode,
         )
         if run_state.progress:
             executor.created_artifacts = [
@@ -790,7 +795,6 @@ async def _run_background_turn(
         chat_messages.append({"role": "user", "content": prompt_with_attachments})
 
         # Multi-Model Roundtable Mode in Regular Chat (works with model_pool, primary, or offline roles)
-        isolated_mode = bool((conv.get("metadata") or {}).get("isolated")) or bool(mode_params.get("isolated"))
         roundtable_models = mode_params.get("roundtable_models")
         if isinstance(roundtable_models, list) and (len(roundtable_models) >= 2 or mode_params.get("roundtable_enabled")):
             part_id = f"council_{uuid.uuid4().hex[:8]}"

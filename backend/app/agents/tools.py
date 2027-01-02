@@ -828,11 +828,13 @@ class ToolExecutor:
         workspace_root: str | Path,
         extra_read_roots: list[Path] | None = None,
         project_id: str = "",
+        isolated: bool = False,
     ) -> None:
         self.workspace_root = Path(workspace_root).expanduser().resolve()
         self.workspace_root.mkdir(parents=True, exist_ok=True)
         self.extra_read_roots = [p.resolve() for p in (extra_read_roots or []) if p.is_dir()]
         self.project_id = str(project_id or "").strip()
+        self.isolated = bool(isolated)
         self.created_artifacts: list[dict[str, Any]] = []
         self.searches: list[dict] = []
         self.document_only = False
@@ -2163,6 +2165,8 @@ class ToolExecutor:
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
     def _tool_search_research_crystals(self, args: dict[str, Any]) -> str:
+        if self.isolated:
+            raise ValueError("盲审隔离模式禁止访问科研结晶库。")
         pid = self._effective_project_id()
         query = str(args.get("query") or "").strip()
         crystal_type = str(args.get("crystal_type") or "").strip() or None
@@ -2200,6 +2204,8 @@ class ToolExecutor:
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
     def _tool_save_research_crystal(self, args: dict[str, Any]) -> str:
+        if self.isolated:
+            raise ValueError("盲审隔离模式禁止访问科研结晶库。")
         pid = self._effective_project_id()
         title = str(args.get("title") or "").strip()
         content = str(args.get("content") or "").strip()

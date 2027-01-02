@@ -160,7 +160,12 @@ def create_crystal(
     clean_quote = str(evidence_quote or "").strip()[:4000]
     clean_uri = str(source_uri or "").strip()[:600]
     clean_label = str(source_label or "").strip()[:260]
-    clean_cite = str(citation_key or "").strip()[:120]
+    # Academic provenance redline: non-literature internal crystals MUST NOT carry a citation_key.
+    clean_cite = (
+        str(citation_key or "").strip()[:120]
+        if clean_source_kind == "literature_quote"
+        else ""
+    )
     clean_supersedes = str(supersedes_id or "").strip()[:64]
     tag_list = _clean_tags(tags)
     now = _now()
@@ -170,15 +175,19 @@ def create_crystal(
         init_crystals_table(conn)
         if clean_supersedes:
             old_row = conn.execute(
-                "SELECT id FROM research_crystals WHERE id = ?",
+                "SELECT id, project_id, scope, status, pinned FROM research_crystals WHERE id = ?",
                 (clean_supersedes,),
             ).fetchone()
             if not old_row:
                 raise LookupError(f"要取代的旧科研结晶不存在：{clean_supersedes}")
-            conn.execute(
-                "UPDATE research_crystals SET status = 'superseded', pinned = 0, updated_at = ? WHERE id = ?",
-                (now, clean_supersedes),
-            )
+            if old_row["project_id"] != pid and old_row["scope"] != "global":
+                raise ValueError("不能跨项目取代其他项目的科研结晶。")
+            # Only supersede the older crystal once the replacement itself is verified.
+            if clean_status == "verified":
+                conn.execute(
+                    "UPDATE research_crystals SET status = 'superseded', pinned = 0, updated_at = ? WHERE id = ?",
+                    (now, clean_supersedes),
+                )
         conn.execute(
             """
             INSERT INTO research_crystals (
@@ -311,7 +320,12 @@ def list_crystals(
     return items
 
 
-def update_crystal(crystal_id: str, **fields: Any) -> dict[str, Any] | None:
+def update_crystal(
+    crystal_id: str,
+    *,
+    expected_project_id: str | None = None,
+    **fields: Any,
+) -> dict[str, Any] | None:
     """Update mutable fields on a crystal, supporting verification, pinning, auto_recall, and superseding."""
     cid = str(crystal_id or "").strip()
     if not cid:
@@ -323,6 +337,11 @@ def update_crystal(crystal_id: str, **fields: Any) -> dict[str, Any] | None:
             return None
         existing = _crystal_dict(existing_row)
         assert existing is not None
+
+        exp_pid = str(expected_project_id or "").strip()
+        if exp_pid and exp_pid != "all":
+            if existing["project_id"] != exp_pid and existing["scope"] != "global":
+                raise PermissionError("无权修改其他项目的科研结晶。")
 
         updates: list[str] = []
         params: list[Any] = []
@@ -346,18 +365,27 @@ def update_crystal(crystal_id: str, **fields: Any) -> dict[str, Any] | None:
         if "source_label" in fields and fields["source_label"] is not None:
             updates.append("source_label = ?")
             params.append(str(fields["source_label"]).strip()[:260])
-        if "citation_key" in fields and fields["citation_key"] is not None:
-            updates.append("citation_key = ?")
-            params.append(str(fields["citation_key"]).strip()[:120])
         if "scope" in fields and fields["scope"] is not None:
             updates.append("scope = ?")
             params.append(_validate_enum(fields["scope"], VALID_SCOPES, "scope"))
         if "crystal_type" in fields and fields["crystal_type"] is not None:
             updates.append("crystal_type = ?")
             params.append(_validate_enum(fields["crystal_type"], VALID_CRYSTAL_TYPES, "crystal_type"))
+
+        next_source_kind = existing["source_kind"]
         if "source_kind" in fields and fields["source_kind"] is not None:
+            next_source_kind = _validate_enum(fields["source_kind"], VALID_SOURCE_KINDS, "source_kind")
             updates.append("source_kind = ?")
-            params.append(_validate_enum(fields["source_kind"], VALID_SOURCE_KINDS, "source_kind"))
+            params.append(next_source_kind)
+
+        # Academic provenance redline: non-literature crystals MUST NOT retain or acquire a citation_key.
+        if next_source_kind != "literature_quote":
+            if ("citation_key" in fields and fields["citation_key"] is not None) or existing.get("citation_key"):
+                updates.append("citation_key = ?")
+                params.append("")
+        elif "citation_key" in fields and fields["citation_key"] is not None:
+            updates.append("citation_key = ?")
+            params.append(str(fields["citation_key"]).strip()[:120])
 
         next_status = existing["status"]
         if "status" in fields and fields["status"] is not None:
@@ -367,23 +395,38 @@ def update_crystal(crystal_id: str, **fields: Any) -> dict[str, Any] | None:
             if next_status == "superseded" and "pinned" not in fields:
                 updates.append("pinned = 0")
 
+        effective_supersedes = str(existing.get("supersedes_id") or "").strip()
         if "supersedes_id" in fields and fields["supersedes_id"] is not None:
             sup_id = str(fields["supersedes_id"]).strip()[:64]
             if sup_id == cid:
                 raise ValueError("科研结晶不能取代自身。")
             if sup_id:
                 target_old = conn.execute(
-                    "SELECT id FROM research_crystals WHERE id = ?",
+                    "SELECT id, project_id, scope, status, pinned FROM research_crystals WHERE id = ?",
                     (sup_id,),
                 ).fetchone()
                 if not target_old:
                     raise LookupError(f"要取代的旧科研结晶不存在：{sup_id}")
-                conn.execute(
-                    "UPDATE research_crystals SET status = 'superseded', pinned = 0, updated_at = ? WHERE id = ?",
-                    (now, sup_id),
-                )
+                if target_old["project_id"] != existing["project_id"] and target_old["scope"] != "global":
+                    raise ValueError("不能跨项目取代其他项目的科研结晶。")
             updates.append("supersedes_id = ?")
             params.append(sup_id)
+            effective_supersedes = sup_id
+
+        # Only supersede the referenced old crystal once this crystal reaches verified status.
+        if next_status == "verified" and effective_supersedes:
+            target_old = conn.execute(
+                "SELECT id, project_id, scope, status, pinned FROM research_crystals WHERE id = ?",
+                (effective_supersedes,),
+            ).fetchone()
+            if target_old:
+                if target_old["project_id"] != existing["project_id"] and target_old["scope"] != "global":
+                    raise ValueError("不能跨项目取代其他项目的科研结晶。")
+                if target_old["status"] != "superseded" or int(target_old["pinned"] or 0) != 0:
+                    conn.execute(
+                        "UPDATE research_crystals SET status = 'superseded', pinned = 0, updated_at = ? WHERE id = ?",
+                        (now, effective_supersedes),
+                    )
 
         if "tags" in fields and fields["tags"] is not None:
             updates.append("tags_json = ?")
@@ -409,12 +452,22 @@ def update_crystal(crystal_id: str, **fields: Any) -> dict[str, Any] | None:
         return _crystal_dict(row)
 
 
-def delete_crystal(crystal_id: str) -> bool:
+def delete_crystal(crystal_id: str, *, expected_project_id: str | None = None) -> bool:
     cid = str(crystal_id or "").strip()
     if not cid:
         return False
     with storage.get_conn() as conn:
         init_crystals_table(conn)
+        row = conn.execute(
+            "SELECT id, project_id, scope FROM research_crystals WHERE id = ?",
+            (cid,),
+        ).fetchone()
+        if not row:
+            return False
+        exp_pid = str(expected_project_id or "").strip()
+        if exp_pid and exp_pid != "all":
+            if row["project_id"] != exp_pid and row["scope"] != "global":
+                raise PermissionError("无权删除其他项目的科研结晶。")
         cur = conn.execute("DELETE FROM research_crystals WHERE id = ?", (cid,))
         return cur.rowcount > 0
 
@@ -528,20 +581,26 @@ def bridge_from_knowledge_card(
     pinned: bool | None = None,
     auto_recall: bool = True,
     crystal_type_override: str | None = None,
+    expected_project_id: str | None = None,
 ) -> dict[str, Any]:
     """Bridge an existing `knowledge_cards` record into `research_crystals` without mutating the source card.
 
     Academic rigor guarantees:
     - Inherits confirmed/active review state (`verified` ONLY when `project_hub.is_confirmed_active_card(card)` is True;
       otherwise lands as `candidate` requiring explicit human verification).
-    - Populates `citation_key` ONLY when a real project literature library entry matches the card's DOI and carries
-      an actual `bibtex_key`; NEVER fabricates a citation key.
+    - Populates `citation_key` ONLY when `source_kind == 'literature_quote'` and a real project literature library
+      entry matches the card's DOI and carries an actual `bibtex_key`; NEVER fabricates a citation key.
     """
     from .agents import project_hub
 
     card = storage.get_knowledge_card(card_id)
     if not card:
         raise LookupError(f"找不到知识卡片：{card_id}")
+
+    pid = str(card.get("project_id") or "default")
+    exp_pid = str(expected_project_id or "").strip()
+    if exp_pid and exp_pid != "all" and pid != exp_pid:
+        raise PermissionError("无权跨项目桥接其他项目的知识卡片。")
 
     card_type = str(card.get("card_type") or "")
     source_type = str(card.get("source_type") or "")
@@ -565,10 +624,9 @@ def bridge_from_knowledge_card(
     is_confirmed = project_hub.is_confirmed_active_card(card)
     status = "verified" if is_confirmed else "candidate"
 
-    pid = str(card.get("project_id") or "default")
     citation_key = ""
     raw_doi = _normalize_doi(str(card.get("doi_or_ref") or ""))
-    if raw_doi:
+    if source_kind == "literature_quote" and raw_doi:
         for paper in storage.list_project_papers(pid, limit=500):
             paper_doi = _normalize_doi(str(paper.get("doi") or ""))
             if paper_doi and paper_doi == raw_doi:

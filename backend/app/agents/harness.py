@@ -734,7 +734,8 @@ def compute_context_usage(conversation_id: str) -> dict[str, Any]:
     pid = project_hub.resolve_project_id(conv.get("project_id") or "default")
     isolated = bool((conv.get("metadata") or {}).get("isolated"))
     pipe_rec = storage.get_project_pipeline_record(pid)
-    kb_ctx = "" if isolated else project_hub.build_knowledge_context(pid, target="chat", max_chars=2200)
+    auto_inject = False if isolated else bool(pipe_rec.get("auto_inject_knowledge", True))
+    kb_ctx = "" if (isolated or not auto_inject) else project_hub.build_knowledge_context(pid, target="chat", max_chars=2200)
     kb_tokens = _estimate_tokens(kb_ctx)
     sys_tokens = 850 + kb_tokens
 
@@ -748,8 +749,8 @@ def compute_context_usage(conversation_id: str) -> dict[str, Any]:
 
     total_tokens = sys_tokens + msg_tokens + tool_tokens
     ratio = min(1.0, round(total_tokens / float(window), 4))
-    active_cards = 0 if isolated else len(project_hub.list_active_verified_cards(pid))
-    active_crystals = 0 if isolated else len(crystals_mod.recall_crystals(pid, limit=50))
+    active_cards = 0 if (isolated or not auto_inject) else len(project_hub.list_active_verified_cards(pid))
+    active_crystals = 0 if (isolated or not auto_inject) else len(crystals_mod.recall_crystals(pid, limit=50))
     return {
         "conversation_id": conversation_id,
         "used_tokens": total_tokens,
@@ -760,7 +761,7 @@ def compute_context_usage(conversation_id: str) -> dict[str, Any]:
         "system_and_memory_tokens": sys_tokens,
         "conversation_tokens": msg_tokens,
         "tool_tokens": tool_tokens,
-        "auto_inject_knowledge": False if isolated else bool(pipe_rec.get("auto_inject_knowledge", True)),
+        "auto_inject_knowledge": auto_inject,
         "active_knowledge_cards": active_cards,
         "active_crystals": active_crystals,
         "estimation_method": "heuristic_chars_with_crystals",
