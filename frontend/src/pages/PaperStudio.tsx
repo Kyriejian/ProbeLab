@@ -36,7 +36,9 @@ import {
 import { api, ApiError } from '../api';
 import { dispatchOpenCrystalsEvent, fetchVerifiedCrystals } from '../apiMatrixR7';
 import { ClaimEntailmentPanel } from '../components/ClaimEntailmentPanel';
-import { EmptyState, SegmentedControl, WorkspaceHeaderSlot, useDialog } from '../components/ui';
+import { SubmissionGatePanel } from '../components/SubmissionGatePanel';
+import { EmptyState, SegmentedControl, StatusBanner, WorkspaceHeaderSlot, useDialog } from '../components/ui';
+import type { EvidencePeekTarget } from '../types/r8Integrity';
 import type { CrystalItem } from '../types/r7Matrix';
 import type {
   BibVerificationEntry,
@@ -71,6 +73,8 @@ interface Props {
     prompt: string;
     copiedFiles: string[];
   }) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onOpenEvidencePeek?: (target: EvidencePeekTarget) => void;
 }
 
 type StudioTab = 'setup' | 'figures' | 'write' | 'audit';
@@ -315,8 +319,13 @@ export const PaperStudio: React.FC<Props> = ({
   onShowToast,
   onLaunchPaperTask,
   onOpenHandoffConversation,
+  onDirtyChange,
+  onOpenEvidencePeek,
 }) => {
   const { confirm } = useDialog();
+  const [pendingPaperSwitch, setPendingPaperSwitch] = useState<string | null>(null);
+  const [switchingPaperSave, setSwitchingPaperSave] = useState(false);
+  const [tabSaveError, setTabSaveError] = useState('');
   // ---- Catalog & Projects ----
   const [disciplines, setDisciplines] = useState<string[]>(['All disciplines']);
   const [selectedDiscipline, setSelectedDiscipline] = useState('All disciplines');
@@ -1086,6 +1095,69 @@ export const PaperStudio: React.FC<Props> = ({
     activePaper && (texDraft !== (activePaper.manuscript_tex || '') || bibDraft !== (activePaper.references_bib || '')),
   );
 
+  useEffect(() => {
+    onDirtyChange?.(texDirty);
+  }, [texDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
+
+  useEffect(() => {
+    if (!texDirty && tabSaveError) setTabSaveError('');
+  }, [texDirty, tabSaveError]);
+
+  const executePaperSwitch = useCallback(
+    (target: string) => {
+      setPendingPaperSwitch(null);
+      setTabSaveError('');
+      if (target === '__new__') {
+        setCreatingMode(true);
+        setNewTitle('');
+        setNewNotes('');
+        setTab('setup');
+      } else {
+        void openPaper(target);
+      }
+    },
+    [openPaper],
+  );
+
+  const requestPaperSwitch = useCallback(
+    (target: string) => {
+      if (!activePaper || target === activePaper.id || !texDirty) {
+        executePaperSwitch(target);
+        return;
+      }
+      setTabSaveError('');
+      setPendingPaperSwitch(target);
+    },
+    [activePaper, texDirty, executePaperSwitch],
+  );
+
+  const handleSaveAndSwitchPaper = async () => {
+    if (!activePaper || !pendingPaperSwitch) return;
+    setSwitchingPaperSave(true);
+    setTabSaveError('');
+    try {
+      const res = await api.updatePaper(activePaper.id, {
+        manuscript_tex: texDraft,
+        references_bib: bibDraft,
+      });
+      setActivePaper(res.paper);
+      onShowToast('已保存当前草稿并切换论文');
+      executePaperSwitch(pendingPaperSwitch);
+    } catch (err: any) {
+      const msg = err?.message || '保存失败，已阻止切换以避免丢失改动';
+      setTabSaveError(msg);
+      onShowToast(msg);
+    } finally {
+      setSwitchingPaperSave(false);
+    }
+  };
+
   // Ctrl+S / Cmd+S keyboard save shortcut inside Paper Studio
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1102,14 +1174,20 @@ export const PaperStudio: React.FC<Props> = ({
   });
 
   const switchTabSafe = async (next: StudioTab) => {
+    if (next === tab) return;
     if (tab === 'write' && next !== 'write' && texDirty && activePaper) {
+      setTabSaveError('');
       try {
         const res = await api.updatePaper(activePaper.id, { manuscript_tex: texDraft, references_bib: bibDraft });
         setActivePaper(res.paper);
-      } catch {
-        // non-blocking auto-save
+      } catch (err: any) {
+        const msg = err?.message || '草稿自动保存失败，已阻止切换页签，请先手动保存或检查后端连接。';
+        setTabSaveError(msg);
+        onShowToast(msg);
+        return;
       }
     }
+    setTabSaveError('');
     setTab(next);
   };
 
@@ -1219,12 +1297,7 @@ export const PaperStudio: React.FC<Props> = ({
               aria-label="切换论文项目"
               value={isCreating ? '__new__' : activePaper?.id || '__new__'}
               onChange={(e) => {
-                if (e.target.value === '__new__') {
-                  setCreatingMode(true);
-                  setTab('setup');
-                } else {
-                  void openPaper(e.target.value);
-                }
+                requestPaperSwitch(e.target.value);
               }}
               className="dl-interactive rounded-md px-1.5 py-0.5 text-[13.5px] font-medium bg-transparent hover:bg-[var(--dl-hover)] outline-none cursor-pointer max-w-[165px] sm:max-w-[230px] truncate"
               style={{ color: 'var(--dl-text)' }}
@@ -1316,10 +1389,7 @@ export const PaperStudio: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => {
-                setCreatingMode(true);
-                setNewTitle('');
-                setNewNotes('');
-                setTab('setup');
+                requestPaperSwitch('__new__');
               }}
               className={`dl-btn dl-btn-sm ${isCreating ? 'dl-btn-outline' : 'dl-btn-primary'}`}
             >
@@ -1331,6 +1401,63 @@ export const PaperStudio: React.FC<Props> = ({
       )}
 
       {/* Main Content Area */}
+      {tabSaveError && (
+        <div className="px-4 pt-2.5 shrink-0" data-testid="paper-save-error-banner">
+          <StatusBanner
+            variant="error"
+            appearance="inline"
+            onDismiss={() => setTabSaveError('')}
+          >
+            {tabSaveError}
+          </StatusBanner>
+        </div>
+      )}
+
+      {pendingPaperSwitch && activePaper && (
+        <div
+          role="alertdialog"
+          aria-label="未保存草稿切换确认"
+          data-testid="paper-dirty-switch-guard"
+          className="mx-4 mt-2.5 rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px] shrink-0"
+          style={{
+            backgroundColor: 'var(--dl-status-warn-bg)',
+            borderColor: 'var(--dl-status-warn-border)',
+            color: 'var(--dl-status-warn)',
+          }}
+        >
+          <span>
+            当前稿件《{activePaper.title}》存在未保存的 TeX / BibTeX 改动。切换前请选择：
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={switchingPaperSave}
+              onClick={() => void handleSaveAndSwitchPaper()}
+              className="dl-btn dl-btn-sm dl-btn-primary"
+            >
+              {switchingPaperSave ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+              <span>保存并切换</span>
+            </button>
+            <button
+              type="button"
+              disabled={switchingPaperSave}
+              onClick={() => executePaperSwitch(pendingPaperSwitch)}
+              className="dl-btn dl-btn-sm dl-btn-outline"
+            >
+              放弃改动
+            </button>
+            <button
+              type="button"
+              disabled={switchingPaperSave}
+              onClick={() => setPendingPaperSwitch(null)}
+              className="dl-btn dl-btn-sm dl-btn-ghost"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
       <div
         className={`flex-1 min-h-0 ${
           loadingPapers && !activePaper && !creatingMode
@@ -3316,12 +3443,37 @@ export const PaperStudio: React.FC<Props> = ({
               )}
             </section>
 
+            {/* Full-width Pre-Submission Multi-Dimensional Quality Gate (Round 8 Track 8C) */}
+            {activePaper && (
+              <div className="lg:col-span-2" data-testid="paper-audit-quality-gate-section">
+                <SubmissionGatePanel
+                  paperId={activePaper.id}
+                  projectId={projectId}
+                  onJumpToLine={(lineNo) => jumpToTexLine(lineNo, `已定位至质检提醒第 L${lineNo} 行`)}
+                />
+              </div>
+            )}
+
             {/* Full-width Claim-Level Citation Entailment Audit (Round 5 Track 5C) */}
             {activePaper && (
               <div className="lg:col-span-2" data-testid="paper-audit-entailment-section">
                 <ClaimEntailmentPanel
                   paperId={activePaper.id}
                   onJumpToLine={(lineNo) => jumpToTexLine(lineNo, `已定位至引文声明第 L${lineNo} 行`)}
+                  onOpenPaperChunk={(targetPaperId, pageNumber, quote, chunkId) => {
+                    if (onOpenEvidencePeek) {
+                      onOpenEvidencePeek({
+                        paperId: targetPaperId,
+                        pageNumber,
+                        quote,
+                        chunkId,
+                      });
+                    } else {
+                      onShowToast(
+                        `已定位引文来源：${targetPaperId}${pageNumber ? ` (p.${pageNumber})` : ''}`,
+                      );
+                    }
+                  }}
                 />
               </div>
             )}

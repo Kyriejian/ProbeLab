@@ -561,6 +561,7 @@ export const ReplicationStudio: React.FC<Props> = ({
               <StatsFigureStudioPanel
                 projectId={effectivePid}
                 papers={projectPapers}
+                onNotify={onShowToast}
                 onSavedToPaper={(_paperId, figureLabel) => {
                   onShowToast(`已保存期刊图件 ${figureLabel} 至论文草稿`);
                   void loadStudioContext();

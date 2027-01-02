@@ -29,7 +29,12 @@ export interface ClaimEntailmentPanelProps {
   paperId: string;
   initialReport?: ClaimEntailmentReport | null;
   onJumpToLine?: (lineNo: number) => void;
-  onOpenPaperChunk?: (paperId: string, pageNumber?: number | null) => void;
+  onOpenPaperChunk?: (
+    paperId: string,
+    pageNumber?: number | null,
+    quote?: string,
+    chunkId?: string,
+  ) => void;
   className?: string;
 }
 
@@ -40,14 +45,32 @@ type FilterKey =
   | 'unverified'
   | 'supported';
 
+function resolveClaimVerificationMode(
+  claim: ClaimAuditItem,
+  reportMode?: string,
+): 'llm_verified' | 'rule_based' {
+  const claimMode = String(
+    (claim as ClaimAuditItem & { verification_mode?: string }).verification_mode || '',
+  )
+    .trim()
+    .toLowerCase();
+  if (claimMode === 'llm_verified' || claimMode === 'hybrid_llm') {
+    return 'llm_verified';
+  }
+  if (claimMode === 'rule_based' || claimMode === 'deterministic_local' || claimMode === 'offline_rule') {
+    return 'rule_based';
+  }
+  return reportMode === 'hybrid_llm' ? 'llm_verified' : 'rule_based';
+}
+
 const VERDICT_META: Record<
   ClaimVerdict,
   { label: string; variant: BadgeVariant; borderColor: string }
 > = {
   supported: {
-    label: '原文支持',
-    variant: 'ok',
-    borderColor: 'var(--dl-status-ok)',
+    label: '规则一致（未发现冲突，非语义证实）',
+    variant: 'neutral',
+    borderColor: 'var(--dl-border-strong)',
   },
   partial: {
     label: '部分支持',
@@ -192,6 +215,9 @@ export const ClaimEntailmentPanel: React.FC<ClaimEntailmentPanelProps> = ({
     }
   }, [allClaims, filter]);
 
+  const isHybridReport = report?.mode === 'hybrid_llm' && !report?.privacy_blocked_llm;
+  const supportedLabelShort = isHybridReport ? '语义核验支持' : '规则一致（未发现冲突）';
+
   const filterChips: Array<{ key: FilterKey; label: string; count: number }> = [
     { key: 'all', label: '全部', count: counts.total },
     { key: 'contradicted', label: '仅看矛盾', count: counts.contradicted },
@@ -201,7 +227,7 @@ export const ClaimEntailmentPanel: React.FC<ClaimEntailmentPanelProps> = ({
       label: '缺全文',
       count: counts.unverifiedNoFulltext + counts.missingBib,
     },
-    { key: 'supported', label: '原文支持', count: counts.supported },
+    { key: 'supported', label: supportedLabelShort, count: counts.supported },
   ];
 
   return (
@@ -304,8 +330,8 @@ export const ClaimEntailmentPanel: React.FC<ClaimEntailmentPanelProps> = ({
             }}
           >
             <div className="flex flex-wrap items-center gap-1.5">
-              <Badge variant="ok" dot mono>
-                原文支持 {counts.supported}
+              <Badge variant={isHybridReport ? 'ok' : 'neutral'} dot mono>
+                {supportedLabelShort} {counts.supported}
               </Badge>
               <Badge variant="warn" dot mono>
                 部分支持 {counts.partial}
@@ -390,11 +416,27 @@ export const ClaimEntailmentPanel: React.FC<ClaimEntailmentPanelProps> = ({
           ) : (
             <div className="flex flex-col gap-2.5">
               {filteredClaims.map((claim, idx) => {
-                const vMeta = VERDICT_META[claim.verdict] ?? {
+                const vMode = resolveClaimVerificationMode(claim, report?.mode);
+                const isLlmVerified = vMode === 'llm_verified' && !report?.privacy_blocked_llm;
+                const baseMeta = VERDICT_META[claim.verdict] ?? {
                   label: claim.verdict,
                   variant: 'neutral' as BadgeVariant,
                   borderColor: 'var(--dl-border-strong)',
                 };
+                const vMeta =
+                  claim.verdict === 'supported'
+                    ? isLlmVerified
+                      ? {
+                          label: '语义核验支持',
+                          variant: 'ok' as BadgeVariant,
+                          borderColor: 'var(--dl-status-ok)',
+                        }
+                      : {
+                          label: '规则一致（未发现冲突，非语义证实）',
+                          variant: 'neutral' as BadgeVariant,
+                          borderColor: 'var(--dl-border-strong)',
+                        }
+                    : baseMeta;
                 const isContradicted = claim.verdict === 'contradicted';
                 const hasMismatchDetails =
                   Array.isArray(claim.mismatch_details) && claim.mismatch_details.length > 0;
@@ -424,7 +466,11 @@ export const ClaimEntailmentPanel: React.FC<ClaimEntailmentPanelProps> = ({
                           variant={vMeta.variant}
                           icon={
                             claim.verdict === 'supported' ? (
-                              <CheckCircle2 className="h-3 w-3" />
+                              isLlmVerified ? (
+                                <CheckCircle2 className="h-3 w-3" />
+                              ) : (
+                                <ShieldCheck className="h-3 w-3" />
+                              )
                             ) : claim.verdict === 'contradicted' ? (
                               <XCircle className="h-3 w-3" />
                             ) : claim.verdict === 'partial' ? (
@@ -435,6 +481,9 @@ export const ClaimEntailmentPanel: React.FC<ClaimEntailmentPanelProps> = ({
                           }
                         >
                           {vMeta.label}
+                        </Badge>
+                        <Badge variant={isLlmVerified ? 'info' : 'neutral'} size="sm">
+                          {isLlmVerified ? '语义核验' : '离线规则模式'}
                         </Badge>
                         <span
                           className="font-mono text-[11.5px] dl-tabular"
@@ -519,6 +568,7 @@ export const ClaimEntailmentPanel: React.FC<ClaimEntailmentPanelProps> = ({
                         {evidenceList.map((ev, eIdx) => {
                           const canOpen = Boolean(onOpenPaperChunk && ev.paper_id);
                           const isAbstract = ev.source_scope === 'abstract';
+                          const chunkId = (ev as { chunk_id?: string }).chunk_id;
                           return (
                             <div
                               key={`${ev.paper_id}-${ev.page_number}-${eIdx}`}
@@ -528,6 +578,8 @@ export const ClaimEntailmentPanel: React.FC<ClaimEntailmentPanelProps> = ({
                                       onOpenPaperChunk?.(
                                         ev.paper_id,
                                         ev.page_number > 0 ? ev.page_number : null,
+                                        ev.exact_quote,
+                                        chunkId,
                                       )
                                   : undefined
                               }
@@ -541,6 +593,8 @@ export const ClaimEntailmentPanel: React.FC<ClaimEntailmentPanelProps> = ({
                                         onOpenPaperChunk?.(
                                           ev.paper_id,
                                           ev.page_number > 0 ? ev.page_number : null,
+                                          ev.exact_quote,
+                                          chunkId,
                                         );
                                       }
                                     }

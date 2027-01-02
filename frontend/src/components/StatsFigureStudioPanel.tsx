@@ -13,6 +13,7 @@ import {
   Download,
   FilePlus2,
   FlaskConical,
+  History,
   Image as ImageIcon,
   Loader2,
   Play,
@@ -23,7 +24,9 @@ import {
   Trash2,
 } from 'lucide-react';
 import { generateBooktabsViaApiOrLocal } from '../apiMatrixR7';
+import { getAnalysisRun, listAnalysisRuns } from '../apiR8Integrity';
 import type { BooktabsExportResult, BooktabsTableSpec } from '../types/r7Matrix';
+import type { AnalysisRunRecord } from '../types/r8Integrity';
 import {
   SCIENTIFIC_UNIT_CHIPS,
   applyUnitChipToLabel,
@@ -44,6 +47,7 @@ export interface StatsFigureStudioPanelProps {
   projectId: string;
   papers?: Array<{ id: string; title: string }>;
   onSavedToPaper?: (paperId: string, figureLabel: string) => void;
+  onNotify?: (msg: string) => void;
   className?: string;
 }
 
@@ -147,6 +151,9 @@ interface StatTestResult {
   mae?: number | null;
   vif?: Array<number | null>;
   durbin_watson?: number | null;
+  residuals?: number[];
+  analysis_run_id?: string;
+  run_id?: string;
   report_snippet_en?: string;
   report_snippet_zh?: string;
   assumptions?: string[];
@@ -202,6 +209,8 @@ interface FitModelResult {
   assumptions?: string[];
   warnings?: string[];
   reproduce_python?: string;
+  analysis_run_id?: string;
+  run_id?: string;
 }
 
 interface PubFigureSpec {
@@ -926,20 +935,23 @@ const KpiCard: React.FC<{
       borderColor: 'var(--dl-border)',
     }}
   >
-    <div className="flex items-center justify-between gap-2">
-      <span className="text-[12px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
-        {label}
-      </span>
-      {badge}
-    </div>
     <div
-      className={`mt-1 font-semibold leading-tight tabular-nums ${
-        value.length > 14 ? 'text-[13.5px] break-words' : 'text-[16px] truncate'
-      }`}
-      style={{ color: 'var(--dl-text)' }}
-      title={value}
+      className="text-[11.5px] leading-snug whitespace-normal break-words"
+      style={{ color: 'var(--dl-text-muted)' }}
     >
-      {value}
+      {label}
+    </div>
+    <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5 min-w-0">
+      <div
+        className={`font-semibold leading-tight tabular-nums min-w-0 ${
+          value.length > 14 ? 'text-[13.5px] break-words' : 'text-[15.5px] truncate'
+        }`}
+        style={{ color: 'var(--dl-text)' }}
+        title={value}
+      >
+        {value}
+      </div>
+      {badge && <span className="shrink-0">{badge}</span>}
     </div>
     {sub && (
       <div className="mt-0.5 text-[11.5px] tabular-nums truncate" style={{ color: 'var(--dl-text-secondary)' }}>
@@ -1155,10 +1167,33 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
   projectId,
   papers = [],
   onSavedToPaper,
+  onNotify,
   className = '',
 }) => {
   const [activeTab, setActiveTab] = useState<StudioTab>('stats');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [datasetLabel, setDatasetLabel] = useState('');
+  const [lastAnalysisRunId, setLastAnalysisRunId] = useState<string | null>(null);
+  const [savedRuns, setSavedRuns] = useState<AnalysisRunRecord[]>([]);
+  const [savedRunsAvailable, setSavedRunsAvailable] = useState(false);
+  const [savedRunsLoading, setSavedRunsLoading] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [selectedRunId, setSelectedRunId] = useState('');
+
+  const refreshSavedRuns = useCallback(async () => {
+    setSavedRunsLoading(true);
+    try {
+      const res = await listAnalysisRuns(projectId, { limit: 30 });
+      setSavedRunsAvailable(res.available);
+      setSavedRuns(res.runs);
+    } finally {
+      setSavedRunsLoading(false);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    void refreshSavedRuns();
+  }, [refreshSavedRuns]);
 
   const handleCopy = useCallback(async (key: string, value: string) => {
     const ok = await copyText(value);
@@ -1193,8 +1228,11 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
   const [lastStatParsed, setLastStatParsed] = useState<{
     testType: StatTestType;
     groups?: Array<{ label: string; values: number[] }>;
+    mu?: number;
     x?: number[];
     y?: number[];
+    olsX?: number[][];
+    featureNames?: string[];
   } | null>(null);
 
   const loadStatDemo = useCallback((target: StatTestType) => {
@@ -1260,7 +1298,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
         if (!Number.isFinite(mu)) throw new Error('理论均值 μ₀ 必须为有限数值');
         data = { a, mu };
         options.mu = mu;
-        parsedSnap = { testType, groups: [{ label: groupALabel.trim() || 'Sample', values: a }] };
+        parsedSnap = { testType, groups: [{ label: groupALabel.trim() || 'Sample', values: a }], mu };
       } else if (testType === 'anova_one_way' || testType === 'kruskal_wallis') {
         const parsedGroups = multiGroups.map((g, idx) => ({
           label: g.label.trim() || `G${idx + 1}`,
@@ -1295,7 +1333,13 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
           .filter(Boolean);
         data = { X, y };
         if (names.length === X[0].length) options.feature_names = names;
-        parsedSnap = { testType, x: X.map((row) => row[0]), y };
+        parsedSnap = {
+          testType,
+          x: X.map((row) => row[0]),
+          y,
+          olsX: X,
+          featureNames: names.length === X[0].length ? names : undefined,
+        };
       }
     } catch (err) {
       setStatError(err instanceof Error ? err.message : String(err));
@@ -1306,13 +1350,17 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
     try {
       const resp = await postJson<StatTestResult & { result?: StatTestResult }>('/api/stats/run', {
         project_id: projectId,
+        dataset_label: datasetLabel.trim() || undefined,
         test_type: meta.apiTestType,
         data,
         options,
       });
       const unwrapped = (resp && typeof resp === 'object' && resp.result ? resp.result : resp) as StatTestResult;
+      const runId = resp.analysis_run_id || resp.run_id || unwrapped.analysis_run_id || unwrapped.run_id || null;
       setStatResult(unwrapped);
       setLastStatParsed(parsedSnap);
+      setLastAnalysisRunId(runId);
+      if (runId || savedRunsAvailable) void refreshSavedRuns();
     } catch (err) {
       setStatError(`统计计算失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -1331,6 +1379,9 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
     olsYInput,
     olsFeaturesInput,
     projectId,
+    datasetLabel,
+    savedRunsAvailable,
+    refreshSavedRuns,
   ]);
 
   const statSummaryCards = useMemo(() => {
@@ -1544,20 +1595,24 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
     try {
       const resp = await postJson<FitModelResult & { result?: FitModelResult }>('/api/stats/fit', {
         project_id: projectId,
+        dataset_label: datasetLabel.trim() || undefined,
         model_type: fitModel,
         x,
         y,
         options,
       });
       const unwrapped = (resp && typeof resp === 'object' && resp.result ? resp.result : resp) as FitModelResult;
+      const runId = resp.analysis_run_id || resp.run_id || unwrapped.analysis_run_id || unwrapped.run_id || null;
       setFitResult(unwrapped);
       setLastFitInput({ model: fitModel, x, y, spectrumKind });
+      setLastAnalysisRunId(runId);
+      if (runId || savedRunsAvailable) void refreshSavedRuns();
     } catch (err) {
       setFitError(`模型拟合失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setFitLoading(false);
     }
-  }, [fitXyInput, fitModel, langmuirC0, tempUnit, spectrumKind, peakShape, baselineMode, prominenceInput, nPeaksInput, wavelengthNm, scherrerK, projectId]);
+  }, [fitXyInput, fitModel, langmuirC0, tempUnit, spectrumKind, peakShape, baselineMode, prominenceInput, nPeaksInput, wavelengthNm, scherrerK, projectId, datasetLabel, savedRunsAvailable, refreshSavedRuns]);
 
   // -------------------------------------------------------------------------
   // Tab 3: 300 DPI Publication Figure Studio State
@@ -1664,12 +1719,176 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
     [figPreset, figPalette, renderFigureSpec],
   );
 
-  // Seamless cross-tab handoff: Statistics -> Figure Studio
+  const isContingencyTest =
+    testType === 'chi2_independence' ||
+    testType === 'fisher_exact_2x2' ||
+    statResult?.test === 'chi2_independence' ||
+    statResult?.test === 'fisher_exact_2x2';
+
+  const handleLoadSavedRun = useCallback(
+    async (runId: string) => {
+      setSelectedRunId(runId);
+      if (!runId) return;
+      const local = savedRuns.find((r) => r.id === runId) || null;
+      const fetched = await getAnalysisRun(projectId, runId);
+      const record = fetched.run || local;
+      if (!record) {
+        onNotify?.('未找到对应的已保存分析记录');
+        return;
+      }
+      if (record.dataset_label) setDatasetLabel(record.dataset_label);
+      setLastAnalysisRunId(record.id);
+
+      const inputData = record.data || record.inputs || {};
+      const opts = record.options || {};
+      const resultObj = record.result ? { ...record.result } : null;
+      if (resultObj && record.reproduce_python && !resultObj.reproduce_python) {
+        resultObj.reproduce_python = record.reproduce_python;
+      }
+
+      if (record.kind === 'curve_fit' || record.model_type) {
+        const modelKey = (record.model_type || record.method || 'pseudo_first_order') as FitModelType;
+        setFitModel(modelKey);
+        const xs = Array.isArray(inputData.x) ? inputData.x.map(Number) : [];
+        const ys = Array.isArray(inputData.y) ? inputData.y.map(Number) : [];
+        if (xs.length > 0 && xs.length === ys.length) {
+          setFitXyInput(xs.map((xv, i) => `${xv}\t${ys[i]}`).join('\n'));
+          setLastFitInput({ model: modelKey, x: xs, y: ys, spectrumKind });
+        }
+        if (resultObj) setFitResult(resultObj as unknown as FitModelResult);
+        setActiveTab('fit');
+        onNotify?.(`已载入拟合记录：${record.dataset_label || modelKey}`);
+        return;
+      }
+
+      // Restore stats test record
+      const rawTest = String(record.test_type || record.method || resultObj?.test || '');
+      const matchedOpt = STAT_TEST_OPTIONS.find(
+        (o) => o.value === rawTest || o.apiTestType === rawTest,
+      );
+      const nextTest = matchedOpt?.value || testType;
+      setTestType(nextTest);
+
+      const nextParsed: {
+        testType: StatTestType;
+        groups?: Array<{ label: string; values: number[] }>;
+        mu?: number;
+        x?: number[];
+        y?: number[];
+        olsX?: number[][];
+        featureNames?: string[];
+      } = { testType: nextTest };
+
+      if (Array.isArray(inputData.a)) {
+        const aVals = inputData.a.map(Number).filter(Number.isFinite);
+        setGroupAInput(aVals.join(', '));
+        if (Array.isArray(inputData.b)) {
+          const bVals = inputData.b.map(Number).filter(Number.isFinite);
+          setGroupBInput(bVals.join(', '));
+          nextParsed.groups = [
+            { label: groupALabel || 'Group A', values: aVals },
+            { label: groupBLabel || 'Group B', values: bVals },
+          ];
+        } else {
+          const mu = typeof inputData.mu === 'number' ? inputData.mu : typeof opts.mu === 'number' ? opts.mu : Number(oneSampleMu);
+          if (Number.isFinite(mu)) {
+            setOneSampleMu(String(mu));
+            nextParsed.mu = mu;
+          }
+          nextParsed.groups = [{ label: groupALabel || 'Sample', values: aVals }];
+        }
+      } else if (Array.isArray(inputData.groups)) {
+        const rawGroups = inputData.groups as unknown[];
+        const built = rawGroups.map((g, idx) => {
+          const vals = Array.isArray(g) ? g.map(Number).filter(Number.isFinite) : [];
+          return { label: `G${idx + 1}`, values: vals };
+        });
+        setMultiGroups(built.map((g) => ({ label: g.label, values: g.values.join(', ') })));
+        nextParsed.groups = built;
+      } else if (Array.isArray(inputData.X) && Array.isArray(inputData.y)) {
+        const mat = (inputData.X as unknown[]).map((row) =>
+          Array.isArray(row) ? row.map(Number) : [Number(row)],
+        );
+        const yVals = (inputData.y as unknown[]).map(Number);
+        setOlsXInput(mat.map((row) => row.join(', ')).join('\n'));
+        setOlsYInput(yVals.join(', '));
+        if (Array.isArray(opts.feature_names)) {
+          const names = opts.feature_names.map(String);
+          setOlsFeaturesInput(names.join(', '));
+          nextParsed.featureNames = names;
+        }
+        nextParsed.olsX = mat;
+        nextParsed.x = mat.map((row) => row[0]);
+        nextParsed.y = yVals;
+      } else if (Array.isArray(inputData.x) && Array.isArray(inputData.y)) {
+        const xs = inputData.x.map(Number);
+        const ys = inputData.y.map(Number);
+        setGroupAInput(xs.join(', '));
+        setGroupBInput(ys.join(', '));
+        nextParsed.x = xs;
+        nextParsed.y = ys;
+      } else if (Array.isArray(inputData.observed) || Array.isArray(inputData.table)) {
+        const mat = ((inputData.observed || inputData.table) as unknown[][])
+          .map((row) => row.join(', '))
+          .join('\n');
+        setContingencyInput(mat);
+      }
+
+      if (resultObj) setStatResult(resultObj as unknown as StatTestResult);
+      setLastStatParsed(nextParsed);
+      setActiveTab('stats');
+      onNotify?.(`已载入统计记录：${record.dataset_label || matchedOpt?.label || rawTest}`);
+    },
+    [savedRuns, projectId, onNotify, spectrumKind, testType, groupALabel, groupBLabel, oneSampleMu],
+  );
+
+  // Seamless cross-tab handoff: Statistics -> Figure Studio (STRICTLY NO demo fallback!)
   const sendStatToFigure = useCallback(() => {
     if (!statResult || !lastStatParsed) return;
+    setStatError(null);
+
+    if (
+      lastStatParsed.testType === 'chi2_independence' ||
+      lastStatParsed.testType === 'fisher_exact_2x2' ||
+      statResult.test === 'chi2_independence' ||
+      statResult.test === 'fisher_exact_2x2'
+    ) {
+      setStatError('当前检验类型（列联表）暂不支持自动转图，避免失真。');
+      return;
+    }
+
     let spec: PubFigureSpec;
 
-    if (lastStatParsed.groups && lastStatParsed.groups.length >= 2) {
+    if (lastStatParsed.testType === 'ttest_one_sample' && lastStatParsed.groups && lastStatParsed.groups.length === 1) {
+      const grp = lastStatParsed.groups[0];
+      const mu =
+        typeof lastStatParsed.mu === 'number' && Number.isFinite(lastStatParsed.mu)
+          ? lastStatParsed.mu
+          : Number(oneSampleMu);
+      if (!grp.values.length || !Number.isFinite(mu)) {
+        setStatError('单样本数据或参考均值 μ₀ 缺失，无法生成真实样本图。');
+        return;
+      }
+      const xs = grp.values.map((_, i) => i + 1);
+      const fitX = xs.length > 1 ? [1, xs.length] : [0.5, 1.5];
+      spec = {
+        figure_type: 'scatter_fit',
+        preset: figPreset,
+        palette: figPalette,
+        x_label: `${grp.label} (Sample Index, n = ${grp.values.length})`,
+        y_label: 'Observed value',
+        title: `One-sample t-test vs μ₀ = ${mu}`,
+        show_title: true,
+        data: {
+          x: xs,
+          y: grp.values,
+          fit_x: fitX,
+          fit_y: [mu, mu],
+          params: { mu0: mu },
+          annotation: `ref μ₀ = ${formatNum(mu, 4)}, p = ${formatP(statResult.p)}`,
+        },
+      };
+    } else if (lastStatParsed.groups && lastStatParsed.groups.length >= 2) {
       const pVal =
         statResult.test === 'independent_samples'
           ? (String(statResult.recommended).toLowerCase() === 'student' ? statResult.student?.p : statResult.welch?.p)
@@ -1696,6 +1915,54 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
           stat_annotations: annotations,
         },
       };
+    } else if (
+      (lastStatParsed.testType === 'ols_regression' || statResult.test === 'ols') &&
+      lastStatParsed.olsX &&
+      lastStatParsed.y &&
+      lastStatParsed.olsX.length === lastStatParsed.y.length &&
+      lastStatParsed.y.length >= 3 &&
+      (lastStatParsed.olsX[0]?.length ?? 0) > 1
+    ) {
+      // Multivariate OLS: plot Observed y vs Predicted ŷ with y=x identity reference line and REAL R²
+      const obsY = lastStatParsed.y;
+      let predY: number[] | null = null;
+      if (Array.isArray(statResult.residuals) && statResult.residuals.length === obsY.length) {
+        predY = obsY.map((val, i) => val - statResult.residuals![i]);
+      } else if (Array.isArray(statResult.coefficients) && lastStatParsed.olsX) {
+        const coefs = statResult.coefficients;
+        const hasIntercept = coefs.length === (lastStatParsed.olsX[0]?.length ?? 0) + 1;
+        predY = lastStatParsed.olsX.map((row) => {
+          let sum = hasIntercept ? coefs[0].coef : 0;
+          const offset = hasIntercept ? 1 : 0;
+          for (let j = 0; j < row.length; j++) {
+            sum += row[j] * (coefs[j + offset]?.coef ?? 0);
+          }
+          return sum;
+        });
+      }
+      if (!predY || predY.some((v) => !Number.isFinite(v))) {
+        setStatError('多元回归结果缺少预测值与残差，无法绘制实测 vs 预测图。');
+        return;
+      }
+      const combined = [...obsY, ...predY];
+      const lo = Math.min(...combined);
+      const hi = Math.max(...combined);
+      spec = {
+        figure_type: 'scatter_fit',
+        preset: figPreset,
+        palette: figPalette,
+        x_label: 'Observed y',
+        y_label: 'Predicted ŷ (Multivariate OLS)',
+        data: {
+          x: obsY,
+          y: predY,
+          fit_x: [lo, hi],
+          fit_y: [lo, hi],
+          r2: typeof statResult.r2 === 'number' ? statResult.r2 : undefined,
+          params: { slope: 1, intercept: 0 },
+          annotation: `y = x ref (${lastStatParsed.olsX[0].length} features)`,
+        },
+      };
     } else if (lastStatParsed.x && lastStatParsed.y && lastStatParsed.x.length >= 3) {
       const xs = lastStatParsed.x;
       const ys = lastStatParsed.y;
@@ -1719,8 +1986,11 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
         figure_type: 'scatter_fit',
         preset: figPreset,
         palette: figPalette,
-        x_label: groupALabel || 'X',
-        y_label: groupBLabel || 'Y',
+        x_label:
+          lastStatParsed.testType === 'ols_regression'
+            ? lastStatParsed.featureNames?.[0] || 'X1'
+            : groupALabel || 'X',
+        y_label: lastStatParsed.testType === 'ols_regression' ? 'y' : groupBLabel || 'Y',
         data: {
           x: xs,
           y: ys,
@@ -1731,7 +2001,8 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
         },
       };
     } else {
-      spec = buildDemoFigureSpec('group_comparison', figPreset, figPalette);
+      setStatError('当前检验结果缺少可用于无损绘图的真实数据，已阻止使用示例数据替代。');
+      return;
     }
 
     setFigType(spec.figure_type);
@@ -1741,7 +2012,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
     setFigSourceLabel(`来自假设检验（${statResult.test || testType}）`);
     setActiveTab('figure');
     void renderFigureSpec(spec);
-  }, [statResult, lastStatParsed, figPreset, figPalette, figErrorBar, groupALabel, groupBLabel, testType, renderFigureSpec]);
+  }, [statResult, lastStatParsed, oneSampleMu, figPreset, figPalette, figErrorBar, groupALabel, groupBLabel, testType, renderFigureSpec]);
 
   // Seamless cross-tab handoff: Fitting -> Figure Studio
   const sendFitToFigure = useCallback(() => {
@@ -1903,6 +2174,8 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
         paper_id: targetPaperId,
         spec,
         label,
+        ...(lastAnalysisRunId ? { analysis_run_id: lastAnalysisRunId } : {}),
+        ...(datasetLabel.trim() ? { dataset_label: datasetLabel.trim() } : {}),
       });
       if (resp.ok === false) {
         throw new Error(resp.error || '写入论文工坊失败');
@@ -1920,7 +2193,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
     } finally {
       setSavingToPaper(false);
     }
-  }, [targetPaperId, assembleFigureSpec, paperFigureLabel, figType, projectId, onSavedToPaper]);
+  }, [targetPaperId, assembleFigureSpec, paperFigureLabel, figType, projectId, onSavedToPaper, lastAnalysisRunId, datasetLabel]);
 
   const activeStatMeta = STAT_TEST_OPTIONS.find((o) => o.value === testType)!;
   const activeFitMeta = FIT_MODEL_OPTIONS.find((m) => m.value === fitModel)!;
@@ -1996,6 +2269,117 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
           ]}
         />
       </header>
+
+      {/* Compact Saved Analysis Runs Strip (gracefully degrades when backend endpoint is not yet enabled) */}
+      <div
+        className="px-4 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-[12px]"
+        style={{ backgroundColor: 'var(--dl-subtle)', borderColor: 'var(--dl-border-soft)' }}
+      >
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => setHistoryOpen((v) => !v)}
+            className="dl-interactive inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium"
+            style={{
+              backgroundColor: 'var(--dl-card)',
+              borderColor: 'var(--dl-border)',
+              color: 'var(--dl-text)',
+            }}
+          >
+            <History className="h-3.5 w-3.5 shrink-0" />
+            <span>已保存分析记录</span>
+            <Badge variant="neutral" size="sm" mono>
+              {savedRuns.length}
+            </Badge>
+            {historyOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+          </button>
+
+          {savedRuns.length > 0 && (
+            <select
+              aria-label="载入已保存分析记录"
+              value={selectedRunId}
+              onChange={(e) => void handleLoadSavedRun(e.target.value)}
+              className="rounded-md border px-2 py-1 text-[12px] max-w-[260px] outline-none"
+              style={{
+                backgroundColor: 'var(--dl-card)',
+                borderColor: 'var(--dl-border)',
+                color: 'var(--dl-text)',
+              }}
+            >
+              <option value="">快速载入历史记录…</option>
+              {savedRuns.map((run) => (
+                <option key={run.id} value={run.id}>
+                  {(run.dataset_label || run.title || run.test_type || run.model_type || run.id).slice(0, 38)}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {lastAnalysisRunId && (
+            <span className="font-mono text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+              当前血缘 ID: {lastAnalysisRunId.slice(0, 12)}
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void refreshSavedRuns()}
+          disabled={savedRunsLoading}
+          className="dl-interactive inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11.5px]"
+          style={{
+            backgroundColor: 'var(--dl-card)',
+            borderColor: 'var(--dl-border)',
+            color: 'var(--dl-text-secondary)',
+          }}
+        >
+          <RefreshCw className={`h-3 w-3 ${savedRunsLoading ? 'animate-spin' : ''}`} />
+          <span>刷新记录</span>
+        </button>
+      </div>
+
+      {historyOpen && (
+        <div
+          className="px-4 py-2.5 border-b space-y-1.5 text-[12px]"
+          style={{ backgroundColor: 'var(--dl-bg)', borderColor: 'var(--dl-border-soft)' }}
+        >
+          {!savedRunsAvailable ? (
+            <div style={{ color: 'var(--dl-text-muted)' }}>
+              当前后端暂未启用分析记录持久化接口（<span className="font-mono">/api/projects/&#123;pid&#125;/analysis-runs</span>）。
+            </div>
+          ) : savedRuns.length === 0 ? (
+            <div style={{ color: 'var(--dl-text-muted)' }}>
+              当前项目暂无已保存的统计/拟合记录；运行检验或拟合后会自动归档。
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto">
+              {savedRuns.map((run) => (
+                <button
+                  key={run.id}
+                  type="button"
+                  onClick={() => void handleLoadSavedRun(run.id)}
+                  className="dl-interactive text-left rounded-lg border px-2.5 py-1.5 flex items-center justify-between gap-2"
+                  style={{
+                    backgroundColor: selectedRunId === run.id ? 'var(--dl-sel)' : 'var(--dl-card)',
+                    borderColor: selectedRunId === run.id ? 'var(--dl-border-strong)' : 'var(--dl-border)',
+                    color: 'var(--dl-text)',
+                  }}
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium truncate">
+                      {run.dataset_label || run.title || run.test_type || run.model_type || '分析记录'}
+                    </div>
+                    <div className="font-mono text-[11.5px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                      {run.test_type || run.model_type || run.kind}
+                    </div>
+                  </div>
+                  <Badge variant="neutral" size="sm">载入</Badge>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Body Content */}
       <div className="p-4">
@@ -2305,6 +2689,29 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                 </div>
               )}
 
+              <div className="space-y-1">
+                <label
+                  htmlFor="sf-dataset-label"
+                  className="block text-[12px] font-medium"
+                  style={{ color: 'var(--dl-text-secondary)' }}
+                >
+                  数据来源标签（可选，写入分析历史血缘）
+                </label>
+                <input
+                  id="sf-dataset-label"
+                  type="text"
+                  value={datasetLabel}
+                  onChange={(e) => setDatasetLabel(e.target.value)}
+                  placeholder="例如：batch3_kinetics_raw.csv"
+                  className="w-full rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none"
+                  style={{
+                    backgroundColor: 'var(--dl-bg)',
+                    borderColor: 'var(--dl-border)',
+                    color: 'var(--dl-text)',
+                  }}
+                />
+              </div>
+
               {/* Actions */}
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
@@ -2352,7 +2759,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                   <EmptyState
                     icon={<BarChart3 className="h-6 w-6" />}
                     title="等待运行统计检验"
-                    description="粘贴实验观测值或点击「载入催化对照示例数据」，运行后将输出精确 p 值、效应量、前置假设诊断及可直接引用的 Nature/ACS 中英统计表述。"
+                    description="粘贴实验观测值或点击「载入催化对照示例数据」，运行后将输出精确 p 值、效应量、前置假设诊断及可供核对的中英统计参考表述。"
                   />
                 </div>
               )}
@@ -2367,7 +2774,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                       sub={statSummaryCards.statSub || undefined}
                     />
                     <KpiCard
-                      label="精确 p 值（双侧）"
+                      label="精确 p 值 (双侧)"
                       value={`p = ${formatP(statSummaryCards.pVal)}`}
                       badge={
                         <Badge variant={statSummaryCards.star.variant} size="sm">
@@ -2396,7 +2803,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <span className="text-[12.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
-                            Nature / ACS 可直接引用表述
+                            统计结果参考表述（请结合实验设计核对）
                           </span>
                           <div
                             className="inline-flex rounded-md border p-0.5 text-[11.5px]"
@@ -2426,36 +2833,44 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                             </button>
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleCopy(
-                                'stat-snippet',
-                                (snippetLang === 'zh' ? statResult.report_snippet_zh : statResult.report_snippet_en) || '',
-                              )
-                            }
-                            className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[12px] font-medium"
-                            style={{
-                              borderColor: 'var(--dl-border)',
-                              backgroundColor: 'var(--dl-bg)',
-                              color: 'var(--dl-text-secondary)',
-                            }}
-                          >
-                            {copiedKey === 'stat-snippet' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                            {copiedKey === 'stat-snippet' ? '已复制' : '复制表述'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={sendStatToFigure}
-                            className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium"
-                            style={{
-                              backgroundColor: 'var(--dl-accent)',
-                              color: 'var(--dl-accent-fg)',
-                            }}
-                          >
-                            转入期刊出图 <ArrowRight className="h-3.5 w-3.5" />
-                          </button>
+                        <div className="flex flex-col items-end gap-1">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopy(
+                                  'stat-snippet',
+                                  (snippetLang === 'zh' ? statResult.report_snippet_zh : statResult.report_snippet_en) || '',
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[12px] font-medium"
+                              style={{
+                                borderColor: 'var(--dl-border)',
+                                backgroundColor: 'var(--dl-bg)',
+                                color: 'var(--dl-text-secondary)',
+                              }}
+                            >
+                              {copiedKey === 'stat-snippet' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                              {copiedKey === 'stat-snippet' ? '已复制' : '复制表述'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isContingencyTest}
+                              onClick={sendStatToFigure}
+                              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium disabled:opacity-45 disabled:cursor-not-allowed"
+                              style={{
+                                backgroundColor: 'var(--dl-accent)',
+                                color: 'var(--dl-accent-fg)',
+                              }}
+                            >
+                              转入期刊出图 <ArrowRight className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                          {isContingencyTest && (
+                            <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                              当前检验类型（列联表）暂不支持自动转图，避免失真
+                            </span>
+                          )}
                         </div>
                       </div>
                       <p className="text-[13px] leading-relaxed select-text tabular-nums" style={{ color: 'var(--dl-text-secondary)' }}>
@@ -3531,7 +3946,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                 )}
 
                 {saveSuccess && (
-                  <StatusBanner variant="success" title="已写入论文工坊（绑定 CSV 真相源）" onDismiss={() => setSaveSuccess(null)}>
+                  <StatusBanner variant="success" title="已写入论文工坊（绑定源数据快照 (CSV)）" onDismiss={() => setSaveSuccess(null)}>
                     <span>
                       标签 <code className="font-mono">{saveSuccess.label}</code>
                       {saveSuccess.path ? ` · 文件：${saveSuccess.path}` : ''}
@@ -3742,7 +4157,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                   }}
                 >
                   {savingToPaper ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FilePlus2 className="h-3.5 w-3.5" />}
-                  插入论文工坊（绑定 CSV 真相）
+                  插入论文工坊（绑定源数据快照 (CSV)）
                 </button>
               </div>
             </div>

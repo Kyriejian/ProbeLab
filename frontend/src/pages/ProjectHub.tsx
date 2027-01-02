@@ -43,6 +43,7 @@ import {
 import { api } from '../api';
 import { promoteKnowledgeCardToCrystal } from '../apiMatrixR7';
 import { ProjectArchiveControls } from '../components/ProjectArchiveControls';
+import { StaleLineageBadge } from '../components/StaleLineageBadge';
 import {
   EmptyState,
   FilterBar,
@@ -608,10 +609,10 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
       setPipeline(res.pipeline);
       await loadKnowledgeCards();
       onShowToast(
-        `知识代谢同步完成：新增 ${res.stats.created} 张、刷新 ${res.stats.updated} 张卡片（已写入 knowledge_metabolism.md）`,
+        `项目资产汇总完成：新增 ${res.stats.created} 张、刷新 ${res.stats.updated} 张记录`,
       );
     } catch (err: any) {
-      onShowToast(err.message || '知识代谢同步失败');
+      onShowToast(err.message || '项目资产汇总失败');
     } finally {
       setMetabolizing(false);
     }
@@ -628,7 +629,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
           `智能提炼完成${res.stats.model ? `（${res.stats.model}）` : ''}：新增 ${res.stats.new_syntheses || 0} 条高阶综合结论，归档 ${(res.stats.superseded_ids || []).length} 条冗余卡片`,
         );
       } else {
-        onShowToast(res.stats.note || `已完成确定性代谢同步（新增 ${res.stats.created} 张）`);
+        onShowToast(res.stats.note || `已完成确定性资产汇总（新增 ${res.stats.created} 张）`);
       }
     } catch (err: any) {
       onShowToast(err.message || '智能提炼失败');
@@ -1032,7 +1033,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
             style={{ color: 'var(--dl-text)' }}
           >
             <RefreshCw className={`h-3.5 w-3.5 opacity-75 ${metabolizing ? 'animate-spin' : ''}`} />
-            <span>代谢同步全部资产</span>
+            <span>汇总项目资产</span>
           </button>
           <a
             role="menuitem"
@@ -1068,7 +1069,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
     return (
       <div className="h-full w-full flex items-center justify-center gap-2 text-[14px]" style={{ color: 'var(--dl-text-muted)' }}>
         <Loader2 className="h-4 w-4 animate-spin" />
-        <span>正在加载项目科研管道与持续知识代谢库…</span>
+        <span>正在加载项目科研流程与项目知识记录…</span>
       </div>
     );
   }
@@ -1711,7 +1712,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
               </SettingsGroup>
 
               <SettingsGroup
-                title="知识代谢与跨会话记忆注入"
+                title="项目知识记录与跨会话记忆注入"
                 description="仅注入人工已确认的结论与活跃卡片，待审候选与已驳回记录自动隔离。"
               >
                 <SettingsRow
@@ -1726,7 +1727,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                   }
                 />
                 <SettingsRow
-                  title="代谢同步全部项目资产"
+                  title="汇总项目资产"
                   description={`上次同步：${formatTs(pipeline.last_metabolized_at)}`}
                   control={
                     <button
@@ -1810,6 +1811,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
           /* ===================== TAB 2: DEDICATED KNOWLEDGE & EVIDENCE LEDGER ===================== */
           <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5">
             <div className="max-w-[1240px] mx-auto space-y-4 pb-10 min-w-0">
+              <StaleLineageBadge projectId={effectivePid} />
               <section ref={knowledgeSectionRef} className="space-y-3.5">
                 {/* Prominent restrained pending-candidate callout strip when candidates await human review */}
                 {(summary?.candidate_total ?? 0) > 0 && knowledgeFilter !== 'candidate' && (
@@ -2098,7 +2100,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     ? '运行脚本计算、图件解析、头脑风暴或智能提炼后，新抽取的候选结论会出现在这里等待人工确认或驳回。'
                     : knowledgeFilter === 'rejected'
                       ? '被人工驳回的候选结论会留存审计记录，不会再被自动重新采集复活或注入下一轮提示词。'
-                      : '可通过「更多 → 代谢同步全部资产」汇集记录，或在核验后手动沉淀知识卡片。'
+                      : '可通过「更多 → 汇总项目资产」汇集记录，或在核验后手动记录知识卡片。'
                 }
                 action={
                   knowledgeFilter !== 'archived' && knowledgeFilter !== 'rejected' && !pinnedOnly ? (
@@ -2107,7 +2109,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                       onClick={() => void handleMetabolize()}
                       className="dl-btn dl-btn-primary dl-btn-sm"
                     >
-                      <RefreshCw className="h-3.5 w-3.5" /> 立即代谢同步
+                      <RefreshCw className="h-3.5 w-3.5" /> 立即汇总资产
                     </button>
                   ) : undefined
                 }

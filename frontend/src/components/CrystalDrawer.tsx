@@ -363,6 +363,11 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
     };
   }, [counts, items]);
 
+  const editingCrystal = useMemo(
+    () => (editingId ? items.find((row) => row.id === editingId) || null : null),
+    [editingId, items],
+  );
+
   const openCreateForm = () => {
     if (formOpen && !editingId) {
       setFormOpen(false);
@@ -749,6 +754,12 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
                 </button>
               </div>
 
+              {editingCrystal?.status === 'verified' && (
+                <StatusBanner appearance="inline" variant="warning">
+                  修改标题、正文、来源或证据摘录后，系统将自动撤销当前核验状态并退回候选态，需重新人工核验。
+                </StatusBanner>
+              )}
+
               <input
                 aria-label="结晶标题"
                 value={form.title}
@@ -895,6 +906,18 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
             const autoRecallEnabled = item.status === 'verified' && item.auto_recall;
             const highlighted = highlightId === item.id;
             const updatedStr = formatUpdatedAt(item.updated_at);
+            const integrityMeta = item as ResearchCrystal & {
+              content_sha256?: string;
+              verification_invalidated_reason?: string;
+            };
+            const shaShort =
+              typeof integrityMeta.content_sha256 === 'string' && integrityMeta.content_sha256.trim()
+                ? integrityMeta.content_sha256.trim().slice(0, 8)
+                : '';
+            const invalidatedReason =
+              typeof integrityMeta.verification_invalidated_reason === 'string'
+                ? integrityMeta.verification_invalidated_reason.trim()
+                : '';
 
             return (
               <article
@@ -1025,6 +1048,19 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
                   </blockquote>
                 )}
 
+                {invalidatedReason && (
+                  <div
+                    className="rounded-md border px-2.5 py-1.5 text-[11.5px] leading-snug"
+                    style={{
+                      borderColor: 'var(--dl-status-warn-border)',
+                      backgroundColor: 'var(--dl-status-warn-bg)',
+                      color: 'var(--dl-status-warn)',
+                    }}
+                  >
+                    核验已自动失效：{invalidatedReason}
+                  </div>
+                )}
+
                 {/* Provenance & tags */}
                 <div
                   className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px]"
@@ -1034,6 +1070,18 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
                     来源类别：{SOURCE_KIND_LABEL_MAP.get(item.source_kind) || item.source_kind}
                   </span>
                   {item.source_label && <span className="truncate">溯源：{item.source_label}</span>}
+                  {shaShort && (
+                    <span
+                      className="font-mono rounded px-1.5 py-0.5"
+                      title={integrityMeta.content_sha256}
+                      style={{
+                        backgroundColor: 'var(--dl-code-inline-bg)',
+                        color: 'var(--dl-text-secondary)',
+                      }}
+                    >
+                      SHA {shaShort}
+                    </span>
+                  )}
                   {item.usage_count > 0 && (
                     <span className="dl-tabular">已召回 {item.usage_count} 次</span>
                   )}
