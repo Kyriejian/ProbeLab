@@ -4,9 +4,12 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 import json
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -124,8 +127,8 @@ class EventBus:
                         running_loop.call_soon(state.task.cancel)
                     elif not task_loop.is_closed():
                         task_loop.call_soon_threadsafe(state.task.cancel)
-                except Exception:
-                    pass
+                except RuntimeError as exc:
+                    logger.debug("Skipping SSE task cancel scheduling for %s: %s", conversation_id, exc)
         return True
 
     def cancel_all_runs(self) -> int:

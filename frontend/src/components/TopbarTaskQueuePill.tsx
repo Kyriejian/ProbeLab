@@ -20,6 +20,8 @@ function statusText(status: BackgroundJobItem['status']): string {
       return '排队中';
     case 'running':
       return '运行中';
+    case 'interrupted':
+      return '已中断';
     case 'cancelling':
       return '正在取消';
     case 'cancelled':
@@ -282,7 +284,7 @@ export const TopbarTaskQueuePill: React.FC<TopbarTaskQueuePillProps> = ({
             </div>
           )}
 
-          {/* Inline two-step Kill Switch (never uses window.confirm) */}
+          {/* Inline two-step Kill Switch (never uses native confirm dialog) */}
           <div className="pt-2 border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
             {confirmKill ? (
               <div

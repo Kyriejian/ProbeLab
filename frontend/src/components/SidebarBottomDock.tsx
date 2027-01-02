@@ -117,17 +117,17 @@ export const SidebarBottomDock: React.FC<SidebarBottomDockProps> = ({
           <span style={{ color: 'var(--dl-text-muted)' }}>{measurementLabel}</span>
         </div>
         <div className="space-y-0.5 font-mono dl-tabular" style={{ color: 'var(--dl-text-secondary)' }}>
-          <div className="flex justify-between">
+          <div className="flex justify-between gap-2">
             <span>实测 Token</span>
             <span>{bucket.provider_tokens.toLocaleString()}</span>
           </div>
-          <div className="flex justify-between">
+          <div className="flex justify-between gap-2">
             <span>估算 Token</span>
             <span>{bucket.estimated_tokens.toLocaleString()}</span>
           </div>
-          <div className="flex justify-between">
+          <div className="flex justify-between gap-2">
             <span>估算费用</span>
-            <span>
+            <span className="text-right">
               {bucket.estimated_cost_usd !== null
                 ? `${formatUsdEstimate(bucket.estimated_cost_usd)}`
                 : '未知单价'}
@@ -508,7 +508,7 @@ export const SidebarBottomDock: React.FC<SidebarBottomDockProps> = ({
             {openMenu === 'context' && (
               <div
                 data-testid="sidebar-dock-context-popover"
-                className="dl-popover dl-pop-in absolute right-[-44px] bottom-[38px] z-50 w-[256px] max-w-[90vw] rounded-[12px] p-3 space-y-2.5 text-[12px]"
+                className="dl-popover dl-pop-in fixed left-[12px] bottom-[48px] z-[60] w-[272px] max-w-[calc(100vw-24px)] max-h-[calc(100vh-80px)] overflow-y-auto rounded-[12px] p-3 space-y-2.5 text-[12px]"
                 style={{
                   backgroundColor: 'var(--dl-elevated)',
                   borderColor: 'var(--dl-border)',

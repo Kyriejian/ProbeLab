@@ -1,6 +1,9 @@
 export type MatchMode = 'exact' | 'normalized' | 'token_approx' | 'page_only';
 
 export type ScreeningStage =
+  | 'identification'
+  | 'screening'
+  | 'eligibility'
   | 'identified'
   | 'screened'
   | 'included'
@@ -10,6 +13,7 @@ export type ScreeningStage =
 export type JobStatus =
   | 'queued'
   | 'running'
+  | 'interrupted'
   | 'cancelling'
   | 'cancelled'
   | 'completed'

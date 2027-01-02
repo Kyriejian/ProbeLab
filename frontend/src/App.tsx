@@ -75,6 +75,10 @@ import { ReferencePicker } from './components/ReferencePicker';
 import { ResearchStartCards } from './components/ResearchStartCards';
 import { SidebarBottomDock } from './components/SidebarBottomDock';
 import { TopbarBreadcrumb } from './components/TopbarBreadcrumb';
+import { TopbarTaskQueuePill } from './components/TopbarTaskQueuePill';
+import { useGlobalKeyboardFlow, type KeyboardFlowView } from './hooks/useGlobalKeyboardFlow';
+import type { EvidencePeekTarget as IntegrityEvidencePeekTarget } from './types/r8Integrity';
+import type { EvidencePeekTarget as PlatformEvidencePeekTarget } from './types/r8Platform';
 import {
   ErrorBoundary,
   IconButton,
@@ -152,6 +156,9 @@ const AgentDispatchSidebar = React.lazy(() =>
 const BackgroundWatch = React.lazy(() => import('./components/BackgroundWatch'));
 const CommandPalette = React.lazy(() =>
   import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })),
+);
+const EvidencePeekDrawer = React.lazy(() =>
+  import('./components/pdf/EvidencePeekDrawer').then((m) => ({ default: m.EvidencePeekDrawer })),
 );
 const CrystalDrawer = React.lazy(() =>
   import('./components/CrystalDrawer').then((m) => ({ default: m.CrystalDrawer })),
@@ -536,6 +543,17 @@ export default function App() {
   );
   const [sideChatOpen, setSideChatOpen] = useState(false);
   const [leadDrawerOpen, setLeadDrawerOpen] = useState(false);
+  const [evidencePeekTarget, setEvidencePeekTarget] = useState<PlatformEvidencePeekTarget | null>(null);
+  const [evidencePeekChunks, setEvidencePeekChunks] = useState<import('./types').LibraryChunk[]>([]);
+  const [evidencePeekLoading, setEvidencePeekLoading] = useState(false);
+  const [evidencePeekNotice, setEvidencePeekNotice] = useState('');
+  const paperDirtyRef = useRef(false);
+  const modKeyPrefix = useMemo(() => {
+    const isMac =
+      typeof navigator !== 'undefined' &&
+      /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
+    return isMac ? '⌘' : 'Ctrl+';
+  }, []);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [view, setView] = useState<AppView>('focused');
   const [commandOpen, setCommandOpen] = useState(false);
@@ -701,15 +719,62 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast((cur) => (cur?.msg === msg ? null : cur)), ms);
   }, []);
 
+  const closeRightDrawers = useCallback(() => {
+    setSideChatOpen(false);
+    setLeadDrawerOpen(false);
+    setSplitOpen(false);
+    setEvidencePeekTarget(null);
+  }, []);
+
+  const openSideChatDrawer = useCallback(() => {
+    setLeadDrawerOpen(false);
+    setSplitOpen(false);
+    setEvidencePeekTarget(null);
+    setSideChatOpen(true);
+  }, []);
+
+  const toggleSideChatDrawer = useCallback(() => {
+    setSideChatOpen((cur) => {
+      const next = !cur;
+      if (next) {
+        setLeadDrawerOpen(false);
+        setSplitOpen(false);
+        setEvidencePeekTarget(null);
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleLeadDrawer = useCallback(() => {
+    setLeadDrawerOpen((cur) => {
+      const next = !cur;
+      if (next) {
+        setSideChatOpen(false);
+        setSplitOpen(false);
+        setEvidencePeekTarget(null);
+      }
+      return next;
+    });
+  }, []);
+
+  const openEvidencePeekDrawer = useCallback((target: PlatformEvidencePeekTarget) => {
+    setSideChatOpen(false);
+    setLeadDrawerOpen(false);
+    setSplitOpen(false);
+    setEvidencePeekTarget(target);
+  }, []);
+
   const openSplitWorkbench = useCallback((tab: 'preview' | 'changes' | 'terminal', filePath?: string | null) => {
     if (typeof window !== 'undefined' && window.innerWidth < 1680) {
       if (window.innerWidth >= SIDEBAR_NARROW_BREAKPOINT && desktopSidebarPrefRef.current) {
         splitAutoHidSidebarRef.current = true;
       }
       setSidebarOpen(false);
-      setSideChatOpen(false);
-      setLeadDrawerOpen(false);
     }
+    // Enforce <= 2 column mutual exclusion across all right-side drawers
+    setSideChatOpen(false);
+    setLeadDrawerOpen(false);
+    setEvidencePeekTarget(null);
     setSplitTab(tab);
     if (filePath !== undefined) setSelectedFile(filePath);
     setSplitOpen(true);
@@ -867,11 +932,13 @@ export default function App() {
         setSidebarMode((m) => (m === 'research' ? 'dispatch' : 'research'));
       } else if (mod && e.altKey && !e.shiftKey && k === 'b') {
         e.preventDefault();
-        if (activeConv) setSplitOpen((v) => !v);
+        if (activeConv) {
+          if (splitOpen) setSplitOpen(false);
+          else openSplitWorkbench(splitTab);
+        }
       } else if (mod && e.altKey && !e.shiftKey && k === 's') {
         e.preventDefault();
-        setLeadDrawerOpen(false);
-        setSideChatOpen((v) => !v);
+        toggleSideChatDrawer();
       } else if (mod && !e.shiftKey && !e.altKey && k === 'j') {
         if (view === 'focused' || view === 'auto_discovery') {
           e.preventDefault();
@@ -901,7 +968,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeConv, view, splitOpen, splitTab, openSplitWorkbench, isNarrowViewport, sidebarOpen, setUserSidebarOpen, labsEnabled]);
+  }, [activeConv, view, splitOpen, splitTab, openSplitWorkbench, toggleSideChatDrawer, isNarrowViewport, sidebarOpen, setUserSidebarOpen, labsEnabled]);
 
   // Click outside composer/popover/conv menu closes popovers
   useEffect(() => {
@@ -1091,9 +1158,113 @@ export default function App() {
     setModeParams(defaults);
   }, [activeModeObj?.id]);
 
+  const confirmLeaveDirtyPaper = useCallback(async (nextView?: AppView): Promise<boolean> => {
+    if (view !== 'paper' || !paperDirtyRef.current || nextView === 'paper') return true;
+    const leave = await confirm({
+      title: '论文草稿尚未保存',
+      description: '当前论文稿件或参考文献存在未保存的修改。直接离开将会丢失这些改动，确定要离开论文工坊吗？',
+      confirmLabel: '放弃更改并离开',
+      cancelLabel: '留在当前稿件',
+      danger: true,
+    });
+    if (leave) {
+      paperDirtyRef.current = false;
+    }
+    return leave;
+  }, [view, confirm]);
+
+  const handlePaperDirtyChange = useCallback((dirty: boolean) => {
+    paperDirtyRef.current = dirty;
+  }, []);
+
+  const handlePaperOpenEvidencePeek = useCallback(
+    (target: IntegrityEvidencePeekTarget) => {
+      openEvidencePeekDrawer({
+        paperId: target.paperId,
+        title: target.paperId ? '文献原文定位' : '引文证据',
+        pageNumber: target.pageNumber ?? null,
+        exactQuote: target.quote,
+        status: 'unverified',
+      });
+    },
+    [openEvidencePeekDrawer],
+  );
+
+  // Load fallback chunks & paper metadata when global EvidencePeekDrawer opens for a library paper
+  useEffect(() => {
+    const paperId = evidencePeekTarget?.paperId;
+    if (!paperId) {
+      setEvidencePeekChunks([]);
+      setEvidencePeekNotice('');
+      setEvidencePeekLoading(false);
+      return;
+    }
+    let disposed = false;
+    const pid = activeProjectId === 'all' ? 'default' : activeProjectId;
+    setEvidencePeekLoading(true);
+    setEvidencePeekNotice('');
+    Promise.all([
+      api.getLibraryChunks(pid, paperId, evidencePeekTarget?.pageNumber ?? undefined).catch(() => null),
+      api.listLibraryPapers(pid).catch(() => null),
+    ])
+      .then(([chunkRes, listRes]) => {
+        if (disposed) return;
+        const matched = listRes?.papers?.find((p) => p.id === paperId);
+        if (matched) {
+          setEvidencePeekTarget((cur) => {
+            if (!cur || cur.paperId !== paperId) return cur;
+            const hasLocalPdf = Boolean(matched.local_pdf_path);
+            if (cur.title !== '文献原文定位' && cur.hasLocalPdf === hasLocalPdf && cur.doi === (matched.doi || cur.doi)) {
+              return cur;
+            }
+            return {
+              ...cur,
+              title: cur.title === '文献原文定位' && matched.title ? matched.title : cur.title,
+              doi: cur.doi || matched.doi || undefined,
+              year: cur.year ?? matched.year ?? null,
+              hasLocalPdf: cur.hasLocalPdf ?? hasLocalPdf,
+              abstract: cur.abstract || matched.abstract || undefined,
+              authors:
+                cur.authors ||
+                (Array.isArray(matched.authors)
+                  ? matched.authors
+                  : matched.authors
+                    ? [matched.authors]
+                    : undefined),
+              venue: cur.venue || matched.journal || undefined,
+              status:
+                cur.status && cur.status !== 'unverified'
+                  ? cur.status
+                  : matched.fulltext_status === 'indexed'
+                    ? 'fulltext'
+                    : matched.abstract
+                      ? 'abstract'
+                      : 'unverified',
+            };
+          });
+        }
+        if (chunkRes?.chunks && chunkRes.chunks.length > 0) {
+          setEvidencePeekChunks(chunkRes.chunks);
+        } else {
+          setEvidencePeekChunks([]);
+          if (!matched?.abstract) {
+            setEvidencePeekNotice('该文献当前页尚未提取出结构化原文块。');
+          }
+        }
+      })
+      .finally(() => {
+        if (!disposed) setEvidencePeekLoading(false);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [evidencePeekTarget?.paperId, evidencePeekTarget?.pageNumber, activeProjectId]);
+
   // Load selected conversation + SSE subscription
   const openConversation = useCallback(
     async (cid: string) => {
+      if (!(await confirmLeaveDirtyPaper('focused'))) return;
+      setEvidencePeekTarget(null);
       if (cid === activeConv?.id) {
         const nextView: 'focused' | 'auto_discovery' =
           activeConv.workspace_mode === 'auto_discovery' ? 'auto_discovery' : 'focused';
@@ -1149,7 +1320,7 @@ export default function App() {
       pushNavHistory({ view: nextView, convId: res.conversation.id });
       setView(nextView);
     },
-    [activeConv, switchDraftContext, pushNavHistory],
+    [activeConv, switchDraftContext, pushNavHistory, confirmLeaveDirtyPaper],
   );
 
   const syncConversation = useCallback(async (cid: string) => {
@@ -1369,11 +1540,13 @@ export default function App() {
   }, [activeConv?.id, scheduleFollowBottom]);
 
   const startNewTask = useCallback(
-    (targetView: AppView = 'focused', modeId: CanonicalModeId | string = 'auto', projectIdOverride?: string) => {
+    async (targetView: AppView = 'focused', modeId: CanonicalModeId | string = 'auto', projectIdOverride?: string) => {
       if (!labsEnabled && ADVANCED_VIEWS.has(targetView)) {
         showToast('该功能属于实验室高级编排，可在 设置 › 外观与偏好 中开启「实验室 / 高级编排功能」');
         return;
       }
+      if (!(await confirmLeaveDirtyPaper(targetView))) return;
+      setEvidencePeekTarget(null);
       session.current++;
       const targetPid = normalizeProjectId(projectIdOverride ?? activeProjectId);
       const chatMode: 'focused' | 'auto_discovery' = targetView === 'auto_discovery' ? 'auto_discovery' : 'focused';
@@ -1409,7 +1582,7 @@ export default function App() {
         setSidebarOpen(false);
       }
     },
-    [activeProjectId, switchDraftContext, pushNavHistory, labsEnabled, showToast],
+    [activeProjectId, switchDraftContext, pushNavHistory, labsEnabled, showToast, confirmLeaveDirtyPaper],
   );
 
   const selectProject = useCallback(
@@ -1447,12 +1620,14 @@ export default function App() {
   );
 
   const switchWorkspace = useCallback(
-    (next: AppView) => {
+    async (next: AppView) => {
       setOpenPopover(null);
       if (!labsEnabled && ADVANCED_VIEWS.has(next)) {
         showToast('该功能属于实验室高级编排，可在 设置 › 外观与偏好 中开启「实验室 / 高级编排功能」');
         return;
       }
+      if (!(await confirmLeaveDirtyPaper(next))) return;
+      setEvidencePeekTarget(null);
       if (next !== 'focused' && next !== 'auto_discovery') {
         setSideChatOpen(false);
         setLeadDrawerOpen(false);
@@ -1479,8 +1654,21 @@ export default function App() {
       });
       setView(next);
     },
-    [activeConv, activeProjectId, startNewTask, switchDraftContext, pushNavHistory, labsEnabled, showToast],
+    [activeConv, activeProjectId, startNewTask, switchDraftContext, pushNavHistory, labsEnabled, showToast, confirmLeaveDirtyPaper],
   );
+
+  // Round 8 global keyboard flow: Ctrl+\ sidebar toggle & safe G+C/L/R/P/E view chords
+  const handleKeyboardFlowNavigate = useCallback(
+    (target: KeyboardFlowView) => {
+      if (target === 'chat') void switchWorkspace('focused');
+      else void switchWorkspace(target);
+    },
+    [switchWorkspace],
+  );
+  useGlobalKeyboardFlow({
+    onToggleSidebar: () => setUserSidebarOpen((v) => !v),
+    onNavigateView: handleKeyboardFlowNavigate,
+  });
 
   // When the labs toggle is turned off, quietly fall back to the core research surface
   useEffect(() => {
@@ -1512,17 +1700,25 @@ export default function App() {
 
   const goBack = useCallback(() => {
     if (navIndexRef.current <= 0) return;
-    navIndexRef.current -= 1;
-    syncNavBounds();
-    void applyNavEntry(navHistoryRef.current[navIndexRef.current]);
-  }, [applyNavEntry, syncNavBounds]);
+    const target = navHistoryRef.current[navIndexRef.current - 1];
+    void (async () => {
+      if (!(await confirmLeaveDirtyPaper(target.view))) return;
+      navIndexRef.current -= 1;
+      syncNavBounds();
+      await applyNavEntry(target);
+    })();
+  }, [applyNavEntry, syncNavBounds, confirmLeaveDirtyPaper]);
 
   const goForward = useCallback(() => {
     if (navIndexRef.current >= navHistoryRef.current.length - 1) return;
-    navIndexRef.current += 1;
-    syncNavBounds();
-    void applyNavEntry(navHistoryRef.current[navIndexRef.current]);
-  }, [applyNavEntry, syncNavBounds]);
+    const target = navHistoryRef.current[navIndexRef.current + 1];
+    void (async () => {
+      if (!(await confirmLeaveDirtyPaper(target.view))) return;
+      navIndexRef.current += 1;
+      syncNavBounds();
+      await applyNavEntry(target);
+    })();
+  }, [applyNavEntry, syncNavBounds, confirmLeaveDirtyPaper]);
 
   useEffect(() => {
     goBackRef.current = goBack;
@@ -4255,6 +4451,16 @@ export default function App() {
           <div className="flex items-center gap-1 shrink-0" data-dl-popover-anchor>
             <HeaderRightSlotAnchor />
 
+            <TopbarTaskQueuePill
+              projectId={activeProjectId === 'all' ? 'default' : activeProjectId}
+              onStopActiveConversation={() => {
+                if (activeConv) {
+                  api.stopConversation(activeConv.id).catch(() => {});
+                }
+              }}
+              onShowToast={showToast}
+            />
+
             {/* Desktop Privacy Status Dot */}
             <button
               type="button"
@@ -4324,13 +4530,7 @@ export default function App() {
                     active={sideChatOpen}
                     icon={<MessageSquareDashed className="h-[15px] w-[15px]" strokeWidth={1.75} />}
                     onClick={() => {
-                      if (!sideChatOpen) {
-                        setLeadDrawerOpen(false);
-                        if (typeof window !== 'undefined' && window.innerWidth < 1680) {
-                          setSplitOpen(false);
-                        }
-                      }
-                      setSideChatOpen((v) => !v);
+                      toggleSideChatDrawer();
                     }}
                     title="旁白追问 · 不污染主实验流 (Ctrl+Alt+S)"
                   />
@@ -4385,7 +4585,7 @@ export default function App() {
                       <Search className="h-3.5 w-3.5" style={{ color: 'var(--dl-text-secondary)' }} />
                       <span>全局搜索</span>
                     </span>
-                    <span className="dl-kbd">⌘K</span>
+                    <span className="dl-kbd">{modKeyPrefix}K</span>
                   </button>
 
                   <button
@@ -4411,13 +4611,7 @@ export default function App() {
                           role="menuitem"
                           onClick={() => {
                             setOpenPopover(null);
-                            if (!leadDrawerOpen) {
-                              setSideChatOpen(false);
-                              if (typeof window !== 'undefined' && window.innerWidth < 1680) {
-                                setSplitOpen(false);
-                              }
-                            }
-                            setLeadDrawerOpen((v) => !v);
+                            toggleLeadDrawer();
                           }}
                           className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[var(--dl-hover)]"
                           style={{ color: leadDrawerOpen ? 'var(--dl-accent)' : 'var(--dl-text)' }}
@@ -4435,13 +4629,7 @@ export default function App() {
                         role="menuitem"
                         onClick={() => {
                           setOpenPopover(null);
-                          if (!sideChatOpen) {
-                            setLeadDrawerOpen(false);
-                            if (typeof window !== 'undefined' && window.innerWidth < 1680) {
-                              setSplitOpen(false);
-                            }
-                          }
-                          setSideChatOpen((v) => !v);
+                          toggleSideChatDrawer();
                         }}
                         className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[var(--dl-hover)]"
                         style={{ color: sideChatOpen ? 'var(--dl-accent)' : 'var(--dl-text)' }}
@@ -4489,7 +4677,7 @@ export default function App() {
                           <GitCompare className="h-3.5 w-3.5" style={{ color: 'var(--dl-text-secondary)' }} />
                           <span>工作区变更</span>
                         </span>
-                        <span className="dl-kbd">⌘D</span>
+                        <span className="dl-kbd">{modKeyPrefix}D</span>
                       </button>
 
                       <button
@@ -4508,7 +4696,7 @@ export default function App() {
                           <TerminalIcon className="h-3.5 w-3.5" style={{ color: 'var(--dl-text-secondary)' }} />
                           <span>内置终端</span>
                         </span>
-                        <span className="dl-kbd">⌘J</span>
+                        <span className="dl-kbd">{modKeyPrefix}J</span>
                       </button>
 
                       <button
@@ -4817,12 +5005,16 @@ export default function App() {
                   initialFigureId={paperTarget?.figureId}
                   onConsumeInitialTarget={() => setPaperTarget(null)}
                   onShowToast={showToast}
+                  onDirtyChange={handlePaperDirtyChange}
+                  onOpenEvidencePeek={handlePaperOpenEvidencePeek}
                   onLaunchPaperTask={handleLaunchPaperTask}
                   onOpenHandoffConversation={async ({ conversationId, prompt, copiedFiles }) => {
+                    paperDirtyRef.current = false;
                     await refreshConversations();
                     await openConversation(conversationId);
                     setView('focused');
                     setInputText(prompt);
+                    closeRightDrawers();
                     setSplitOpen(true);
                     setSplitTab('preview');
                     setSelectedFile('paper/main.tex');
@@ -5257,12 +5449,9 @@ export default function App() {
                                 showToast('已将研究结论带入论文工坊');
                               }}
                               onOpenSideChat={() => {
-                                setLeadDrawerOpen(false);
-                                if (typeof window !== 'undefined' && window.innerWidth < 1680) {
-                                  setSplitOpen(false);
-                                }
-                                setSideChatOpen(true);
+                                openSideChatDrawer();
                               }}
+                              onOpenEvidencePeek={openEvidencePeekDrawer}
                               onRegenerate={handleRegenerateLatest}
                               steerLog={activeConv ? steerLogByConv[activeConv.id] : undefined}
                               messages={messages}
@@ -5434,6 +5623,22 @@ export default function App() {
       )}
       </div>
 
+      {/* Global Evidence Peek Drawer (mutually exclusive with right-side drawers) */}
+      {evidencePeekTarget && (
+        <LazyBoundary label="原文溯源阅读器" compact>
+          <EvidencePeekDrawer
+            projectId={activeProjectId === 'all' ? 'default' : activeProjectId}
+            target={evidencePeekTarget}
+            fallbackChunks={evidencePeekChunks}
+            fallbackLoading={evidencePeekLoading}
+            fallbackNotice={evidencePeekNotice}
+            variant="overlay"
+            onClose={() => setEvidencePeekTarget(null)}
+            onShowToast={showToast}
+          />
+        </LazyBoundary>
+      )}
+
       {/* Global Command Palette (Ctrl+K) */}
       {commandOpen && (
         <LazyBoundary label="命令面板" compact>
@@ -5495,8 +5700,7 @@ export default function App() {
               setSidebarMode((m) => (m === 'research' ? 'dispatch' : 'research'));
             }}
             onToggleSideChat={() => {
-              setLeadDrawerOpen(false);
-              setSideChatOpen((v) => !v);
+              toggleSideChatDrawer();
             }}
             supportsSchedule={scheduling}
             supportsReplication={supportsReplication}

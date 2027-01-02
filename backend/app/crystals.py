@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 import time
@@ -17,6 +18,8 @@ import uuid
 from typing import Any
 
 from . import storage
+
+logger = logging.getLogger(__name__)
 
 VALID_SCOPES = frozenset({"project", "global"})
 VALID_CRYSTAL_TYPES = frozenset(
@@ -622,8 +625,8 @@ def update_crystal(
                 current_sha256=notify_stale_sha,
                 reason=notify_stale_reason,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to mark crystal %s dependents stale: %s", cid, exc)
 
     return updated
 

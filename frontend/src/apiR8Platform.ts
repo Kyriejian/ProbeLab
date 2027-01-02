@@ -101,6 +101,69 @@ async function reqR8<T>(url: string, init?: RequestInit): Promise<T> {
   return (await resp.json()) as T;
 }
 
+function normalizeBlockColumn(raw: unknown): number | undefined {
+  if (raw === null || raw === undefined || raw === '') return undefined;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  const s = String(raw).trim().toLowerCase();
+  if (s === 'left' || s === 'single') return 0;
+  if (s === 'right') return 1;
+  if (s === 'span' || s === 'full') return undefined;
+  const num = Number(s);
+  return Number.isFinite(num) ? num : undefined;
+}
+
+function normalizeJobStatus(raw: unknown): BackgroundJobItem['status'] {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'pending' || s === 'queued') return 'queued';
+  if (s === 'running') return 'running';
+  if (s === 'interrupted') return 'interrupted';
+  if (s === 'cancelling') return 'cancelling';
+  if (s === 'cancelled') return 'cancelled';
+  if (s === 'done' || s === 'completed') return 'completed';
+  if (s === 'failed') return 'failed';
+  return 'failed';
+}
+
+function normalizeJobItem(raw: Record<string, unknown>): BackgroundJobItem {
+  const rawStatus = String(raw.status || '').trim().toLowerCase();
+  const status = normalizeJobStatus(rawStatus);
+  const rawProg = raw.progress;
+  let progress: number | null = null;
+  if (typeof rawProg === 'number' && Number.isFinite(rawProg)) {
+    progress = rawProg >= 0 && rawProg <= 1 ? rawProg * 100 : rawProg;
+  }
+  return {
+    job_id: String(raw.job_id || raw.id || ''),
+    kind: String(raw.kind || raw.job_type || 'generic'),
+    title: String(raw.title || raw.kind || raw.job_type || '后台任务'),
+    status,
+    project_id: raw.project_id ? String(raw.project_id) : null,
+    conversation_id: raw.conversation_id ? String(raw.conversation_id) : null,
+    progress,
+    message: raw.message ? String(raw.message) : raw.error ? String(raw.error) : null,
+    cancellable:
+      typeof raw.cancellable === 'boolean'
+        ? raw.cancellable
+        : status === 'queued' || status === 'running' || status === 'cancelling',
+    created_at: (raw.created_at as string | number | undefined) ?? undefined,
+    started_at: (raw.started_at as string | number | null | undefined) ?? null,
+    updated_at: (raw.updated_at as string | number | null | undefined) ?? null,
+  };
+}
+
+function toBackendScreeningStage(stage: ScreeningStage): string {
+  switch (stage) {
+    case 'identified':
+      return 'identification';
+    case 'screened':
+      return 'screening';
+    case 'awaiting':
+      return 'eligibility';
+    default:
+      return stage;
+  }
+}
+
 function normalizeBlocks(raw: unknown, defaultPage: number): PdfLayoutBlock[] {
   const list = Array.isArray(raw) ? raw : [];
   const out: PdfLayoutBlock[] = [];
@@ -112,7 +175,7 @@ function normalizeBlocks(raw: unknown, defaultPage: number): PdfLayoutBlock[] {
     out.push({
       block_id: String(item.block_id || item.id || `p${defaultPage}-b${i + 1}`),
       page_number: Number(item.page_number || defaultPage) || defaultPage,
-      column: item.column !== undefined && item.column !== null ? Number(item.column) : undefined,
+      column: normalizeBlockColumn(item.column),
       order: item.order !== undefined && item.order !== null ? Number(item.order) : i,
       section: item.section ? String(item.section) : undefined,
       kind: item.kind ? String(item.kind) : undefined,
@@ -145,17 +208,20 @@ export async function getPdfPageLayout(
   }
   try {
     const data = await reqR8<Record<string, unknown>>(
-      `/api/projects/${encodeURIComponent(projectId)}/library/papers/${encodeURIComponent(paperId)}/layout?page=${safePage}`,
+      `/api/projects/${encodeURIComponent(projectId)}/library/papers/${encodeURIComponent(paperId)}/page-layout?page=${safePage}`,
     );
+    const blocks = normalizeBlocks(data.blocks, safePage);
+    const totalPagesRaw = data.total_pages ?? data.page_count;
+    const coordMode = String(data.coordinate_mode || '');
     return {
       available: true,
       paper_id: String(data.paper_id || paperId),
       page_number: Number(data.page_number || safePage) || safePage,
-      total_pages: data.total_pages ? Number(data.total_pages) : undefined,
-      width: data.width ? Number(data.width) : undefined,
-      height: data.height ? Number(data.height) : undefined,
-      blocks: normalizeBlocks(data.blocks, safePage),
-      source: 'layout_engine',
+      total_pages: totalPagesRaw !== undefined && totalPagesRaw !== null && Number(totalPagesRaw) > 0 ? Number(totalPagesRaw) : undefined,
+      width: Number(data.width ?? data.page_width) || undefined,
+      height: Number(data.height ?? data.page_height) || undefined,
+      blocks,
+      source: coordMode === 'pdf_blocks' && blocks.length > 0 ? 'layout_engine' : blocks.length > 0 ? 'chunks_fallback' : 'unavailable',
     };
   } catch (err) {
     return {
@@ -175,18 +241,13 @@ export function getPdfSafeUrl(projectId: string, paperId: string, page?: number)
 }
 
 export function getWorkspacePdfPreviewUrl(path: string, conversationId?: string): string {
-  const encodedPath = encodeURIComponent(path);
-  if (conversationId) {
-    return `/api/conversations/${encodeURIComponent(conversationId)}/files/pdf-safe?path=${encodedPath}`;
-  }
-  return `/api/files/pdf-safe?path=${encodedPath}`;
+  const qs = new URLSearchParams({ path });
+  if (conversationId) qs.set('conversation_id', conversationId);
+  return `/api/files/pdf-preview?${qs.toString()}`;
 }
 
 export function exportCitationsUrl(projectId: string, format: 'bibtex' | 'ris' = 'bibtex'): string {
-  if (format === 'bibtex') {
-    return `/api/projects/${encodeURIComponent(projectId)}/library/bibtex`;
-  }
-  return `/api/projects/${encodeURIComponent(projectId)}/library/citations/export?format=${encodeURIComponent(format)}`;
+  return `/api/projects/${encodeURIComponent(projectId)}/library/export-citations?format=${encodeURIComponent(format)}`;
 }
 
 export async function importCitations(
@@ -195,23 +256,29 @@ export async function importCitations(
 ): Promise<CitationImportResponse> {
   try {
     const data = await reqR8<Record<string, unknown>>(
-      `/api/projects/${encodeURIComponent(projectId)}/library/citations/import`,
+      `/api/projects/${encodeURIComponent(projectId)}/library/import-citations`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reqBody),
       },
     );
+    const warnings = Array.isArray(data.warnings) ? data.warnings.map((w) => String(w)) : [];
+    const degraded = Array.isArray(data.degraded_fields)
+      ? (data.degraded_fields as CitationImportResponse['degraded_fields'])
+      : warnings.map((reason) => ({ reason }));
     return {
       ok: data.ok !== false,
       available: true,
-      format: data.format ? String(data.format) : reqBody.format,
-      imported: Number(data.imported ?? 0),
-      duplicates: Number(data.duplicates ?? 0),
-      failed: Number(data.failed ?? 0),
-      degraded_fields: Array.isArray(data.degraded_fields)
-        ? (data.degraded_fields as CitationImportResponse['degraded_fields'])
-        : [],
+      format: data.format
+        ? String(data.format)
+        : data.format_detected
+          ? String(data.format_detected)
+          : reqBody.format,
+      imported: Number(data.imported ?? data.imported_count ?? 0),
+      duplicates: Number(data.duplicates ?? data.duplicate_count ?? 0),
+      failed: Number(data.failed ?? data.skipped_count ?? 0),
+      degraded_fields: degraded,
       errors: Array.isArray(data.errors) ? data.errors.map(String) : [],
       message: data.message ? String(data.message) : undefined,
     };
@@ -248,21 +315,36 @@ export async function updatePaperScreening(
   reason?: string,
 ): Promise<ScreeningUpdateResponse> {
   try {
+    const backendStage = toBackendScreeningStage(stage);
     const data = await reqR8<Record<string, unknown>>(
       `/api/projects/${encodeURIComponent(projectId)}/library/papers/${encodeURIComponent(paperId)}/screening`,
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ stage, reason: reason?.trim() || undefined }),
+        body: JSON.stringify({
+          screening_stage: backendStage,
+          exclude_reason: reason?.trim() || undefined,
+        }),
       },
     );
+    const paperObj = data.paper && typeof data.paper === 'object' ? (data.paper as Record<string, unknown>) : null;
     return {
       ok: data.ok !== false,
       available: true,
-      paper_id: String(data.paper_id || paperId),
-      stage: (data.stage as ScreeningStage) || stage,
-      reason: data.reason ? String(data.reason) : reason,
-      updated_at: data.updated_at ? String(data.updated_at) : undefined,
+      paper_id: String(data.paper_id || paperObj?.id || paperId),
+      stage: ((data.stage || paperObj?.screening_stage) as ScreeningStage) || (backendStage as ScreeningStage),
+      reason:
+        data.reason !== undefined
+          ? String(data.reason)
+          : paperObj?.exclude_reason !== undefined
+            ? String(paperObj.exclude_reason)
+            : reason,
+      updated_at:
+        data.updated_at !== undefined
+          ? String(data.updated_at)
+          : paperObj?.updated_at !== undefined
+            ? String(paperObj.updated_at)
+            : undefined,
     };
   } catch (err) {
     if (isUnavailableError(err)) {
@@ -308,20 +390,36 @@ export async function getPrismaSummary(
   }
   try {
     const data = await reqR8<Record<string, unknown>>(
-      `/api/projects/${encodeURIComponent(projectId)}/library/prisma`,
+      `/api/projects/${encodeURIComponent(projectId)}/library/prisma-summary`,
     );
+    const stages =
+      data.stages && typeof data.stages === 'object'
+        ? (data.stages as Record<string, unknown>)
+        : {};
+    const funnel =
+      data.funnel && typeof data.funnel === 'object'
+        ? (data.funnel as Record<string, unknown>)
+        : {};
+    const hasStages = Object.keys(stages).length > 0;
+    const awaitingFromStages =
+      Number(stages.identification ?? 0) +
+      Number(stages.screening ?? 0) +
+      Number(stages.eligibility ?? 0);
+    const exclusionReasons = Array.isArray(data.exclusion_reasons)
+      ? (data.exclusion_reasons as PrismaSummaryResponse['exclusion_reasons'])
+      : Array.isArray(data.excluded_reasons)
+        ? (data.excluded_reasons as PrismaSummaryResponse['exclusion_reasons'])
+        : [];
     return {
       available: true,
       project_id: String(data.project_id || projectId),
-      identified: Number(data.identified ?? 0),
+      identified: Number(data.identified ?? funnel.identified ?? data.total ?? 0),
       duplicates_removed: Number(data.duplicates_removed ?? 0),
-      screened: Number(data.screened ?? 0),
-      included: Number(data.included ?? 0),
-      excluded: Number(data.excluded ?? 0),
-      awaiting: Number(data.awaiting ?? 0),
-      exclusion_reasons: Array.isArray(data.exclusion_reasons)
-        ? (data.exclusion_reasons as PrismaSummaryResponse['exclusion_reasons'])
-        : [],
+      screened: Number(data.screened ?? funnel.screened ?? 0),
+      included: Number(data.included ?? stages.included ?? funnel.included ?? 0),
+      excluded: Number(data.excluded ?? stages.excluded ?? funnel.excluded ?? 0),
+      awaiting: Number(data.awaiting ?? (hasStages ? awaitingFromStages : 0)),
+      exclusion_reasons: exclusionReasons,
       updated_at: data.updated_at ? String(data.updated_at) : undefined,
     };
   } catch (err) {
@@ -357,7 +455,11 @@ export async function listBackgroundJobs(
   const suffix = qs.toString();
   try {
     const data = await reqR8<Record<string, unknown>>(`/api/jobs${suffix ? `?${suffix}` : ''}`);
-    const jobs = Array.isArray(data.jobs) ? (data.jobs as BackgroundJobItem[]) : [];
+    const rawJobs = Array.isArray(data.jobs) ? data.jobs : [];
+    const jobs = rawJobs
+      .filter((j): j is Record<string, unknown> => Boolean(j && typeof j === 'object'))
+      .map(normalizeJobItem)
+      .filter((j) => Boolean(j.job_id));
     const activeCount =
       data.active_count !== undefined
         ? Number(data.active_count)
@@ -382,12 +484,14 @@ export async function cancelBackgroundJob(jobId: string): Promise<CancelJobRespo
     const data = await reqR8<Record<string, unknown>>(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
       method: 'POST',
     });
+    const jobObj = data.job && typeof data.job === 'object' ? (data.job as Record<string, unknown>) : null;
+    const rawStatus = data.status ?? jobObj?.status;
     return {
       ok: data.ok !== false,
       available: true,
-      job_id: jobId,
-      status: data.status as CancelJobResponse['status'],
-      message: data.message ? String(data.message) : '已发送取消指令',
+      job_id: String(jobObj?.id || jobId),
+      status: rawStatus !== undefined ? normalizeJobStatus(rawStatus) : undefined,
+      message: data.message ? String(data.message) : jobObj?.message ? String(jobObj.message) : '已发送取消指令',
     };
   } catch (err) {
     if (isUnavailableError(err)) {
@@ -406,7 +510,7 @@ export async function killAllActivity(): Promise<KillAllActivityResponse> {
       ok: data.ok !== false,
       available: true,
       cancelled_jobs: Number(data.cancelled_jobs ?? 0),
-      stopped_conversations: Number(data.stopped_conversations ?? 0),
+      stopped_conversations: Number(data.stopped_conversations ?? data.cancelled_runs ?? 0),
       message: data.message ? String(data.message) : undefined,
     };
   } catch (err) {
@@ -489,14 +593,120 @@ export async function getConversationUsageSummary(
     const data = await reqR8<Record<string, unknown>>(
       `/api/conversations/${encodeURIComponent(conversationId)}/usage-summary`,
     );
+    const hasNested =
+      Boolean(data.session && typeof data.session === 'object') ||
+      Boolean(data.today && typeof data.today === 'object');
+    let sessionBucket: TokenCostBucket;
+    let todayBucket: TokenCostBucket;
+    if (hasNested) {
+      sessionBucket = normalizeBucket(data.session);
+      todayBucket = normalizeBucket(data.today);
+    } else {
+      const recent = Array.isArray(data.recent)
+        ? (data.recent.filter((r) => Boolean(r && typeof r === 'object')) as Array<Record<string, unknown>>)
+        : [];
+      const totalCalls = Number(data.calls ?? 0) || 0;
+      const estCalls = Number(data.estimated_calls ?? 0) || 0;
+      const provCalls = Number(data.provider_reported_calls ?? 0) || 0;
+      const totalTokens = Number(data.total_tokens ?? 0) || 0;
+      const unknownCalls = Number(data.unknown_pricing_calls ?? 0) || 0;
+      const costStatus = String(data.cost_status || '').toLowerCase();
+      const rawCost = data.estimated_cost_usd;
+      const numCost =
+        rawCost === null || rawCost === undefined || rawCost === '' ? null : Number(rawCost);
+      const sessionCost =
+        costStatus === 'unknown_model_pricing' && (!numCost || numCost === 0)
+          ? null
+          : numCost !== null && Number.isFinite(numCost)
+            ? numCost
+            : null;
+      let providerTokens = 0;
+      let estimatedTokens = 0;
+      if (recent.length > 0 && recent.length >= totalCalls) {
+        for (const r of recent) {
+          const tt = Number(r.total_tokens ?? 0) || 0;
+          if (r.usage_estimated) estimatedTokens += tt;
+          else providerTokens += tt;
+        }
+      } else if (estCalls === 0 && provCalls > 0) {
+        providerTokens = totalTokens;
+      } else if (provCalls === 0 && estCalls > 0) {
+        estimatedTokens = totalTokens;
+      } else if (recent.length > 0) {
+        for (const r of recent) {
+          const tt = Number(r.total_tokens ?? 0) || 0;
+          if (r.usage_estimated) estimatedTokens += tt;
+          else providerTokens += tt;
+        }
+      }
+      const measurement: TokenCostBucket['measurement'] =
+        providerTokens > 0 && estimatedTokens > 0
+          ? 'mixed'
+          : providerTokens > 0
+            ? 'provider_reported'
+            : estimatedTokens > 0
+              ? 'estimated'
+              : 'unknown';
+      sessionBucket = {
+        provider_tokens: providerTokens,
+        estimated_tokens: estimatedTokens,
+        total_tokens: totalTokens || providerTokens + estimatedTokens,
+        estimated_cost_usd: sessionCost,
+        unknown_price_calls: unknownCalls,
+        calls: totalCalls,
+        measurement,
+      };
+      const startOfDaySec = new Date().setHours(0, 0, 0, 0) / 1000;
+      const todayRows = recent.filter((r) => Number(r.created_at ?? 0) >= startOfDaySec);
+      let tProv = 0;
+      let tEst = 0;
+      let tCost = 0;
+      let tUnknown = 0;
+      for (const r of todayRows) {
+        const tt = Number(r.total_tokens ?? 0) || 0;
+        if (r.usage_estimated) tEst += tt;
+        else tProv += tt;
+        const rc = Number(r.estimated_cost_usd ?? 0) || 0;
+        if (rc > 0) tCost += rc;
+        else if (!r.is_local && tt > 0) tUnknown += 1;
+      }
+      const tMeas: TokenCostBucket['measurement'] =
+        tProv > 0 && tEst > 0
+          ? 'mixed'
+          : tProv > 0
+            ? 'provider_reported'
+            : tEst > 0
+              ? 'estimated'
+              : 'unknown';
+      todayBucket = {
+        provider_tokens: tProv,
+        estimated_tokens: tEst,
+        total_tokens: tProv + tEst,
+        estimated_cost_usd: tUnknown > 0 && tCost === 0 ? null : tCost,
+        unknown_price_calls: tUnknown,
+        calls: todayRows.length,
+        measurement: tMeas,
+      };
+    }
+    const budgetObj =
+      data.budget && typeof data.budget === 'object' ? (data.budget as Record<string, unknown>) : null;
+    const budgetWarning = data.budget_warning
+      ? String(data.budget_warning)
+      : budgetObj?.warning
+        ? String(budgetObj.warning)
+        : null;
     return {
       available: true,
       conversation_id: String(data.conversation_id || conversationId),
-      session: normalizeBucket(data.session),
-      today: normalizeBucket(data.today),
+      session: sessionBucket,
+      today: todayBucket,
       currency: data.currency ? String(data.currency) : 'USD',
-      pricing_note: data.pricing_note ? String(data.pricing_note) : undefined,
-      budget_warning: data.budget_warning ? String(data.budget_warning) : null,
+      pricing_note: data.pricing_note
+        ? String(data.pricing_note)
+        : data.cost_note
+          ? String(data.cost_note)
+          : undefined,
+      budget_warning: budgetWarning,
     };
   } catch (err) {
     return {
@@ -532,27 +742,46 @@ export async function getProjectBudget(
     const data = await reqR8<Record<string, unknown>>(
       `/api/projects/${encodeURIComponent(projectId)}/budget`,
     );
+    const period = String(data.period || 'monthly').toLowerCase();
+    const hardUsd = Number(data.hard_usd ?? 0) || 0;
+    const softUsd = Number(data.soft_usd ?? 0) || 0;
+    const spentUsd =
+      data.spent_usd === null || data.spent_usd === undefined ? null : Number(data.spent_usd);
+    const limitFromBackend = hardUsd > 0 ? hardUsd : softUsd > 0 ? softUsd : null;
     return {
       available: true,
       project_id: String(data.project_id || projectId),
       daily_limit_usd:
-        data.daily_limit_usd === null || data.daily_limit_usd === undefined
-          ? null
-          : Number(data.daily_limit_usd),
+        data.daily_limit_usd !== undefined && data.daily_limit_usd !== null
+          ? Number(data.daily_limit_usd)
+          : period === 'daily'
+            ? limitFromBackend
+            : null,
       monthly_limit_usd:
-        data.monthly_limit_usd === null || data.monthly_limit_usd === undefined
-          ? null
-          : Number(data.monthly_limit_usd),
-      warn_ratio: Number(data.warn_ratio ?? 0.8),
+        data.monthly_limit_usd !== undefined && data.monthly_limit_usd !== null
+          ? Number(data.monthly_limit_usd)
+          : period === 'monthly'
+            ? limitFromBackend
+            : null,
+      warn_ratio:
+        data.warn_ratio !== undefined
+          ? Number(data.warn_ratio)
+          : hardUsd > 0 && softUsd > 0
+            ? Math.min(1, softUsd / hardUsd)
+            : 0.8,
       spent_today_usd:
-        data.spent_today_usd === null || data.spent_today_usd === undefined
-          ? null
-          : Number(data.spent_today_usd),
+        data.spent_today_usd !== undefined && data.spent_today_usd !== null
+          ? Number(data.spent_today_usd)
+          : period === 'daily'
+            ? spentUsd
+            : null,
       spent_month_usd:
-        data.spent_month_usd === null || data.spent_month_usd === undefined
-          ? null
-          : Number(data.spent_month_usd),
-      hard_stop: Boolean(data.hard_stop),
+        data.spent_month_usd !== undefined && data.spent_month_usd !== null
+          ? Number(data.spent_month_usd)
+          : period === 'monthly'
+            ? spentUsd
+            : null,
+      hard_stop: Boolean(data.hard_stop ?? data.hard_exceeded ?? (hardUsd > 0)),
     };
   } catch (err) {
     return {
@@ -574,35 +803,63 @@ export async function updateProjectBudget(
   reqBody: UpdateProjectBudgetRequest,
 ): Promise<ProjectBudget> {
   try {
+    const period =
+      reqBody.monthly_limit_usd !== undefined && reqBody.monthly_limit_usd !== null
+        ? 'monthly'
+        : reqBody.daily_limit_usd !== undefined && reqBody.daily_limit_usd !== null
+          ? 'daily'
+          : 'monthly';
+    const hardUsd =
+      period === 'daily'
+        ? Number(reqBody.daily_limit_usd ?? 0) || 0
+        : Number(reqBody.monthly_limit_usd ?? 0) || 0;
+    const warnRatio = Number(reqBody.warn_ratio ?? 0.8);
+    const softUsd = hardUsd > 0 ? Math.max(0, hardUsd * Math.min(1, warnRatio)) : 0;
     const data = await reqR8<Record<string, unknown>>(
       `/api/projects/${encodeURIComponent(projectId)}/budget`,
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(reqBody),
+        body: JSON.stringify({
+          period,
+          soft_usd: softUsd,
+          hard_usd: reqBody.hard_stop === false ? 0 : hardUsd,
+        }),
       },
     );
+    const spentUsd =
+      data.spent_usd === null || data.spent_usd === undefined ? null : Number(data.spent_usd);
+    const resHard = Number(data.hard_usd ?? 0) || 0;
+    const resSoft = Number(data.soft_usd ?? 0) || 0;
     return {
       available: true,
       project_id: String(data.project_id || projectId),
       daily_limit_usd:
-        data.daily_limit_usd === null || data.daily_limit_usd === undefined
-          ? null
-          : Number(data.daily_limit_usd),
+        data.daily_limit_usd !== undefined && data.daily_limit_usd !== null
+          ? Number(data.daily_limit_usd)
+          : period === 'daily'
+            ? resHard || resSoft || null
+            : null,
       monthly_limit_usd:
-        data.monthly_limit_usd === null || data.monthly_limit_usd === undefined
-          ? null
-          : Number(data.monthly_limit_usd),
-      warn_ratio: Number(data.warn_ratio ?? 0.8),
+        data.monthly_limit_usd !== undefined && data.monthly_limit_usd !== null
+          ? Number(data.monthly_limit_usd)
+          : period === 'monthly'
+            ? resHard || resSoft || null
+            : null,
+      warn_ratio: resHard > 0 && resSoft > 0 ? Math.min(1, resSoft / resHard) : warnRatio,
       spent_today_usd:
-        data.spent_today_usd === null || data.spent_today_usd === undefined
-          ? null
-          : Number(data.spent_today_usd),
+        data.spent_today_usd !== undefined && data.spent_today_usd !== null
+          ? Number(data.spent_today_usd)
+          : period === 'daily'
+            ? spentUsd
+            : null,
       spent_month_usd:
-        data.spent_month_usd === null || data.spent_month_usd === undefined
-          ? null
-          : Number(data.spent_month_usd),
-      hard_stop: Boolean(data.hard_stop),
+        data.spent_month_usd !== undefined && data.spent_month_usd !== null
+          ? Number(data.spent_month_usd)
+          : period === 'monthly'
+            ? spentUsd
+            : null,
+      hard_stop: Boolean(data.hard_stop ?? data.hard_exceeded ?? (resHard > 0)),
     };
   } catch (err) {
     return {

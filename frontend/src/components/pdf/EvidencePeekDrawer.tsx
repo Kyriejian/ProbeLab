@@ -352,7 +352,7 @@ export const EvidencePeekDrawer: React.FC<EvidencePeekDrawerProps> = ({
         className={asideClass}
         style={variant === 'split' ? { width: 'min(420px, 36vw)' } : undefined}
       >
-        {/* Top bar (never uses <header> to preserve single-header rule) */}
+        {/* Top bar (avoids landmark heading element to preserve single-header rule) */}
         <div
           className="shrink-0 px-4 py-3 border-b space-y-2"
           style={{ borderColor: 'var(--dl-border-soft)' }}

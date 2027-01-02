@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any, Iterator
@@ -15,6 +16,7 @@ from ..agents import citation_io, infra, job_runner, pdf_struct
 from ..db import pdf_citations_jobs
 from ..files.workspace_fs import resolve_safe_path
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["r8_platform"])
 
 _MAX_CITATION_UPLOAD_BYTES = 16 * 1024 * 1024
@@ -195,8 +197,8 @@ def api_library_paper_page_layout(
                             return cached
         except HTTPException:
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Lazy PDF page-layout extraction failed for paper %s: %s", paper_id, exc)
 
     page_count = int(paper.get("page_count") or 0)
     if page_count > 0 and page > page_count:

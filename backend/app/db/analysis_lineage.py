@@ -11,6 +11,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import hashlib
 import json
+import logging
 import math
 import sqlite3
 import time
@@ -18,6 +19,8 @@ import uuid
 from typing import Any, Callable, Iterator, TypeVar
 
 from .. import storage
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
@@ -43,13 +46,13 @@ def _to_json_safe(value: Any) -> Any:
     if hasattr(value, "tolist") and callable(value.tolist):
         try:
             return _to_json_safe(value.tolist())
-        except Exception:
-            pass
+        except (TypeError, ValueError, AttributeError) as exc:
+            logger.debug("tolist() conversion failed for %s: %s", type(value).__name__, exc)
     if hasattr(value, "item") and callable(value.item):
         try:
             return _to_json_safe(value.item())
-        except Exception:
-            pass
+        except (TypeError, ValueError, AttributeError) as exc:
+            logger.debug("item() conversion failed for %s: %s", type(value).__name__, exc)
     if isinstance(value, dict):
         return {str(k): _to_json_safe(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
     if isinstance(value, (list, tuple)):
@@ -113,8 +116,8 @@ def immediate_tx() -> Iterator[sqlite3.Connection]:
     except Exception:
         try:
             conn.execute("ROLLBACK")
-        except Exception:
-            pass
+        except sqlite3.Error as rb_exc:
+            logger.debug("SQLite ROLLBACK skipped after transaction error: %s", rb_exc)
         raise
     finally:
         conn.close()

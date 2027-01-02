@@ -215,8 +215,8 @@ def _cancel_live_task(job_id: str) -> None:
                 cur_loop.call_soon(task.cancel)
             elif not task_loop.is_closed():
                 task_loop.call_soon_threadsafe(task.cancel)
-        except Exception:
-            pass
+        except RuntimeError as exc:
+            logger.debug("Skipping live cancellation for job %s (loop unavailable): %s", job_id, exc)
 
 
 def request_cancel_job(job_id: str) -> dict[str, Any] | None:

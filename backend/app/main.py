@@ -22,7 +22,9 @@ from . import storage
 from .routers import (
     crystals as crystals_router,
     figures_stats as figures_stats_router,
+    lineage_gate as lineage_gate_router,
     matrix as matrix_router,
+    r8_platform as r8_platform_router,
 )
 from .agents.llm_client import list_models, test_connection
 from .agents.paper_studio import DISCIPLINES, list_venues
@@ -41,6 +43,7 @@ from .agents import (
     harness,
     hypothesis_engine,
     infra,
+    job_runner,
     licensing,
     literature,
     lit_library,
@@ -115,6 +118,7 @@ from .terminal.ws_shell import handle_terminal_ws
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     storage.init_db()
+    job_runner.recover_orphaned_jobs()
     load_config()
     async with background.service():
         yield
@@ -201,6 +205,18 @@ def api_meta() -> dict[str, Any]:
             "matrix_presets": True,
             "auditable_matrix": True,
             "stats_booktabs": True,
+            "r8_integrity": True,
+            "analysis_runs": True,
+            "entity_lineage": True,
+            "quality_gate": True,
+            "r8_platform": True,
+            "pdf_layout": True,
+            "pdf_safe": True,
+            "citations_io": True,
+            "prisma": True,
+            "background_jobs": True,
+            "usage_ledger": True,
+            "project_budget": True,
         },
         "workflow_modes": WORKFLOW_MODES,
         "case_gallery": CASE_GALLERY,
@@ -3896,6 +3912,11 @@ app.include_router(licensing.router)
 app.include_router(crystals_router.router)
 app.include_router(matrix_router.router)
 app.include_router(figures_stats_router.router)
+
+# ---- Round 8 Integrity & Platform Routers ----
+
+app.include_router(lineage_gate_router.router)
+app.include_router(r8_platform_router.router)
 
 
 # ---- Serve built frontend when available (Production / Electron mode) ----

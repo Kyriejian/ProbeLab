@@ -68,41 +68,77 @@ function normalizeRuns(raw: unknown, projectId: string): AnalysisRunRecord[] {
   if (!Array.isArray(list)) return [];
   return list
     .filter((row): row is Record<string, unknown> => Boolean(row && typeof row === 'object'))
-    .map((row) => ({
-      id: String(row.id || row.run_id || ''),
-      project_id: String(row.project_id || projectId),
-      kind: String(row.kind || row.run_kind || (row.model_type ? 'curve_fit' : 'stats_test')),
-      test_type: typeof row.test_type === 'string' ? row.test_type : undefined,
-      model_type: typeof row.model_type === 'string' ? row.model_type : undefined,
-      method: typeof row.method === 'string' ? row.method : undefined,
-      dataset_label: typeof row.dataset_label === 'string' ? row.dataset_label : undefined,
-      dataset_sha256: typeof row.dataset_sha256 === 'string' ? row.dataset_sha256 : undefined,
-      title: typeof row.title === 'string' ? row.title : undefined,
-      summary: typeof row.summary === 'string' ? row.summary : undefined,
-      inputs:
-        row.inputs && typeof row.inputs === 'object'
-          ? (row.inputs as Record<string, unknown>)
-          : undefined,
-      data:
+    .map((row) => {
+      const inputSnapshot =
+        row.input_snapshot && typeof row.input_snapshot === 'object'
+          ? (row.input_snapshot as Record<string, unknown>)
+          : undefined;
+      const resolvedData =
         row.data && typeof row.data === 'object'
           ? (row.data as Record<string, unknown>)
-          : undefined,
-      options:
+          : inputSnapshot && inputSnapshot.data && typeof inputSnapshot.data === 'object'
+            ? (inputSnapshot.data as Record<string, unknown>)
+            : inputSnapshot && (Array.isArray(inputSnapshot.x) || Array.isArray(inputSnapshot.X))
+              ? inputSnapshot
+              : undefined;
+      const resolvedOptions =
         row.options && typeof row.options === 'object'
           ? (row.options as Record<string, unknown>)
+          : row.params && typeof row.params === 'object'
+            ? (row.params as Record<string, unknown>)
+            : inputSnapshot && inputSnapshot.options && typeof inputSnapshot.options === 'object'
+              ? (inputSnapshot.options as Record<string, unknown>)
+              : undefined;
+      const resolvedKind = String(row.kind || row.run_kind || (row.model_type ? 'curve_fit' : 'stats_test'));
+      return {
+        id: String(row.id || row.run_id || ''),
+        project_id: String(row.project_id || projectId),
+        kind: resolvedKind,
+        test_type: typeof row.test_type === 'string' ? row.test_type : undefined,
+        model_type:
+          typeof row.model_type === 'string'
+            ? row.model_type
+            : resolvedKind === 'curve_fit' && typeof row.test_type === 'string'
+              ? row.test_type
+              : undefined,
+        method: typeof row.method === 'string' ? row.method : undefined,
+        dataset_label: typeof row.dataset_label === 'string' ? row.dataset_label : undefined,
+        dataset_sha256:
+          typeof row.dataset_sha256 === 'string'
+            ? row.dataset_sha256
+            : typeof row.data_sha256 === 'string'
+              ? row.data_sha256
+              : undefined,
+        title: typeof row.title === 'string' ? row.title : undefined,
+        summary:
+          typeof row.summary === 'string'
+            ? row.summary
+            : typeof row.summary_text === 'string'
+              ? row.summary_text
+              : undefined,
+        inputs:
+          row.inputs && typeof row.inputs === 'object'
+            ? (row.inputs as Record<string, unknown>)
+            : inputSnapshot,
+        data: resolvedData,
+        options: resolvedOptions,
+        result:
+          row.result && typeof row.result === 'object'
+            ? (row.result as Record<string, unknown>)
+            : undefined,
+        reproduce_python:
+          typeof row.reproduce_python === 'string'
+            ? row.reproduce_python
+            : typeof row.repro_code === 'string'
+              ? row.repro_code
+              : undefined,
+        warnings: Array.isArray(row.warnings)
+          ? row.warnings.map((w) => String(w))
           : undefined,
-      result:
-        row.result && typeof row.result === 'object'
-          ? (row.result as Record<string, unknown>)
-          : undefined,
-      reproduce_python:
-        typeof row.reproduce_python === 'string' ? row.reproduce_python : undefined,
-      warnings: Array.isArray(row.warnings)
-        ? row.warnings.map((w) => String(w))
-        : undefined,
-      created_at: typeof row.created_at === 'number' ? row.created_at : undefined,
-      updated_at: typeof row.updated_at === 'number' ? row.updated_at : undefined,
-    }))
+        created_at: typeof row.created_at === 'number' ? row.created_at : undefined,
+        updated_at: typeof row.updated_at === 'number' ? row.updated_at : undefined,
+      };
+    })
     .filter((r) => Boolean(r.id));
 }
 
@@ -138,10 +174,20 @@ function normalizeStaleEdges(raw: unknown, projectId: string): StaleLineageEdge[
             ? row.downstream_label
             : undefined,
       reason: typeof row.reason === 'string' ? row.reason : undefined,
-      status: typeof row.status === 'string' ? row.status : 'stale',
+      status:
+        typeof row.status === 'string'
+          ? row.status
+          : row.stale === false
+            ? 'acked'
+            : 'stale',
       detected_at: typeof row.detected_at === 'number' ? row.detected_at : undefined,
       updated_at: typeof row.updated_at === 'number' ? row.updated_at : undefined,
-      acked_at: typeof row.acked_at === 'number' ? row.acked_at : null,
+      acked_at:
+        typeof row.acked_at === 'number'
+          ? row.acked_at
+          : typeof row.confirmed_at === 'number' && row.confirmed_at > 0
+            ? row.confirmed_at
+            : null,
     }))
     .filter((e) => Boolean(e.id));
 }
@@ -171,29 +217,56 @@ function normalizeQualityGateReport(
       : [];
   const checks: QualityGateCheckItem[] = rawChecks
     .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
-    .map((c, idx) => ({
-      id: String(c.id || c.key || c.code || `check-${idx}`),
-      category: typeof c.category === 'string' ? c.category : undefined,
-      label: String(c.label || c.title || c.name || c.id || `检查项 ${idx + 1}`),
-      status: normalizeGateStatus(c.status || c.severity || c.level),
-      detail:
-        typeof c.detail === 'string'
-          ? c.detail
-          : typeof c.message === 'string'
-            ? c.message
-            : undefined,
-      suggestion:
-        typeof c.suggestion === 'string'
-          ? c.suggestion
-          : typeof c.hint === 'string'
-            ? c.hint
-            : undefined,
-      count: typeof c.count === 'number' ? c.count : undefined,
-      line_numbers: Array.isArray(c.line_numbers)
+    .map((c, idx) => {
+      const subItems = Array.isArray(c.items) ? c.items : [];
+      const extractedLines: number[] = [];
+      for (const sub of subItems) {
+        if (!sub || typeof sub !== 'object') continue;
+        const sObj = sub as Record<string, unknown>;
+        if (typeof sObj.line_no === 'number' && Number.isFinite(sObj.line_no)) {
+          extractedLines.push(sObj.line_no);
+        }
+        if (Array.isArray(sObj.lines)) {
+          for (const ln of sObj.lines) {
+            if (typeof ln === 'number' && Number.isFinite(ln)) extractedLines.push(ln);
+          }
+        }
+      }
+      const lineNumbers = Array.isArray(c.line_numbers)
         ? c.line_numbers.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
-        : undefined,
-      blocking: typeof c.blocking === 'boolean' ? c.blocking : undefined,
-    }));
+        : extractedLines.length > 0
+          ? Array.from(new Set(extractedLines)).sort((a, b) => a - b)
+          : undefined;
+      return {
+        id: String(c.id || c.key || c.code || `check-${idx}`),
+        category: typeof c.category === 'string' ? c.category : undefined,
+        label: String(c.label || c.title || c.name || c.id || c.code || `检查项 ${idx + 1}`),
+        status: normalizeGateStatus(c.status || c.severity || c.level),
+        detail:
+          typeof c.detail === 'string'
+            ? c.detail
+            : typeof c.message === 'string'
+              ? c.message
+              : undefined,
+        suggestion:
+          typeof c.suggestion === 'string'
+            ? c.suggestion
+            : typeof c.hint === 'string'
+              ? c.hint
+              : undefined,
+        count:
+          typeof c.count === 'number'
+            ? c.count
+            : subItems.length > 0
+              ? subItems.length
+              : undefined,
+        line_numbers: lineNumbers,
+        blocking:
+          typeof c.blocking === 'boolean'
+            ? c.blocking
+            : normalizeGateStatus(c.status || c.severity || c.level) === 'block',
+      };
+    });
 
   const rawSummary =
     payload.summary && typeof payload.summary === 'object'
@@ -228,9 +301,11 @@ function normalizeQualityGateReport(
     blockCount > 0 ? 'block' : warnCount > 0 ? 'warn' : 'pass';
   const overallStatus = payload.overall_status
     ? normalizeGateStatus(payload.overall_status)
-    : payload.status
-      ? normalizeGateStatus(payload.status)
-      : inferredOverall;
+    : payload.verdict
+      ? normalizeGateStatus(payload.verdict)
+      : payload.status
+        ? normalizeGateStatus(payload.status)
+        : inferredOverall;
 
   return {
     paper_id: String(payload.paper_id || paperId),
@@ -301,7 +376,10 @@ export async function getAnalysisRun(
       return { available: !isUnavailableStatus(resp.status), run: null };
     }
     const json = (await resp.json()) as Record<string, unknown>;
-    const rawRun = json && typeof json === 'object' && json.run ? json.run : json;
+    const rawRun =
+      json && typeof json === 'object'
+        ? (json.item ?? json.run ?? json)
+        : json;
     const normalized = normalizeRuns([rawRun], pid);
     return { available: true, run: normalized[0] ?? null };
   } catch {

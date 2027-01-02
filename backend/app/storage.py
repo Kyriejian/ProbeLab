@@ -688,6 +688,9 @@ def init_db() -> None:
         )
         from .crystals import init_crystals_table
         init_crystals_table(conn)
+        from .db import analysis_lineage, pdf_citations_jobs
+        analysis_lineage.init_analysis_lineage_tables(conn)
+        pdf_citations_jobs.ensure_r8_schema(conn)
 
 
 # ---- Projects ----
