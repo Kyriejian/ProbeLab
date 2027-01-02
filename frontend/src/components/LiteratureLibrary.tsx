@@ -16,6 +16,7 @@ import {
   Loader2,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Table2,
   Trash2,
@@ -23,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../api';
+import { exportCitationsUrl, probeR8Capabilities, resetR8CapabilitiesCache } from '../apiR8Platform';
 import {
   appendPapersToLibraryMatrix,
   createCrystalFromPayload,
@@ -45,6 +47,7 @@ import type {
   AuditableMatrixRow,
   MatrixPreset,
 } from '../types/r7Matrix';
+import type { MatchMode } from '../types/r8Platform';
 import {
   FALLBACK_MATRIX_PRESETS,
   copyPlainText,
@@ -53,6 +56,9 @@ import {
 } from '../utils/booktabsExport';
 import { Badge, EmptyState, SegmentedControl, WorkspaceHeaderSlot } from './ui';
 import { HypothesisWorkbench } from './HypothesisWorkbench';
+import { EvidencePeekDrawer } from './pdf/EvidencePeekDrawer';
+import { CitationImportModal } from './library/CitationImportModal';
+import { PrismaScreeningStrip } from './library/PrismaScreeningStrip';
 
 export type LibrarySubView = 'papers' | 'matrix' | 'query' | 'gaps';
 type SubView = LibrarySubView;
@@ -276,40 +282,33 @@ function sanitizeAnswerText(
     .trim();
 }
 
-function highlightParts(text: string, quote: string): Array<{ text: string; hit: boolean }> {
-  const needle = quote.trim();
-  if (!needle || needle.length < 3) return [{ text, hit: false }];
-  let idx = text.indexOf(needle);
-  let actual = needle;
-  if (idx < 0) {
-    const compact = needle.replace(/\s+/g, ' ').trim();
-    const compactText = text.replace(/\s+/g, ' ');
-    const cIdx = compactText.indexOf(compact);
-    if (cIdx >= 0) {
-      return [
-        { text: compactText.slice(0, cIdx), hit: false },
-        { text: compactText.slice(cIdx, cIdx + compact.length), hit: true },
-        { text: compactText.slice(cIdx + compact.length), hit: false },
-      ];
-    }
-    const shorter = needle.slice(0, Math.min(60, needle.length)).trim();
-    if (shorter.length >= 12) {
-      idx = text.indexOf(shorter);
-      actual = shorter;
-    }
-  }
-  if (idx < 0) return [{ text, hit: false }];
-  return [
-    { text: text.slice(0, idx), hit: false },
-    { text: text.slice(idx, idx + actual.length), hit: true },
-    { text: text.slice(idx + actual.length), hit: false },
-  ];
+type MatrixCellWithR8 = AuditableMatrixCell & {
+  human_verified?: boolean;
+  match_mode?: MatchMode;
+  match_reason?: string;
+};
+
+function isCellHumanVerified(cell?: AuditableMatrixCell | LibraryMatrixCell): boolean {
+  if (!cell) return false;
+  return (cell as MatrixCellWithR8).human_verified === true;
+}
+
+function cellMatchKind(
+  cell?: AuditableMatrixCell | LibraryMatrixCell,
+): 'human_verified' | 'exact_match' | 'token_approx' | 'unverified' {
+  if (!cell) return 'unverified';
+  const ext = cell as MatrixCellWithR8;
+  if (ext.human_verified === true) return 'human_verified';
+  if (ext.match_mode === 'token_approx') return 'token_approx';
+  if (cell.quote_verified === true && ext.source_scope !== 'unverified') return 'exact_match';
+  return 'unverified';
 }
 
 function cellStatus(cell?: AuditableMatrixCell | LibraryMatrixCell): SourceStatus {
   if (!cell) return 'unverified';
-  const aud = cell as AuditableMatrixCell;
-  if (aud.verified === true || aud.manual_verified === true) return 'fulltext';
+  const aud = cell as MatrixCellWithR8;
+  if (aud.human_verified === true) return 'fulltext';
+  if (aud.match_mode === 'token_approx') return 'unverified';
   if (cell.quote_verified === false || cell.source_scope === 'unverified') return 'unverified';
   if (cell.quote_verified === true) {
     return cell.source_scope === 'abstract' || cell.source_scope === '摘要' ? 'abstract' : 'fulltext';
@@ -429,6 +428,12 @@ export const LiteratureLibrary: React.FC<Props> = ({
   const [cellSaving, setCellSaving] = useState(false);
   const [crystallizingKey, setCrystallizingKey] = useState<string>('');
   const [crystallizedKeys, setCrystallizedKeys] = useState<Record<string, boolean>>({});
+  const [citationImportOpen, setCitationImportOpen] = useState(false);
+  const [prismaOpen, setPrismaOpen] = useState(false);
+  const [prismaRefresh, setPrismaRefresh] = useState(0);
+  const [matrixExportMenuOpen, setMatrixExportMenuOpen] = useState(false);
+  const matrixExportMenuRef = useRef<HTMLDivElement>(null);
+  const [citationsIoReady, setCitationsIoReady] = useState(false);
 
   const [question, setQuestion] = useState('');
   const [queryLoading, setQueryLoading] = useState(false);
@@ -874,6 +879,34 @@ export const LiteratureLibrary: React.FC<Props> = ({
     }
   };
 
+  useEffect(() => {
+    let disposed = false;
+    void probeR8Capabilities().then((caps) => {
+      if (!disposed) setCitationsIoReady(caps.citationsIo);
+    });
+    return () => {
+      disposed = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!matrixExportMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (matrixExportMenuRef.current && !matrixExportMenuRef.current.contains(e.target as Node)) {
+        setMatrixExportMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMatrixExportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [matrixExportMenuOpen]);
+
   const handleBibtex = () => {
     const a = document.createElement('a');
     a.href = api.libraryBibtexUrl(projectId);
@@ -881,6 +914,39 @@ export const LiteratureLibrary: React.FC<Props> = ({
     document.body.appendChild(a);
     a.click();
     a.remove();
+  };
+
+  const handleExportRis = () => {
+    if (!citationsIoReady) {
+      setNotice({
+        tone: 'warn',
+        text: '当前运行的服务尚未启用 RIS 题录导出接口；您可先使用「导出 BibTeX」。',
+      });
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = exportCitationsUrl(projectId, 'ris');
+    a.download = 'library.ris';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showToast('已请求导出 RIS 题录');
+  };
+
+  const handleRetryLibrary = () => {
+    cachedCapabilities = null;
+    cachedCapabilitiesPromise = null;
+    resetR8CapabilitiesCache();
+    setNotice(null);
+    setLibraryReady(null);
+    void probeCapabilities().then((caps) => {
+      setLibraryReady(caps.libraryReady);
+      setHypothesisReady(caps.hypothesisReady);
+      setPrecedentReady(caps.precedentReady);
+      if (caps.libraryReady) {
+        void reloadPapers();
+      }
+    });
   };
 
   const handleExportSelectedBibtex = () => {
@@ -1092,8 +1158,8 @@ export const LiteratureLibrary: React.FC<Props> = ({
         applyLocalMatrixCellUpdate(paperId, col, {
           verified: nextVerified,
           manual_verified: nextVerified,
-          quote_verified: nextVerified ? true : cell.quote_verified,
-        });
+          human_verified: nextVerified,
+        } as Partial<AuditableMatrixCell>);
       }
       setSource((prev) =>
         prev
@@ -1137,9 +1203,9 @@ export const LiteratureLibrary: React.FC<Props> = ({
           value: nextVal,
           verified: true,
           manual_verified: true,
-          quote_verified: true,
+          human_verified: true,
           note: cellDraftNote.trim() || undefined,
-        });
+        } as Partial<AuditableMatrixCell>);
       }
       setCellEditing(false);
       showToast(
@@ -1169,7 +1235,9 @@ export const LiteratureLibrary: React.FC<Props> = ({
     ]
       .filter(Boolean)
       .join('\n');
-    const isCellVerified = Boolean(cell.verified || cell.manual_verified || cell.quote_verified);
+    // Only strictly human-verified cells may be promoted directly to `verified`.
+    // Machine quote_verified never auto-grants human verification status.
+    const isCellVerified = isCellHumanVerified(cell);
     try {
       const res = await createCrystalFromPayload({
         project_id: projectId,
@@ -1184,7 +1252,11 @@ export const LiteratureLibrary: React.FC<Props> = ({
         status: isCellVerified ? 'verified' : 'candidate',
       });
       setCrystallizedKeys((prev) => ({ ...prev, [activeCellKey]: true }));
-      showToast(res.message);
+      showToast(
+        isCellVerified
+          ? res.message
+          : `${res.message || '已沉淀为候选结晶'}（未经人工核验，已标记为候选）`,
+      );
     } catch (err) {
       showToast(`沉淀结晶失败：${messageOf(err)}`);
     } finally {
@@ -1270,7 +1342,6 @@ export const LiteratureLibrary: React.FC<Props> = ({
 
   const sourcePaper = source ? papersById.get(source.paperId) : undefined;
   const sourcePage = source?.pageNumber && source.pageNumber > 0 ? source.pageNumber : undefined;
-  const sourcePdfUrl = source ? api.libraryPdfUrl(projectId, source.paperId, sourcePage) : '';
   const sourceStatus: SourceStatus =
     source?.status || (sourcePaper && !isPaperFulltextIndexed(sourcePaper) ? 'abstract' : 'unverified');
 
@@ -1407,12 +1478,30 @@ export const LiteratureLibrary: React.FC<Props> = ({
               />
               <button
                 type="button"
+                data-testid="library-import-citations-btn"
+                onClick={() => setCitationImportOpen(true)}
+                className="dl-btn dl-btn-outline dl-btn-sm"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                导入题录
+              </button>
+              <button
+                type="button"
                 data-testid="library-bibtex-btn"
                 onClick={handleBibtex}
                 className="dl-btn dl-btn-ghost dl-btn-sm"
               >
                 <Download className="h-3.5 w-3.5" />
                 导出 BibTeX
+              </button>
+              <button
+                type="button"
+                data-testid="library-ris-btn"
+                onClick={handleExportRis}
+                className="dl-btn dl-btn-ghost dl-btn-sm"
+              >
+                <Download className="h-3.5 w-3.5" />
+                导出 RIS
               </button>
               <button
                 type="button"
@@ -1493,6 +1582,32 @@ export const LiteratureLibrary: React.FC<Props> = ({
                 </div>
               )}
 
+              {/* Default-collapsed PRISMA 2020 screening strip */}
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  data-testid="library-prisma-toggle"
+                  aria-expanded={prismaOpen}
+                  onClick={() => setPrismaOpen((v) => !v)}
+                  className="dl-btn dl-btn-ghost dl-btn-sm"
+                  style={{ color: 'var(--dl-text-secondary)' }}
+                >
+                  {prismaOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                  <span>系统综述筛查 (PRISMA)</span>
+                </button>
+                {prismaOpen && (
+                  <PrismaScreeningStrip
+                    projectId={projectId}
+                    paperCount={papers.length}
+                    refreshToken={prismaRefresh}
+                  />
+                )}
+              </div>
+
               {libraryReady === null || (listLoading && papers.length === 0) ? (
                 /* Crisp table skeleton rows — no blocking 2-hop spinner */
                 <div className="dl-card rounded-xl overflow-hidden" aria-label="正在加载项目文献库">
@@ -1523,11 +1638,24 @@ export const LiteratureLibrary: React.FC<Props> = ({
                 </div>
               ) : papers.length === 0 ? (
                 <EmptyState
-                  title={apiUnavailable ? '项目文献库接口尚未就绪' : '当前项目还没有文献'}
+                  title={apiUnavailable ? '文献库服务暂时未就绪' : '当前项目还没有文献'}
                   description={
                     apiUnavailable
-                      ? '当前运行的后端尚未提供 /library/* 接口；请确认后端已启用文献库服务。'
+                      ? '请确认本地科研服务已正常启动，或点击下方按钮重新尝试加载文献库。'
                       : '在上方输入科研需求自动检索建库，或直接拖入 / 上传本地 PDF；无需 Zotero 即可开始。'
+                  }
+                  action={
+                    apiUnavailable ? (
+                      <button
+                        type="button"
+                        data-testid="library-retry-btn"
+                        onClick={handleRetryLibrary}
+                        className="dl-btn dl-btn-outline dl-btn-sm"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span>重新加载文献库</span>
+                      </button>
+                    ) : undefined
                   }
                 />
               ) : (
@@ -1961,39 +2089,88 @@ export const LiteratureLibrary: React.FC<Props> = ({
                   </div>
                 </div>
 
-                {/* Publication-Grade Export Strip (shown when matrix has rows) */}
+                {/* Publication-Grade Export Dropdown (converged from 3 flat buttons) */}
                 {matrix && !matrix.requires_model && matrix.rows.length > 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
                     <span style={{ color: 'var(--dl-text-muted)' }}>
                       点击任意单元格在右侧核对原文、人工核验、修正修订或沉淀结晶。
                     </span>
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div ref={matrixExportMenuRef} className="relative">
                       <button
                         type="button"
-                        data-testid="library-matrix-export-csv"
-                        onClick={() => void handleExportMatrix('csv')}
-                        className="dl-btn dl-btn-ghost dl-btn-sm"
-                      >
-                        <Download className="h-3.5 w-3.5" /> 导出 CSV
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="library-matrix-export-md"
-                        onClick={() => void handleExportMatrix('markdown')}
-                        className="dl-btn dl-btn-ghost dl-btn-sm"
-                      >
-                        {exportCopied === 'markdown' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                        {exportCopied === 'markdown' ? '已复制 MD' : '复制 Markdown'}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="library-matrix-export-latex"
-                        onClick={() => void handleExportMatrix('latex')}
+                        data-testid="library-matrix-export-dropdown"
+                        aria-haspopup="menu"
+                        aria-expanded={matrixExportMenuOpen}
+                        onClick={() => setMatrixExportMenuOpen((v) => !v)}
                         className="dl-btn dl-btn-outline dl-btn-sm"
                       >
-                        {exportCopied === 'latex' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                        {exportCopied === 'latex' ? '已复制 LaTeX' : '复制 LaTeX booktabs 三线表'}
+                        <Download className="h-3.5 w-3.5" />
+                        <span>导出矩阵</span>
+                        <ChevronDown className="h-3.5 w-3.5 opacity-70" />
                       </button>
+                      {matrixExportMenuOpen && (
+                        <div
+                          role="menu"
+                          className="dl-popover dl-pop-in absolute right-0 top-[34px] z-30 w-56 rounded-xl p-1 text-[12.5px]"
+                          style={{
+                            backgroundColor: 'var(--dl-elevated)',
+                            borderColor: 'var(--dl-border)',
+                          }}
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="library-matrix-export-csv"
+                            onClick={() => {
+                              setMatrixExportMenuOpen(false);
+                              void handleExportMatrix('csv');
+                            }}
+                            className="w-full h-[30px] px-2.5 rounded-lg flex items-center gap-2 text-left hover:bg-[var(--dl-hover)]"
+                            style={{ color: 'var(--dl-text)' }}
+                          >
+                            <Download className="h-3.5 w-3.5 shrink-0" />
+                            <span>导出 CSV 表格</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="library-matrix-export-md"
+                            onClick={() => {
+                              setMatrixExportMenuOpen(false);
+                              void handleExportMatrix('markdown');
+                            }}
+                            className="w-full h-[30px] px-2.5 rounded-lg flex items-center gap-2 text-left hover:bg-[var(--dl-hover)]"
+                            style={{ color: 'var(--dl-text)' }}
+                          >
+                            {exportCopied === 'markdown' ? (
+                              <Check className="h-3.5 w-3.5 shrink-0" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                            <span>{exportCopied === 'markdown' ? '已复制 Markdown' : '复制 Markdown 表格'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="library-matrix-export-latex"
+                            onClick={() => {
+                              setMatrixExportMenuOpen(false);
+                              void handleExportMatrix('latex');
+                            }}
+                            className="w-full h-[30px] px-2.5 rounded-lg flex items-center gap-2 text-left hover:bg-[var(--dl-hover)]"
+                            style={{ color: 'var(--dl-text)' }}
+                          >
+                            {exportCopied === 'latex' ? (
+                              <Check className="h-3.5 w-3.5 shrink-0" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                            <span>
+                              {exportCopied === 'latex' ? '已复制 LaTeX' : '复制 LaTeX booktabs 三线表'}
+                            </span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -2247,14 +2424,40 @@ export const LiteratureLibrary: React.FC<Props> = ({
                                     {cell?.value || '—'}
                                   </div>
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    {statusBadge(st, cell?.page_number, true)}
-                                    {(cell?.verified || cell?.manual_verified) && (
-                                      <span
-                                        className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11.5px] font-medium dl-status-ok"
-                                      >
-                                        已核验 ✓
-                                      </span>
-                                    )}
+                                    {(() => {
+                                      const mk = cellMatchKind(cell);
+                                      if (mk === 'human_verified') {
+                                        return (
+                                          <span
+                                            data-testid="provenance-status-fulltext"
+                                            className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11.5px] font-medium dl-status-ok"
+                                          >
+                                            <Check className="h-3 w-3" /> 人工已核验
+                                          </span>
+                                        );
+                                      }
+                                      if (mk === 'exact_match') {
+                                        return (
+                                          <span
+                                            data-testid="provenance-status-fulltext"
+                                            className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11.5px] font-medium dl-status-info"
+                                          >
+                                            {cell?.page_number ? `p.${cell.page_number} · 精确原文命中` : '精确原文命中'}
+                                          </span>
+                                        );
+                                      }
+                                      if (mk === 'token_approx') {
+                                        return (
+                                          <span
+                                            data-testid="provenance-status-unverified"
+                                            className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11.5px] font-medium dl-status-warn"
+                                          >
+                                            词项近似（待人工核对）
+                                          </span>
+                                        );
+                                      }
+                                      return statusBadge(st, cell?.page_number, true);
+                                    })()}
                                     {cell?.original_value && cell.original_value !== cell.value && (
                                       <span
                                         className="rounded px-1 py-0.5 text-[11.5px]"
@@ -2505,302 +2708,183 @@ export const LiteratureLibrary: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Right provenance split pane: never covers the left library view on desktop */}
+      {/* Unified Evidence Peek right pane (never covers left library view on desktop) */}
       {source && (
-        <>
-          <div
-            aria-hidden="true"
-            onClick={closeSource}
-            className="md:hidden fixed inset-0 z-30 bg-black/30"
-          />
-          <aside
-            data-testid="library-source-drawer"
-            aria-label="原文页码溯源阅读器"
-            className="dl-floating-pane fixed inset-y-0 right-0 z-40 w-full max-w-[92vw] md:static md:inset-auto md:z-auto md:max-w-none h-full shrink-0 flex flex-col border-l overflow-hidden dl-slide-right"
-            style={{ width: 'min(400px, 34vw)' }}
-          >
-            <div className="shrink-0 px-4 py-3 border-b space-y-2" style={{ borderColor: 'var(--dl-border-soft)' }}>
-              <div className="flex items-start gap-2">
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="text-[13.5px] font-semibold leading-5" style={{ color: 'var(--dl-text)' }}>
-                    {source.title}
-                  </div>
-                  <div className="text-[12px] flex flex-wrap items-center gap-2" style={{ color: 'var(--dl-text-muted)' }}>
-                    <span>{source.year || '年份未收录'}</span>
-                    {source.doi && <span className="truncate">{source.doi}</span>}
-                    {sourcePage && (
-                      <span
-                        data-testid="source-drawer-page"
-                        className="font-medium"
-                        style={{ color: 'var(--dl-text-secondary)' }}
-                      >
-                        第 {sourcePage} 页
-                      </span>
-                    )}
-                  </div>
-                </div>
+        <EvidencePeekDrawer
+          projectId={projectId}
+          target={{
+            paperId: source.paperId,
+            title: source.title,
+            year: source.year,
+            doi: source.doi,
+            pageNumber: sourcePage,
+            exactQuote: source.exactQuote,
+            sourceScope: source.sourceScope,
+            status: sourceStatus,
+            humanVerified: activeMatrixRef ? isCellHumanVerified(activeMatrixRef.cell) : false,
+            hasLocalPdf: hasLocalPdf(sourcePaper || ({} as LibraryPaper)),
+          }}
+          fallbackChunks={sourceChunks}
+          fallbackLoading={sourceLoading}
+          fallbackNotice={sourceNotice}
+          pdfView={pdfView}
+          onPdfViewChange={setPdfView}
+          statusBadgeNode={statusBadge(sourceStatus, sourceStatus === 'unverified' ? undefined : sourcePage)}
+          headerActions={
+            <>
+              {activeMatrixRef && (
                 <button
                   type="button"
-                  aria-label="关闭原文溯源阅读器"
-                  data-testid="source-drawer-close"
-                  onClick={closeSource}
-                  className="p-1 rounded hover:bg-[var(--dl-hover)] shrink-0"
-                  style={{ color: 'var(--dl-text-muted)' }}
+                  data-testid="source-drawer-verify-btn"
+                  disabled={cellSaving}
+                  onClick={() => void handleToggleCellVerified()}
+                  className={`dl-btn dl-btn-sm ${
+                    isCellHumanVerified(activeMatrixRef.cell)
+                      ? 'dl-status-ok border'
+                      : 'dl-btn-outline'
+                  }`}
                 >
-                  <X className="h-4 w-4" />
+                  <Check className="h-3.5 w-3.5" />
+                  {isCellHumanVerified(activeMatrixRef.cell) ? '人工已核验' : '标记人工核验'}
                 </button>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <span data-testid="source-drawer-status">
-                  {statusBadge(sourceStatus, sourceStatus === 'unverified' ? undefined : sourcePage)}
-                </span>
-                {activeMatrixRef && (
-                  <button
-                    type="button"
-                    data-testid="source-drawer-verify-btn"
-                    disabled={cellSaving}
-                    onClick={() => void handleToggleCellVerified()}
-                    className={`dl-btn dl-btn-sm ${
-                      activeMatrixRef.cell.verified || activeMatrixRef.cell.manual_verified
-                        ? 'dl-status-ok border'
-                        : 'dl-btn-outline'
-                    }`}
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    {activeMatrixRef.cell.verified || activeMatrixRef.cell.manual_verified
-                      ? '已核验 ✓'
-                      : '标记已核验'}
-                  </button>
-                )}
-                {activeMatrixRef && (
-                  <button
-                    type="button"
-                    data-testid="source-drawer-crystallize-btn"
-                    disabled={Boolean(crystallizingKey)}
-                    onClick={() => void handleCrystallizeCell()}
-                    className="dl-btn dl-btn-outline dl-btn-sm"
-                  >
-                    {crystallizingKey === activeCellKey ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Gem className="h-3.5 w-3.5" />
-                    )}
-                    {activeCellKey && crystallizedKeys[activeCellKey] ? '已沉淀 ✓' : '沉淀结晶'}
-                  </button>
-                )}
-                {hasLocalPdf(sourcePaper || ({} as LibraryPaper)) && (
-                  <button
-                    type="button"
-                    data-testid="source-drawer-toggle-pdf"
-                    onClick={() => setPdfView((v) => !v)}
-                    className="dl-btn dl-btn-outline dl-btn-sm ml-auto"
-                  >
-                    <FileText className="h-3.5 w-3.5" />
-                    {pdfView ? '原文摘录视图' : 'PDF 原页视图'}
-                  </button>
-                )}
-              </div>
-
-              {/* Auditable Cell Inline Editor & Revision Comparison */}
+              )}
               {activeMatrixRef && (
-                <div
-                  data-testid="source-drawer-cell-audit"
-                  className="rounded-lg border p-2.5 space-y-2 text-[12px]"
-                  style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-wash-bg)' }}
+                <button
+                  type="button"
+                  data-testid="source-drawer-crystallize-btn"
+                  disabled={Boolean(crystallizingKey)}
+                  onClick={() => void handleCrystallizeCell()}
+                  className="dl-btn dl-btn-outline dl-btn-sm"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium truncate" style={{ color: 'var(--dl-text)' }}>
-                      列：{activeMatrixRef.col}
-                    </span>
-                    {!cellEditing && (
-                      <button
-                        type="button"
-                        data-testid="source-drawer-edit-cell-btn"
-                        onClick={() => {
-                          setCellDraftValue(activeMatrixRef.cell.value || '');
-                          setCellDraftNote(activeMatrixRef.cell.note || '');
-                          setCellEditing(true);
-                        }}
-                        className="inline-flex items-center gap-1 text-[11.5px] hover:underline shrink-0"
-                        style={{ color: 'var(--dl-text-secondary)' }}
-                      >
-                        <Pencil className="h-3 w-3" /> 修正数值/描述
-                      </button>
-                    )}
-                  </div>
-
-                  {cellEditing ? (
-                    <div className="space-y-2">
-                      <textarea
-                        rows={2}
-                        aria-label="修正单元格值"
-                        value={cellDraftValue}
-                        onChange={(e) => setCellDraftValue(e.target.value)}
-                        className="w-full rounded-md border px-2 py-1.5 text-[12px] outline-none resize-y"
-                        style={{
-                          backgroundColor: 'var(--dl-card)',
-                          borderColor: 'var(--dl-border)',
-                          color: 'var(--dl-text)',
-                        }}
-                      />
-                      <input
-                        type="text"
-                        aria-label="修订备注"
-                        value={cellDraftNote}
-                        onChange={(e) => setCellDraftNote(e.target.value)}
-                        placeholder="核验说明 / 修订依据（可选）"
-                        className="w-full rounded-md border px-2 py-1 text-[12px] outline-none"
-                        style={{
-                          backgroundColor: 'var(--dl-card)',
-                          borderColor: 'var(--dl-border)',
-                          color: 'var(--dl-text)',
-                        }}
-                      />
-                      <div className="flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setCellEditing(false)}
-                          className="dl-btn dl-btn-ghost dl-btn-sm"
-                        >
-                          取消
-                        </button>
-                        <button
-                          type="button"
-                          disabled={cellSaving}
-                          onClick={() => void handleSaveCellEdit()}
-                          className="dl-btn dl-btn-primary dl-btn-sm"
-                        >
-                          {cellSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
-                          保存并核验
-                        </button>
-                      </div>
-                    </div>
+                  {crystallizingKey === activeCellKey ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <div className="space-y-1">
-                      <div className="leading-5" style={{ color: 'var(--dl-text-secondary)' }}>
-                        当前值：{activeMatrixRef.cell.value || '—'}
-                      </div>
-                      {activeMatrixRef.cell.original_value &&
-                        activeMatrixRef.cell.original_value !== activeMatrixRef.cell.value && (
-                          <div
-                            data-testid="source-drawer-original-value"
-                            className="text-[11.5px] leading-5"
-                            style={{ color: 'var(--dl-text-muted)' }}
-                          >
-                            修订前原值：
-                            <span className="line-through">{activeMatrixRef.cell.original_value}</span>
-                          </div>
-                        )}
-                      {activeMatrixRef.cell.note && (
-                        <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                          核验备注：{activeMatrixRef.cell.note}
-                        </div>
-                      )}
-                    </div>
+                    <Gem className="h-3.5 w-3.5" />
+                  )}
+                  {activeCellKey && crystallizedKeys[activeCellKey]
+                    ? '已沉淀'
+                    : isCellHumanVerified(activeMatrixRef.cell)
+                      ? '沉淀结晶'
+                      : '沉淀为候选'}
+                </button>
+              )}
+            </>
+          }
+          auditSlot={
+            activeMatrixRef ? (
+              <div
+                data-testid="source-drawer-cell-audit"
+                className="rounded-lg border p-2.5 space-y-2 text-[12px]"
+                style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-wash-bg)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium truncate" style={{ color: 'var(--dl-text)' }}>
+                    列：{activeMatrixRef.col}
+                  </span>
+                  {!cellEditing && (
+                    <button
+                      type="button"
+                      data-testid="source-drawer-edit-cell-btn"
+                      onClick={() => {
+                        setCellDraftValue(activeMatrixRef.cell.value || '');
+                        setCellDraftNote(activeMatrixRef.cell.note || '');
+                        setCellEditing(true);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11.5px] hover:underline shrink-0"
+                      style={{ color: 'var(--dl-text-secondary)' }}
+                    >
+                      <Pencil className="h-3 w-3" /> 修正数值/描述
+                    </button>
                   )}
                 </div>
-              )}
-            </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-3">
-              <div
-                className="flex items-center gap-1.5 text-[12px] font-medium"
-                style={{ color: 'var(--dl-text-secondary)' }}
-              >
-                <Lightbulb className="h-3.5 w-3.5" />
-                {pdfView ? 'PDF 原页视图' : '原文高亮摘录'}
-              </div>
-
-              {pdfView ? (
-                <iframe
-                  data-testid="source-drawer-pdf"
-                  title={`${source.title} 原文 PDF`}
-                  src={sourcePdfUrl}
-                  className="w-full h-[calc(100%-36px)] min-h-[520px] rounded-lg border"
-                  style={{ borderColor: 'var(--dl-border)' }}
-                />
-              ) : (
-                <>
-                  {source.exactQuote && (
-                    <div
-                      data-testid="source-drawer-quote"
-                      className="rounded-lg px-3 py-2.5 border text-[12.5px] leading-6"
+                {cellEditing ? (
+                  <div className="space-y-2">
+                    <textarea
+                      rows={2}
+                      aria-label="修正单元格值"
+                      value={cellDraftValue}
+                      onChange={(e) => setCellDraftValue(e.target.value)}
+                      className="w-full rounded-md border px-2 py-1.5 text-[12px] outline-none resize-y"
                       style={{
+                        backgroundColor: 'var(--dl-card)',
                         borderColor: 'var(--dl-border)',
-                        backgroundColor: 'var(--dl-subtle)',
-                        color: 'var(--dl-text-secondary)',
+                        color: 'var(--dl-text)',
                       }}
-                    >
-                      <div className="text-[11.5px] mb-1" style={{ color: 'var(--dl-text-muted)' }}>
-                        核验原句
-                      </div>
-                      {source.exactQuote}
-                    </div>
-                  )}
-                  {sourceLoading ? (
-                    <div
-                      className="py-10 flex items-center justify-center gap-2 text-[12.5px]"
-                      style={{ color: 'var(--dl-text-muted)' }}
-                    >
-                      <Loader2 className="h-4 w-4 animate-spin" /> 正在读取原文分块…
-                    </div>
-                  ) : sourceChunks.length > 0 ? (
-                    <div className="space-y-3" data-testid="source-drawer-chunks">
-                      {sourceChunks.map((chunk, idx) => (
-                        <article
-                          key={`${chunk.page_number}-${idx}`}
-                          className="rounded-lg border px-3 py-2.5 space-y-1.5"
-                          style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-card)' }}
-                        >
-                          <div
-                            className="flex flex-wrap items-center gap-2 text-[11.5px]"
-                            style={{ color: 'var(--dl-text-muted)' }}
-                          >
-                            <span>第 {chunk.page_number} 页</span>
-                            {chunk.section && <span>· {chunk.section}</span>}
-                            {chunk.source_scope && <span>· {chunk.source_scope}</span>}
-                          </div>
-                          <p
-                            className="text-[12.5px] leading-6 whitespace-pre-wrap"
-                            style={{ color: 'var(--dl-text-secondary)' }}
-                          >
-                            {highlightParts(chunk.text, source.exactQuote || '').map((part, pidx) =>
-                              part.hit ? (
-                                <mark
-                                  key={pidx}
-                                  data-testid="source-drawer-highlight"
-                                  className="rounded px-0.5"
-                                  style={{ backgroundColor: 'var(--dl-status-warn-bg)', color: 'var(--dl-text)' }}
-                                >
-                                  {part.text}
-                                </mark>
-                              ) : (
-                                <React.Fragment key={pidx}>{part.text}</React.Fragment>
-                              ),
-                            )}
-                          </p>
-                        </article>
-                      ))}
-                    </div>
-                  ) : (
-                    <EmptyState
-                      compact
-                      title="暂无原文分块"
-                      description={
-                        sourceNotice || '该文献尚未索引全文分块；可在文献列表中拉取全文，或切换 PDF 原页视图。'
-                      }
                     />
-                  )}
-                  {sourceNotice && sourceChunks.length > 0 && (
-                    <p className="text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                      {sourceNotice}
-                    </p>
-                  )}
-                </>
-              )}
-            </div>
-          </aside>
-        </>
+                    <input
+                      type="text"
+                      aria-label="修订备注"
+                      value={cellDraftNote}
+                      onChange={(e) => setCellDraftNote(e.target.value)}
+                      placeholder="核验说明 / 修订依据（可选）"
+                      className="w-full rounded-md border px-2 py-1 text-[12px] outline-none"
+                      style={{
+                        backgroundColor: 'var(--dl-card)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setCellEditing(false)}
+                        className="dl-btn dl-btn-ghost dl-btn-sm"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cellSaving}
+                        onClick={() => void handleSaveCellEdit()}
+                        className="dl-btn dl-btn-primary dl-btn-sm"
+                      >
+                        {cellSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                        保存并核验
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <div className="leading-5" style={{ color: 'var(--dl-text-secondary)' }}>
+                      当前值：{activeMatrixRef.cell.value || '—'}
+                    </div>
+                    {activeMatrixRef.cell.original_value &&
+                      activeMatrixRef.cell.original_value !== activeMatrixRef.cell.value && (
+                        <div
+                          data-testid="source-drawer-original-value"
+                          className="text-[11.5px] leading-5"
+                          style={{ color: 'var(--dl-text-muted)' }}
+                        >
+                          修订前原值：
+                          <span className="line-through">{activeMatrixRef.cell.original_value}</span>
+                        </div>
+                      )}
+                    {activeMatrixRef.cell.note && (
+                      <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                        核验备注：{activeMatrixRef.cell.note}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : undefined
+          }
+          onClose={closeSource}
+          onShowToast={showToast}
+        />
+      )}
+
+      {citationImportOpen && (
+        <CitationImportModal
+          projectId={projectId}
+          onClose={() => setCitationImportOpen(false)}
+          onImported={() => {
+            void reloadPapers();
+            setPrismaRefresh((n) => n + 1);
+          }}
+          onShowToast={showToast}
+        />
       )}
     </div>
   );
