@@ -952,14 +952,101 @@ def run_desktop_smoke(
         shutil.rmtree(smoke_root, ignore_errors=True)
 
 
-def write_checksums(artifacts: list[Path], out_dir: Path) -> Path:
+def _is_archive_or_installer(path: Path) -> bool:
+    name_low = path.name.lower()
+    if name_low.startswith("."):
+        return False
+    if name_low.endswith((".tar.gz", ".tar.xz")):
+        return True
+    return path.suffix.lower() in (".exe", ".dmg", ".appimage", ".deb", ".rpm", ".zip", ".tgz", ".7z")
+
+
+def collect_checksum_targets(out_dir: Path, artifacts: list[Path] | None = None) -> list[Path]:
+    """Collect installers, archives, and key unpacked executables strictly inside `out_dir`."""
+    out_root = out_dir.resolve()
+    candidates: dict[str, Path] = {}
+
+    def _add_if_safe(candidate: Path) -> None:
+        if not candidate.is_file() or candidate.is_symlink():
+            return
+        try:
+            resolved = candidate.resolve()
+            rel = resolved.relative_to(out_root)
+        except (OSError, ValueError):
+            return
+        if not rel.parts:
+            return
+        candidates[rel.as_posix()] = resolved
+
+    for art in artifacts or []:
+        _add_if_safe(Path(art))
+
+    if out_root.is_dir():
+        for entry in out_root.iterdir():
+            if entry.is_file() and _is_archive_or_installer(entry):
+                _add_if_safe(entry)
+
+        exe_patterns = (
+            "win-unpacked/ProbeLab.exe",
+            "win-*-unpacked/ProbeLab.exe",
+            "win-unpacked/resources/backend-bin/probelab-backend.exe",
+            "win-*-unpacked/resources/backend-bin/probelab-backend.exe",
+            "linux-unpacked/probelab",
+            "linux-unpacked/probelab-desktop",
+            "linux-unpacked/ProbeLab",
+            "linux-unpacked/resources/backend-bin/probelab-backend",
+            "mac/ProbeLab.app/Contents/MacOS/ProbeLab",
+            "mac-*/ProbeLab.app/Contents/MacOS/ProbeLab",
+            "mac/ProbeLab.app/Contents/Resources/backend-bin/probelab-backend",
+            "mac-*/ProbeLab.app/Contents/Resources/backend-bin/probelab-backend",
+        )
+        for pattern in exe_patterns:
+            for hit in out_root.glob(pattern):
+                _add_if_safe(hit)
+
+    return [candidates[k] for k in sorted(candidates)]
+
+
+def write_checksums(
+    artifacts: list[Path],
+    out_dir: Path,
+    *,
+    include_extra_outputs: bool = True,
+) -> Path:
+    """Write standard LF-normalized `SHA256SUMS.txt` using safe POSIX relative paths only."""
+    out_root = out_dir.resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+    if include_extra_outputs:
+        targets = collect_checksum_targets(out_root, artifacts)
+    else:
+        targets = []
+        seen: set[str] = set()
+        for art in artifacts:
+            p = Path(art)
+            if not p.is_file() or p.is_symlink():
+                raise ValueError(f"Refusing to checksum missing or symlink artifact: {p}")
+            resolved = p.resolve()
+            rel_key = resolved.relative_to(out_root).as_posix()
+            if rel_key not in seen:
+                seen.add(rel_key)
+                targets.append(resolved)
+        targets.sort(key=lambda p: p.relative_to(out_root).as_posix())
+
     lines: list[str] = []
-    for art in sorted(artifacts, key=lambda p: p.name):
-        digest = _sha256_file(art)
-        (out_dir / f"{art.name}.sha256").write_text(f"{digest}  {art.name}\n", encoding="utf-8")
-        lines.append(f"{digest}  {art.name}")
-    sums = out_dir / "SHA256SUMS.txt"
-    sums.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for target in targets:
+        rel = target.relative_to(out_root)
+        rel_posix = rel.as_posix()
+        digest = _sha256_file(target)
+        # Only place per-file .sha256 sidecars at out_dir root so signed app bundles stay untouched.
+        if len(rel.parts) == 1:
+            (out_root / f"{target.name}.sha256").write_text(
+                f"{digest}  {rel_posix}\n", encoding="utf-8", newline="\n"
+            )
+        lines.append(f"{digest}  {rel_posix}")
+
+    sums = out_root / "SHA256SUMS.txt"
+    content = ("\n".join(lines) + "\n") if lines else ""
+    sums.write_text(content, encoding="utf-8", newline="\n")
     return sums
 
 
@@ -1121,7 +1208,10 @@ def main() -> int:
 
         # 8. Checksums & smoke
         print("[build_desktop] [6/6] Writing checksums and running smoke test...")
-        write_checksums(artifacts, out_dir)
+        sums_path = write_checksums(artifacts, out_dir)
+        checksum_entries = [
+            line for line in sums_path.read_text(encoding="utf-8").splitlines() if line.strip()
+        ]
 
         # 9. Smoke test unpacked desktop executable
         smoke_result: dict[str, Any] | None = None
@@ -1152,6 +1242,8 @@ def main() -> int:
                 }
                 for p in artifacts
             ],
+            "checksums_file": sums_path.name,
+            "checksum_entries_count": len(checksum_entries),
             "alignment": align_info,
             "backend": backend_info,
             "frontend_files": fe_count,
