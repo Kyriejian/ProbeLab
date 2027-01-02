@@ -430,6 +430,145 @@ export function statResultToBooktabsSpec(
     };
   }
 
+  // Round 9: Dunnett post-hoc comparisons
+  if (testName === 'dunnett' && Array.isArray(statResult.comparisons)) {
+    const rows = statResult.comparisons.map((c: any) => [
+      `${String(c.treatment ?? '')} vs ${String(c.control ?? statResult.control_label ?? 'Control')}`,
+      String(c.n_treatment ?? '—'),
+      fmtNum(c.mean_diff, 4),
+      fmtNum(c.se, 4),
+      fmtNum(c.t_stat, 4),
+      fmtP(c.p_value),
+      c.ci_low != null || c.ci_high != null
+        ? `[${c.ci_low != null ? fmtNum(c.ci_low, 4) : '-∞'}, ${c.ci_high != null ? fmtNum(c.ci_high, 4) : '+∞'}]`
+        : '—',
+      c.significant ? '*' : 'ns',
+    ]);
+    return {
+      caption: `${testLabel} — 事后多重比较（对照：${String(statResult.control_label || 'Control')}）`,
+      label: 'tab:dunnett-comparisons',
+      headers: ['对比组', 'n', '均值差', 'SE', 't', 'p', '置信区间', '显著性'],
+      rows,
+      alignments: ['l', 'r', 'r', 'r', 'r', 'r', 'c', 'c'],
+      note: noteParts.join(' ') || `df = ${statResult.df_error ?? '—'}, critical |t| = ${fmtNum(statResult.critical_value, 4)}.`,
+      source_label: 'dunnett',
+    };
+  }
+
+  // Round 9: Correlation matrix + FDR
+  if (testName === 'correlation_matrix' && Array.isArray(statResult.all_pairs)) {
+    const rows = statResult.all_pairs.map((p: any) => [
+      `${String(p.var_x ?? '')} vs ${String(p.var_y ?? '')}`,
+      String(p.n ?? statResult.n ?? '—'),
+      fmtNum(p.r, 4),
+      fmtP(p.p_value),
+      fmtP(p.q_value),
+      p.significant ? '*' : 'ns',
+    ]);
+    return {
+      caption: `${testLabel} — 变量配对相关性与多重校正`,
+      label: 'tab:correlation-matrix-fdr',
+      headers: ['变量对', 'n', '相关系数', 'p (原始)', 'q (校正)', '显著性'],
+      rows,
+      alignments: ['l', 'r', 'r', 'r', 'r', 'c'],
+      note: noteParts.join(' ') || `Method: ${statResult.correlation_method ?? 'pearson'}, adjust: ${statResult.adjust_method ?? 'bh_fdr'}.`,
+      source_label: 'correlation_matrix',
+    };
+  }
+
+  // Round 9: PCA scree & loadings
+  if (testName === 'pca' && Array.isArray(statResult.scree_data)) {
+    const rows = statResult.scree_data.map((s: any) => [
+      String(s.component ?? ''),
+      fmtNum(s.singular_value, 4),
+      fmtNum(s.eigenvalue, 4),
+      `${fmtNum(Number(s.explained_variance_ratio ?? 0) * 100, 3)}%`,
+      `${fmtNum(Number(s.cumulative_variance_ratio ?? 0) * 100, 3)}%`,
+    ]);
+    const subTables: BooktabsTableSpec['sub_tables'] = [];
+    if (Array.isArray(statResult.loadings) && Array.isArray(statResult.feature_names) && Array.isArray(statResult.component_names)) {
+      const comps: string[] = statResult.component_names.slice(0, 4);
+      subTables.push({
+        caption: `${testLabel} — 特征载荷矩阵`,
+        label: 'tab:pca-loadings',
+        headers: ['特征', ...comps],
+        rows: statResult.feature_names.map((fn: string, j: number) => [
+          fn,
+          ...comps.map((_, k: number) => fmtNum(statResult.loadings?.[j]?.[k], 4)),
+        ]),
+        alignments: ['l', ...comps.map(() => 'r' as const)],
+      });
+    }
+    return {
+      caption: `${testLabel} — 主成分方差解释表`,
+      label: 'tab:pca-variance',
+      headers: ['主成分', '奇异值', '特征值', '解释方差比', '累计方差比'],
+      rows,
+      alignments: ['l', 'r', 'r', 'r', 'r'],
+      note: noteParts.join(' ') || undefined,
+      sub_tables: subTables,
+      source_label: 'pca',
+    };
+  }
+
+  // Round 9: Kaplan-Meier Survival & Log-Rank
+  if (testName === 'survival_km' && statResult.curves && typeof statResult.curves === 'object') {
+    const order: string[] = Array.isArray(statResult.group_order)
+      ? statResult.group_order
+      : Object.keys(statResult.curves);
+    const lrGroups = new Map<string, any>(
+      Array.isArray(statResult.logrank?.groups)
+        ? statResult.logrank.groups.map((g: any) => [String(g.group), g])
+        : [],
+    );
+    const rows = order.map((gName) => {
+      const c = statResult.curves[gName] || {};
+      const lr = lrGroups.get(gName);
+      return [
+        gName,
+        String(c.n ?? '—'),
+        String(c.events ?? '—'),
+        String(c.censored ?? '—'),
+        c.median_survival != null ? fmtNum(c.median_survival, 4) : '未达中位',
+        lr ? fmtNum(lr.expected, 3) : '—',
+      ];
+    });
+    return {
+      caption: `${testLabel} — 分组生存汇总与 Log-Rank 检验`,
+      label: 'tab:survival-km',
+      headers: ['分组', 'N', '事件数', '删失数', '中位生存时间', '期望事件'],
+      rows,
+      alignments: ['l', 'r', 'r', 'r', 'r', 'r'],
+      note: noteParts.join(' ') || undefined,
+      source_label: 'survival_km',
+    };
+  }
+
+  // Round 9: 4PL / Hill dose-response
+  if (testName === 'dose_response_4pl' && statResult.params) {
+    const order = ['top', 'bottom', 'ec50_ic50', 'Hill_slope'];
+    const rows = order.map((k) => {
+      const val = statResult.params?.[k] ?? statResult[k.toLowerCase()];
+      return [
+        k,
+        fmtNum(val, 5),
+        fmtNum(statResult.param_se?.[k], 4),
+        fmtCi(statResult.param_ci95?.[k]),
+      ];
+    });
+    return {
+      caption: `${testLabel} — 四参数 4PL/Hill 拟合参数`,
+      label: 'tab:dose-response-4pl',
+      headers: ['参数', '估值', 'SE', '95% CI'],
+      rows,
+      alignments: ['l', 'r', 'r', 'c'],
+      note:
+        noteParts.join(' ') ||
+        `R² = ${fmtNum(statResult.r2, 5)}, RMSE = ${fmtNum(statResult.rmse, 4)}, converged = ${String(Boolean(statResult.converged))}.`,
+      source_label: 'dose_response_4pl',
+    };
+  }
+
   // Generic key-value summary table for paired/one-sample/non-parametric/correlation/chi2/fisher
   const kvRows: string[][] = [];
   const pushIf = (label: string, val: string | null | undefined) => {

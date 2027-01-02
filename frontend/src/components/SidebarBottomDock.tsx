@@ -4,9 +4,11 @@ import {
   BarChart3,
   Check,
   ChevronDown,
+  ChevronRight,
   FolderOpen,
   FolderPlus,
   Gem,
+  Loader2,
   Minimize2,
   Monitor,
   MoreHorizontal,
@@ -16,7 +18,12 @@ import {
   Table2,
 } from 'lucide-react';
 import { api } from '../api';
-import { getConversationUsageSummary, probeR8Capabilities } from '../apiR8Platform';
+import {
+  getConversationUsageSummary,
+  getProjectBudget,
+  probeR8Capabilities,
+  updateProjectBudget,
+} from '../apiR8Platform';
 import { exportProjectArchive, getDesktopBridge } from '../apiCommercial';
 import { THREE_THEME_OPTIONS } from '../theme';
 import type {
@@ -24,7 +31,11 @@ import type {
   PaperThemePresetId,
   SidebarTreeMode,
 } from '../types';
-import type { ConversationUsageSummary, TokenCostBucket } from '../types/r8Platform';
+import type {
+  ConversationUsageSummary,
+  ProjectBudget,
+  TokenCostBucket,
+} from '../types/r8Platform';
 
 export interface SidebarBottomDockProps {
   activeProjectId: string;
@@ -84,7 +95,17 @@ export const SidebarBottomDock: React.FC<SidebarBottomDockProps> = ({
   const [ctxError, setCtxError] = useState(false);
   const [usageSummary, setUsageSummary] = useState<ConversationUsageSummary | null>(null);
   const [usageLedgerReady, setUsageLedgerReady] = useState<boolean>(false);
+  const [budgetOpen, setBudgetOpen] = useState(false);
+  const [projectBudget, setProjectBudget] = useState<ProjectBudget | null>(null);
+  const [budgetLoading, setBudgetLoading] = useState(false);
+  const [budgetSaving, setBudgetSaving] = useState(false);
+  const [budgetSoftDraft, setBudgetSoftDraft] = useState('');
+  const [budgetHardDraft, setBudgetHardDraft] = useState('');
+  const [budgetError, setBudgetError] = useState('');
   const rootRef = useRef<HTMLDivElement>(null);
+
+  const effectiveProjectId =
+    activeProjectId && activeProjectId !== 'all' ? activeProjectId : 'default';
 
   const shortcutModLabel =
     typeof navigator !== 'undefined' && /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '')
@@ -156,6 +177,80 @@ export const SidebarBottomDock: React.FC<SidebarBottomDockProps> = ({
       window.removeEventListener('keydown', onKey);
     };
   }, [openMenu]);
+
+  useEffect(() => {
+    setProjectBudget(null);
+    setBudgetError('');
+    setBudgetSoftDraft('');
+    setBudgetHardDraft('');
+  }, [effectiveProjectId]);
+
+  useEffect(() => {
+    if (openMenu !== 'context' || !usageLedgerReady) return;
+    let cancelled = false;
+    setBudgetLoading(true);
+    setBudgetError('');
+    void getProjectBudget(effectiveProjectId)
+      .then((res) => {
+        if (cancelled) return;
+        setProjectBudget(res);
+        if (res.available) {
+          const softVal =
+            res.soft_usd !== undefined
+              ? res.soft_usd
+              : res.monthly_limit_usd != null
+                ? Number((res.monthly_limit_usd * (res.warn_ratio || 0.8)).toFixed(2))
+                : 0;
+          const hardVal = res.hard_usd !== undefined ? res.hard_usd : (res.monthly_limit_usd ?? 0);
+          setBudgetSoftDraft(softVal > 0 ? String(softVal) : '');
+          setBudgetHardDraft(hardVal > 0 ? String(hardVal) : '');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setBudgetLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [openMenu, usageLedgerReady, effectiveProjectId]);
+
+  const handleSaveProjectBudget = async () => {
+    if (budgetSaving) return;
+    const rawSoft = budgetSoftDraft.trim();
+    const rawHard = budgetHardDraft.trim();
+    const softVal = rawSoft === '' ? 0 : Number(rawSoft);
+    const hardVal = rawHard === '' ? 0 : Number(rawHard);
+    if (!Number.isFinite(softVal) || softVal < 0 || !Number.isFinite(hardVal) || hardVal < 0) {
+      setBudgetError('预算阈值必须为非负数字（留空或 0 表示不限制）。');
+      return;
+    }
+    if (softVal > 0 && hardVal > 0 && softVal > hardVal) {
+      setBudgetError('软预警阈值不能高于硬上限阈值。');
+      return;
+    }
+    setBudgetError('');
+    setBudgetSaving(true);
+    try {
+      const updated = await updateProjectBudget(effectiveProjectId, {
+        period: 'monthly',
+        soft_usd: softVal,
+        hard_usd: hardVal,
+      });
+      setProjectBudget(updated);
+      if (!updated.available) {
+        setBudgetError(updated.message || '当前服务尚未启用项目预算控制接口。');
+      } else {
+        onShowToast(
+          softVal > 0 || hardVal > 0
+            ? `已保存项目月度预算：软预警 $${softVal.toFixed(2)} / 硬上限 $${hardVal.toFixed(2)}`
+            : '已清除当前项目月度预算限制',
+          'success',
+        );
+      }
+    } finally {
+      setBudgetSaving(false);
+    }
+  };
 
   useEffect(() => {
     if (!activeConvId) {
@@ -586,6 +681,171 @@ export const SidebarBottomDock: React.FC<SidebarBottomDockProps> = ({
                     <p className="text-[11.5px] leading-snug" style={{ color: 'var(--dl-text-muted)' }}>
                       当前服务未启用实测 Token 账本，以上仅展示字符估算；不会伪造精确费用。
                     </p>
+                  )}
+                </div>
+
+                {/* Collapsible Project Budget Limit Control inside Context/Ledger Popover */}
+                <div className="border-t pt-2 space-y-1.5" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                  <button
+                    type="button"
+                    data-testid="sidebar-dock-budget-toggle"
+                    aria-expanded={budgetOpen}
+                    onClick={() => setBudgetOpen((v) => !v)}
+                    className="dl-interactive w-full flex items-center justify-between gap-2 rounded-md px-1 py-1 text-left cursor-pointer hover:bg-[var(--dl-hover)]"
+                  >
+                    <span className="inline-flex items-center gap-1 text-[11.5px] font-medium" style={{ color: 'var(--dl-text)' }}>
+                      {budgetOpen ? (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <span>项目预算上限</span>
+                    </span>
+                    <span
+                      className="text-[11.5px] font-mono dl-tabular shrink-0"
+                      style={{
+                        color: projectBudget?.hard_exceeded
+                          ? 'var(--dl-status-err)'
+                          : projectBudget?.soft_exceeded
+                            ? 'var(--dl-status-warn)'
+                            : projectBudget?.configured
+                              ? 'var(--dl-text-secondary)'
+                              : 'var(--dl-text-muted)',
+                      }}
+                    >
+                      {projectBudget?.hard_exceeded
+                        ? '已超硬限'
+                        : projectBudget?.soft_exceeded
+                          ? '已超软预警'
+                          : projectBudget?.configured
+                            ? `$${Number(projectBudget.spent_usd ?? projectBudget.spent_month_usd ?? 0).toFixed(2)}`
+                            : '未设限'}
+                    </span>
+                  </button>
+
+                  {budgetOpen && (
+                    <div
+                      data-testid="sidebar-dock-budget-panel"
+                      className="rounded-lg border p-2 space-y-2 text-[11.5px]"
+                      style={{
+                        borderColor: 'var(--dl-border-soft)',
+                        backgroundColor: 'var(--dl-wash-bg)',
+                      }}
+                    >
+                      {budgetLoading && !projectBudget ? (
+                        <div className="flex items-center gap-1.5" style={{ color: 'var(--dl-text-muted)' }}>
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          <span>正在读取预算状态…</span>
+                        </div>
+                      ) : !usageLedgerReady || (projectBudget && !projectBudget.available) ? (
+                        <p className="leading-snug" style={{ color: 'var(--dl-text-muted)' }}>
+                          当前服务暂未启用项目预算控制接口。
+                        </p>
+                      ) : (
+                        <>
+                          <div className="flex items-center justify-between gap-2 font-mono dl-tabular" style={{ color: 'var(--dl-text-secondary)' }}>
+                            <span>本月已计费估算</span>
+                            <span>
+                              ${Number(projectBudget?.spent_usd ?? projectBudget?.spent_month_usd ?? 0).toFixed(4)}
+                            </span>
+                          </div>
+
+                          {(projectBudget?.hard_exceeded || projectBudget?.soft_exceeded) && (
+                            <div
+                              data-testid="sidebar-dock-budget-warning"
+                              className="rounded-md border px-2 py-1.5 leading-snug"
+                              style={{
+                                backgroundColor: projectBudget.hard_exceeded
+                                  ? 'var(--dl-status-err-bg)'
+                                  : 'var(--dl-status-warn-bg)',
+                                borderColor: projectBudget.hard_exceeded
+                                  ? 'var(--dl-status-err-border)'
+                                  : 'var(--dl-status-warn-border)',
+                                color: projectBudget.hard_exceeded
+                                  ? 'var(--dl-status-err)'
+                                  : 'var(--dl-status-warn)',
+                              }}
+                            >
+                              {projectBudget.warning ||
+                                (projectBudget.hard_exceeded
+                                  ? '已触发硬预算上限，建议调整上限或暂停高消耗任务。'
+                                  : '已超过软预警阈值，请注意控制调用频率。')}
+                            </div>
+                          )}
+
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <label className="space-y-0.5 block">
+                              <span className="block text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                软预警 (USD)
+                              </span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.5"
+                                value={budgetSoftDraft}
+                                onChange={(e) => setBudgetSoftDraft(e.target.value)}
+                                placeholder="0"
+                                aria-label="项目预算软预警 USD"
+                                data-testid="sidebar-dock-budget-soft-input"
+                                className="w-full rounded-md border px-2 py-1 text-[11.5px] font-mono dl-tabular outline-none"
+                                style={{
+                                  backgroundColor: 'var(--dl-card)',
+                                  borderColor: 'var(--dl-border)',
+                                  color: 'var(--dl-text)',
+                                }}
+                              />
+                            </label>
+                            <label className="space-y-0.5 block">
+                              <span className="block text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                硬上限 (USD)
+                              </span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.5"
+                                value={budgetHardDraft}
+                                onChange={(e) => setBudgetHardDraft(e.target.value)}
+                                placeholder="0"
+                                aria-label="项目预算硬上限 USD"
+                                data-testid="sidebar-dock-budget-hard-input"
+                                className="w-full rounded-md border px-2 py-1 text-[11.5px] font-mono dl-tabular outline-none"
+                                style={{
+                                  backgroundColor: 'var(--dl-card)',
+                                  borderColor: 'var(--dl-border)',
+                                  color: 'var(--dl-text)',
+                                }}
+                              />
+                            </label>
+                          </div>
+
+                          {budgetError && (
+                            <p className="leading-snug" style={{ color: 'var(--dl-status-err)' }}>
+                              {budgetError}
+                            </p>
+                          )}
+
+                          <button
+                            type="button"
+                            data-testid="sidebar-dock-budget-save-btn"
+                            disabled={budgetSaving}
+                            onClick={() => void handleSaveProjectBudget()}
+                            className="dl-interactive w-full h-[26px] rounded-md border inline-flex items-center justify-center gap-1 text-[11.5px] font-medium cursor-pointer disabled:opacity-50"
+                            style={{
+                              backgroundColor: 'var(--dl-card)',
+                              borderColor: 'var(--dl-border)',
+                              color: 'var(--dl-text)',
+                            }}
+                          >
+                            {budgetSaving ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Check className="h-3 w-3" />
+                            )}
+                            <span>保存预算上限</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
                   )}
                 </div>
 

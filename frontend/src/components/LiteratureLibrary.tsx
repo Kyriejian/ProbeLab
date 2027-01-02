@@ -24,7 +24,12 @@ import {
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../api';
-import { exportCitationsUrl, probeR8Capabilities, resetR8CapabilitiesCache } from '../apiR8Platform';
+import {
+  exportCitationsUrl,
+  probeR8Capabilities,
+  resetR8CapabilitiesCache,
+  updatePaperScreening,
+} from '../apiR8Platform';
 import {
   appendPapersToLibraryMatrix,
   createCrystalFromPayload,
@@ -47,7 +52,7 @@ import type {
   AuditableMatrixRow,
   MatrixPreset,
 } from '../types/r7Matrix';
-import type { MatchMode } from '../types/r8Platform';
+import type { MatchMode, ScreeningStage } from '../types/r8Platform';
 import {
   FALLBACK_MATRIX_PRESETS,
   copyPlainText,
@@ -431,6 +436,9 @@ export const LiteratureLibrary: React.FC<Props> = ({
   const [citationImportOpen, setCitationImportOpen] = useState(false);
   const [prismaOpen, setPrismaOpen] = useState(false);
   const [prismaRefresh, setPrismaRefresh] = useState(0);
+  const [libraryTotalCount, setLibraryTotalCount] = useState<number | null>(null);
+  const [screeningBusyId, setScreeningBusyId] = useState<string>('');
+  const [excludeReasonDrafts, setExcludeReasonDrafts] = useState<Record<string, string>>({});
   const [matrixExportMenuOpen, setMatrixExportMenuOpen] = useState(false);
   const matrixExportMenuRef = useRef<HTMLDivElement>(null);
   const [citationsIoReady, setCitationsIoReady] = useState(false);
@@ -537,8 +545,10 @@ export const LiteratureLibrary: React.FC<Props> = ({
       const res = await api.listLibraryPapers(projectId, controller.signal);
       if (controller.signal.aborted || reloadPapersSeqRef.current !== seq) return;
       const list = Array.isArray(res?.papers) ? res.papers : [];
+      const reportedTotal = Number(res?.stats?.total ?? res?.total ?? list.length);
       setPapers(list);
       setStats(res?.stats || null);
+      setLibraryTotalCount(Number.isFinite(reportedTotal) ? reportedTotal : list.length);
       setApiUnavailable(false);
       setSelectedPaperIds((prev) => prev.filter((id) => list.some((p) => p.id === id)));
     } catch (err) {
@@ -570,6 +580,8 @@ export const LiteratureLibrary: React.FC<Props> = ({
     setNotice(null);
     setSelectedPaperIds([]);
     setExpandedPaperId(null);
+    setLibraryTotalCount(null);
+    setExcludeReasonDrafts({});
     setPaperSearch('');
     setAppendOpen(false);
     setAppendSelection([]);
@@ -626,6 +638,68 @@ export const LiteratureLibrary: React.FC<Props> = ({
   const fulltextCount = useMemo(
     () => stats?.with_fulltext ?? papers.filter((p) => isPaperFulltextIndexed(p)).length,
     [stats, papers],
+  );
+
+  const totalLibraryKnown = useMemo(
+    () => Math.max(papers.length, libraryTotalCount ?? 0, Number(stats?.total ?? 0)),
+    [papers.length, libraryTotalCount, stats?.total],
+  );
+
+  const handleUpdatePaperScreening = useCallback(
+    async (
+      paper: LibraryPaper,
+      nextStage: 'identification' | 'included' | 'excluded',
+      reasonOverride?: string,
+    ) => {
+      if (screeningBusyId) return;
+      const rawReason =
+        nextStage === 'excluded'
+          ? (reasonOverride ?? excludeReasonDrafts[paper.id] ?? paper.exclude_reason ?? '').trim()
+          : '';
+      setScreeningBusyId(paper.id);
+      try {
+        const res = await updatePaperScreening(
+          projectId,
+          paper.id,
+          nextStage as ScreeningStage,
+          nextStage === 'excluded' ? rawReason : undefined,
+        );
+        if (!res.available) {
+          setNotice({
+            tone: 'warn',
+            text: res.message || '当前服务尚未启用单篇 PRISMA 筛查持久化接口。',
+          });
+          return;
+        }
+        if (!res.ok) {
+          setNotice({
+            tone: 'warn',
+            text: res.message || 'PRISMA 筛查状态更新失败。',
+          });
+          return;
+        }
+        const savedStage = String(res.stage || nextStage);
+        const savedReason = savedStage === 'excluded' ? (res.reason ?? rawReason) : '';
+        setPapers((prev) =>
+          prev.map((row) =>
+            row.id === paper.id
+              ? { ...row, screening_stage: savedStage, exclude_reason: savedReason }
+              : row,
+          ),
+        );
+        setExcludeReasonDrafts((prev) => ({ ...prev, [paper.id]: savedReason }));
+        setPrismaRefresh((n) => n + 1);
+        const labelMap: Record<string, string> = {
+          identification: '未筛查',
+          included: '已纳入',
+          excluded: '已排除',
+        };
+        showToast(`已更新 PRISMA 状态：${labelMap[savedStage] || savedStage}`);
+      } finally {
+        setScreeningBusyId('');
+      }
+    },
+    [screeningBusyId, excludeReasonDrafts, projectId, showToast],
   );
 
   const visiblePapers = useMemo(() => {
@@ -1551,7 +1625,13 @@ export const LiteratureLibrary: React.FC<Props> = ({
                 从 Zotero 导入（可选）
               </button>
               <span className="ml-auto flex items-center gap-2.5 dl-tabular text-[12px]" style={{ color: 'var(--dl-text-muted)' }}>
-                <span>共 {stats?.total ?? papers.length} 篇</span>
+                {totalLibraryKnown > papers.length ? (
+                  <span data-testid="library-pagination-hint">
+                    已加载 {papers.length} / 共 {totalLibraryKnown} 篇
+                  </span>
+                ) : (
+                  <span>共 {totalLibraryKnown} 篇</span>
+                )}
                 <span>全文 {fulltextCount} 篇</span>
                 <span>分块 {stats?.chunk_count ?? 0}</span>
               </span>
@@ -1725,6 +1805,9 @@ export const LiteratureLibrary: React.FC<Props> = ({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[12px] dl-tabular" style={{ color: 'var(--dl-text-muted)' }}>
                         显示 {visiblePapers.length} / {papers.length} 篇
+                        {totalLibraryKnown > papers.length
+                          ? `（已加载 ${papers.length} / 共 ${totalLibraryKnown} 篇）`
+                          : ''}
                       </span>
                       <select
                         aria-label="排序方式"
@@ -2008,6 +2091,132 @@ export const LiteratureLibrary: React.FC<Props> = ({
                                           <span>已索引分块：{indexedChunkCount(paper)} 段</span>
                                         )}
                                       </div>
+
+                                      {/* Lightweight PRISMA Screening Control inside expanded detail only */}
+                                      {(() => {
+                                        const rawStage = String(paper.screening_stage || 'included').trim().toLowerCase();
+                                        const normStage: 'identification' | 'included' | 'excluded' =
+                                          rawStage === 'excluded'
+                                            ? 'excluded'
+                                            : rawStage === 'identification' ||
+                                                rawStage === 'screening' ||
+                                                rawStage === 'eligibility' ||
+                                                rawStage === 'identified' ||
+                                                rawStage === 'screened' ||
+                                                rawStage === 'awaiting'
+                                              ? 'identification'
+                                              : 'included';
+                                        const reasonVal =
+                                          excludeReasonDrafts[paper.id] ?? String(paper.exclude_reason || '');
+                                        const isBusy = screeningBusyId === paper.id;
+                                        return (
+                                          <div
+                                            data-testid={`library-paper-screening-${paper.id}`}
+                                            className="rounded-lg border px-3 py-2 space-y-2"
+                                            style={{
+                                              borderColor: 'var(--dl-border-soft)',
+                                              backgroundColor: 'var(--dl-card)',
+                                            }}
+                                          >
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                              <div className="flex items-center gap-2">
+                                                <span className="text-[11.5px] font-medium" style={{ color: 'var(--dl-text-muted)' }}>
+                                                  PRISMA 筛查状态
+                                                </span>
+                                                {isBusy && (
+                                                  <Loader2 className="h-3 w-3 animate-spin" style={{ color: 'var(--dl-text-muted)' }} />
+                                                )}
+                                              </div>
+                                              <div
+                                                role="radiogroup"
+                                                aria-label="PRISMA 筛查状态"
+                                                className="inline-flex items-center gap-1 rounded-md border p-0.5"
+                                                style={{
+                                                  borderColor: 'var(--dl-border)',
+                                                  backgroundColor: 'var(--dl-subtle)',
+                                                }}
+                                              >
+                                                {(
+                                                  [
+                                                    { id: 'identification', label: '未筛查' },
+                                                    { id: 'included', label: '纳入' },
+                                                    { id: 'excluded', label: '排除' },
+                                                  ] as const
+                                                ).map((opt) => {
+                                                  const active = normStage === opt.id;
+                                                  return (
+                                                    <button
+                                                      key={opt.id}
+                                                      type="button"
+                                                      role="radio"
+                                                      aria-checked={active}
+                                                      disabled={isBusy}
+                                                      data-testid={`library-screening-${opt.id}-${paper.id}`}
+                                                      onClick={() => void handleUpdatePaperScreening(paper, opt.id)}
+                                                      className="dl-interactive rounded px-2 py-0.5 text-[11.5px] font-medium cursor-pointer disabled:opacity-50"
+                                                      style={{
+                                                        backgroundColor: active
+                                                          ? opt.id === 'excluded'
+                                                            ? 'var(--dl-status-warn-bg)'
+                                                            : opt.id === 'included'
+                                                              ? 'var(--dl-status-ok-bg)'
+                                                              : 'var(--dl-card)'
+                                                          : 'transparent',
+                                                        color: active
+                                                          ? opt.id === 'excluded'
+                                                            ? 'var(--dl-status-warn)'
+                                                            : opt.id === 'included'
+                                                              ? 'var(--dl-status-ok)'
+                                                              : 'var(--dl-text)'
+                                                          : 'var(--dl-text-secondary)',
+                                                      }}
+                                                    >
+                                                      {opt.label}
+                                                    </button>
+                                                  );
+                                                })}
+                                              </div>
+                                            </div>
+                                            {normStage === 'excluded' && (
+                                              <div className="flex flex-wrap items-center gap-1.5">
+                                                <input
+                                                  type="text"
+                                                  value={reasonVal}
+                                                  onChange={(e) =>
+                                                    setExcludeReasonDrafts((prev) => ({
+                                                      ...prev,
+                                                      [paper.id]: e.target.value,
+                                                    }))
+                                                  }
+                                                  onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                      e.preventDefault();
+                                                      void handleUpdatePaperScreening(paper, 'excluded', reasonVal);
+                                                    }
+                                                  }}
+                                                  placeholder="排除理由（可选，如：非目标体系 / 缺实验对照）"
+                                                  aria-label="排除理由"
+                                                  data-testid={`library-exclude-reason-${paper.id}`}
+                                                  className="flex-1 min-w-[180px] rounded-md border px-2 py-1 text-[12px] outline-none"
+                                                  style={{
+                                                    backgroundColor: 'var(--dl-bg)',
+                                                    borderColor: 'var(--dl-border)',
+                                                    color: 'var(--dl-text)',
+                                                  }}
+                                                />
+                                                <button
+                                                  type="button"
+                                                  disabled={isBusy}
+                                                  onClick={() => void handleUpdatePaperScreening(paper, 'excluded', reasonVal)}
+                                                  className="dl-btn dl-btn-outline dl-btn-sm"
+                                                >
+                                                  保存理由
+                                                </button>
+                                              </div>
+                                            )}
+                                          </div>
+                                        );
+                                      })()}
 
                                       {isPaperFulltextIndexed(paper) && (
                                         <div className="space-y-1">

@@ -35,10 +35,12 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { dispatchOpenCrystalsEvent, fetchVerifiedCrystals } from '../apiMatrixR7';
+import { probeR9Capabilities } from '../apiR9Science';
 import { ClaimEntailmentPanel } from '../components/ClaimEntailmentPanel';
 import { SubmissionGatePanel } from '../components/SubmissionGatePanel';
 import { EmptyState, SegmentedControl, StatusBanner, WorkspaceHeaderSlot, useDialog } from '../components/ui';
 import type { EvidencePeekTarget } from '../types/r8Integrity';
+import type { R9Capabilities } from '../types/r9Science';
 import type { CrystalItem } from '../types/r7Matrix';
 import type {
   BibVerificationEntry,
@@ -414,6 +416,17 @@ export const PaperStudio: React.FC<Props> = ({
   const [editorDoc, setEditorDoc] = useState<'tex' | 'bib'>('tex');
   const [texDraft, setTexDraft] = useState('');
   const [bibDraft, setBibDraft] = useState('');
+  const [r9Caps, setR9Caps] = useState<R9Capabilities | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void probeR9Capabilities().then((caps) => {
+      if (!cancelled) setR9Caps(caps);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [highlightedTexLine, setHighlightedTexLine] = useState<number | null>(null);
   const [jumpLineNote, setJumpLineNote] = useState('');
   const [writerModelId, setWriterModelId] = useState('primary');
@@ -2768,10 +2781,15 @@ export const PaperStudio: React.FC<Props> = ({
                     data-testid="paper-export-docx-btn"
                     disabled={exportingDocx}
                     onClick={() => void handleExportDocx()}
+                    title={
+                      r9Caps?.r9_omml_docx
+                        ? '导出 Word (.docx) — 已启用原生可编辑公式 (OMML)'
+                        : '导出 Word (.docx)'
+                    }
                     className="dl-btn dl-btn-sm dl-btn-outline"
                   >
                     {exportingDocx ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-                    Word (.docx)
+                    {r9Caps?.r9_omml_docx ? 'Word (.docx · OMML)' : 'Word (.docx)'}
                   </button>
                 </div>
               </div>
@@ -3582,13 +3600,16 @@ export const PaperStudio: React.FC<Props> = ({
               )}
             </section>
 
-            {/* Full-width Pre-Submission Multi-Dimensional Quality Gate (Round 8 Track 8C) */}
+            {/* Full-width Pre-Submission Multi-Dimensional Quality Gate (Round 8 Track 8C + Round 9 Export Gate) */}
             {activePaper && (
               <div className="lg:col-span-2" data-testid="paper-audit-quality-gate-section">
                 <SubmissionGatePanel
                   paperId={activePaper.id}
-                  projectId={projectId}
+                  projectId={activePaper.project_id || projectId}
                   onJumpToLine={(lineNo) => jumpToTexLine(lineNo, `已定位至质检提醒第 L${lineNo} 行`)}
+                  onExportDocx={() => void handleExportDocx()}
+                  exportZipUrl={api.paperExportZipUrl(activePaper.id)}
+                  exportingDocx={exportingDocx}
                 />
               </div>
             )}
