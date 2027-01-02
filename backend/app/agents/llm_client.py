@@ -188,15 +188,33 @@ class StreamingThinkParser:
                     self._buf = ""
                 break
             else:
-                idx = lower.find(self._CLOSE)
-                if idx != -1:
-                    if idx > 0:
-                        reason_parts.append(self._buf[:idx])
-                    self._buf = self._buf[idx + len(self._CLOSE) :]
-                    self.in_think = False
-                    self._depth = max(0, self._depth - 1)  # P1: 退出think块时递减深度
+                open_idx = lower.find(self._OPEN)
+                close_idx = lower.find(self._CLOSE)
+                if open_idx != -1 and (close_idx == -1 or open_idx < close_idx):
+                    if open_idx > 0:
+                        reason_parts.append(self._buf[:open_idx])
+                    self._buf = self._buf[open_idx + len(self._OPEN) :]
+                    self._depth += 1
+                    if self._depth > self.MAX_THINK_DEPTH:
+                        # 超过最大嵌套深度保护阈值，退出思考态并将剩余内容按普通文本安全输出
+                        text_parts.append(self._buf)
+                        self._buf = ""
+                        self.in_think = False
+                        self._depth = 0
+                        break
                     continue
-                keep = self._partial_suffix_len(lower, self._CLOSE)
+                if close_idx != -1:
+                    if close_idx > 0:
+                        reason_parts.append(self._buf[:close_idx])
+                    self._buf = self._buf[close_idx + len(self._CLOSE) :]
+                    self._depth = max(0, self._depth - 1)
+                    if self._depth == 0:
+                        self.in_think = False
+                    continue
+                keep = max(
+                    self._partial_suffix_len(lower, self._OPEN),
+                    self._partial_suffix_len(lower, self._CLOSE),
+                )
                 if keep > 0:
                     if len(self._buf) > keep:
                         reason_parts.append(self._buf[:-keep])

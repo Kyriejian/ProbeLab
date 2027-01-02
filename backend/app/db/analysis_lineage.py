@@ -600,8 +600,8 @@ def mark_dependents_stale(
         return 0
     now = _now()
     clean_reason = str(reason or "source_modified").strip()[:160]
-    batch_sz = batch_size if batch_size is not None else 5000  # P1: 默认分批大小
-    max_upd = max(100, min(100000, int(max_updates)))  # P1: 保证在合理范围内
+    batch_sz = max(1, min(500, int(batch_size) if batch_size is not None else 500))  # P1: 分批大小，严格受限于 SQLite 参数上限
+    max_upd = max(1, min(100000, int(max_updates)))  # P1: 保证在合理范围内
 
     def _op() -> int:
         with immediate_tx() as conn:
@@ -615,28 +615,37 @@ def mark_dependents_stale(
                 clauses.append("(recorded_source_sha256 != ? OR stale = 0)")
                 params.append(str(current_sha256).strip())
 
-            # P1: 批量更新以避免 OOM
+            # P1: 基于 rowid 游标分批更新，避免超大项目 OOM 且不漏行
             total_updated = 0
-            offset = 0
+            last_rowid = 0
+            where_sql = " AND ".join(clauses)
             while total_updated < max_upd:
+                step_limit = min(batch_sz, max_upd - total_updated)
+                rows = conn.execute(
+                    f"""
+                    SELECT rowid FROM entity_lineage
+                    WHERE {where_sql} AND rowid > ?
+                    ORDER BY rowid ASC
+                    LIMIT ?
+                    """,
+                    [*params, last_rowid, step_limit],
+                ).fetchall()
+                if not rows:
+                    break
+                rowids = [int(r[0]) for r in rows]
+                last_rowid = rowids[-1]
+                placeholders = ", ".join("?" * len(rowids))
                 cur = conn.execute(
                     f"""
                     UPDATE entity_lineage
                     SET stale = 1, reason = ?, updated_at = ?
-                    WHERE rowid IN (
-                        SELECT rowid FROM entity_lineage
-                        WHERE {' AND '.join(clauses)}
-                        LIMIT ? OFFSET ?
-                    )
+                    WHERE rowid IN ({placeholders})
                     """,
-                    [clean_reason, now, batch_sz, offset, *params],
+                    [clean_reason, now, *rowids],
                 )
-                updated_count = int(cur.rowcount or 0)
-                total_updated += updated_count
-
-                if updated_count < batch_sz:
+                total_updated += int(cur.rowcount or 0)
+                if len(rowids) < step_limit:
                     break
-                offset += batch_sz
 
             return total_updated
 

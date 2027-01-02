@@ -849,7 +849,6 @@ def test_11_today_global_usage_aggregation_infra_function(r8_env, monkeypatch: p
 
 def test_12_lineage_batch_update_limit_and_oom_protection() -> None:
     """P1: 验证mark_dependents_stale的batch_size和max_updates参数。"""
-    import inspect
     sig = inspect.signature(analysis_lineage.mark_dependents_stale)
     params = list(sig.parameters.keys())
 
@@ -862,11 +861,37 @@ def test_12_lineage_batch_update_limit_and_oom_protection() -> None:
     assert sig.parameters["max_updates"].default == 10000
 
 
-def test_12_analysis_lineage_batch_limit_exist() -> None:
-    """P1: 验证analysis_lineage.mark_dependents_stale新增batch_size/max_updates参数。"""
-    import inspect
-    sig = inspect.signature(analysis_lineage.mark_dependents_stale)
-    params = list(sig.parameters.keys())
-    assert "batch_size" in params, "mark_dependents_stale应有batch_size参数"
-    assert "max_updates" in params, "mark_dependents_stale应有max_updates参数"
+def test_13_lineage_mark_dependents_stale_batched_execution(r8_env) -> None:
+    """P1: 验证 analysis_lineage.mark_dependents_stale 在小 batch_size 下完整标记全部下游边且不跳过行。"""
+    proj = _make_project(r8_env["tmp_path"], "Batch Execution Proj")
+    pid = proj["id"]
+    for idx in range(5):
+        analysis_lineage.record_lineage_edge(
+            project_id=pid,
+            source_kind="crystal",
+            source_id="cry_batch_1",
+            source_label="Crystal Batch",
+            target_kind="paper_section",
+            target_id=f"sec_{idx}",
+            target_label=f"Section {idx}",
+            recorded_source_sha256="1" * 64,
+        )
+
+    marked = analysis_lineage.mark_dependents_stale(
+        source_kind="crystal",
+        source_id="cry_batch_1",
+        current_sha256="2" * 64,
+        reason="crystal_edited",
+        project_id=pid,
+        batch_size=2,
+        max_updates=10,
+    )
+    assert marked == 5
+    with storage.get_conn() as conn:
+        rows = conn.execute(
+            "SELECT stale, reason FROM entity_lineage WHERE project_id = ?",
+            (pid,),
+        ).fetchall()
+    assert len(rows) == 5
+    assert all(int(r["stale"]) == 1 and r["reason"] == "crystal_edited" for r in rows)
 

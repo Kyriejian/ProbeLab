@@ -60,18 +60,11 @@ def _stream_safe_pdf(target: Path) -> StreamingResponse:
     if not target.is_file():
         raise HTTPException(status_code=404, detail="未找到对应的 PDF 文件。")
 
-    # P0: Explicit normalization + root directory归属校验 (防符号链接/相对路径逃逸)
+    # P0: Explicit normalization (防符号链接/相对路径逃逸)
     try:
         resolved = target.resolve(strict=True)
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=f"PDF 路径规范化失败：{exc}") from exc
-
-    # 确保解析后的路径在允许的根目录下（防符号链接逃逸到外部）
-    # resolve_safe_path 已经在路径解析阶段限制，此处二次验证确保无逃逸
-    try:
-        resolved_norm = resolved.resolve()
-    except OSError:
-        pass  # 某些系统上 resolve() 可能对不存在父路径失败，但 is_file() 已验证存在
 
     try:
         with resolved.open("rb") as fh:
@@ -106,6 +99,23 @@ def _stream_safe_pdf(target: Path) -> StreamingResponse:
     )
 
 
+def _finalize_safe_pdf_path(root: str | Path, cleaned: str) -> Path:
+    """Resolve ``cleaned`` under ``root``, enforcing root containment after strict symlink resolution."""
+    target = resolve_safe_path(root, cleaned)
+    if not target.exists():
+        return target
+    try:
+        resolved = target.resolve(strict=True)
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"路径规范化失败：{exc}") from exc
+    root_resolved = Path(root).expanduser().resolve()
+    try:
+        resolved.relative_to(root_resolved)
+    except ValueError as exc:
+        raise ValueError("访问被拒绝：符号链接或规范化路径超出工作区范围。") from exc
+    return resolved
+
+
 def _resolve_preview_pdf_path(
     raw_path: str,
     *,
@@ -123,26 +133,16 @@ def _resolve_preview_pdf_path(
         if not conv:
             raise HTTPException(status_code=404, detail="找不到该对话。")
         try:
-            target = resolve_safe_path(conv["cwd"], cleaned)
-            # P0: Explicit normalization + root directory归属校验
-            resolved = target.resolve(strict=True)
-            return resolved
+            return _finalize_safe_pdf_path(conv["cwd"], cleaned)
         except ValueError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
-        except OSError as exc:
-            raise HTTPException(status_code=400, detail=f"路径规范化失败：{exc}") from exc
 
     if project_id:
         proj = _project_or_404(project_id)
         try:
-            target = resolve_safe_path(proj["cwd"], cleaned)
-            # P0: Explicit normalization + root directory归属校验
-            resolved = target.resolve(strict=True)
-            return resolved
+            return _finalize_safe_pdf_path(proj["cwd"], cleaned)
         except ValueError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
-        except OSError as exc:
-            raise HTTPException(status_code=400, detail=f"路径规范化失败：{exc}") from exc
 
     cfg = config.load_config()
     is_abs_like = (
@@ -164,23 +164,15 @@ def _resolve_preview_pdf_path(
                 continue
             seen_roots.add(root)
             try:
-                target = resolve_safe_path(root, cleaned)
-                resolved = target.resolve(strict=True)
-                return resolved
+                return _finalize_safe_pdf_path(root, cleaned)
             except ValueError:
                 continue
-            except OSError as exc:
-                raise HTTPException(status_code=400, detail=f"路径规范化失败：{exc}") from exc
         raise HTTPException(status_code=403, detail="访问被拒绝：路径超出当前工作区范围。")
 
     try:
-        target = resolve_safe_path(cfg.default_workspace, cleaned)
-        resolved = target.resolve(strict=True)
-        return resolved
+        return _finalize_safe_pdf_path(cfg.default_workspace, cleaned)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except OSError as exc:
-        raise HTTPException(status_code=400, detail=f"路径规范化失败：{exc}") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -440,15 +432,16 @@ def api_list_jobs(
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, Any]:
     try:
-        # P1: active_only=True 时仅返回 queued 或 running 状态
-        # status参数可以是单个状态或逗号分隔的状态列表（如"pending,running"）
-        # 注意：job_runner.create_job创建的job默认status是"pending"
-        if active_only and not status:
-            status = "pending,running"  # Active jobs: pending (queued) or running
-        jobs = job_runner.list_jobs(project_id=project_id, status=status, limit=limit)
+        effective_status = status
+        if active_only and not effective_status:
+            effective_status = "pending,running"
+        jobs = job_runner.list_jobs(project_id=project_id, status=effective_status, limit=limit)
+        if active_only and status:
+            jobs = [j for j in jobs if j.get("status") in {"pending", "running"}]
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"jobs": jobs, "total": len(jobs)}
+    active_count = sum(1 for j in jobs if j.get("status") in {"pending", "running"})
+    return {"jobs": jobs, "total": len(jobs), "active_count": active_count}
 
 
 @router.post("/api/jobs/{job_id}/cancel")

@@ -652,12 +652,9 @@ export async function getConversationUsageSummary(
     }
   }
   try {
-    const [data, infraUsage] = await Promise.all([
-      reqR8<Record<string, unknown>>(
-        `/api/conversations/${encodeURIComponent(conversationId)}/usage-summary`,
-      ),
-      reqR8<Record<string, unknown>>('/api/infra/usage?days=1').catch(() => null),
-    ]);
+    const data = await reqR8<Record<string, unknown>>(
+      `/api/conversations/${encodeURIComponent(conversationId)}/usage-summary`,
+    );
 
     const recent = Array.isArray(data.recent)
       ? (data.recent.filter((r) => Boolean(r && typeof r === 'object')) as Array<Record<string, unknown>>)
@@ -679,47 +676,50 @@ export async function getConversationUsageSummary(
     if (backendTodayGlobal) {
       todayBucket = normalizeAggregateBucket(backendTodayGlobal);
       todayScope = 'global';
-    } else if (
-      infraUsage &&
-      typeof infraUsage === 'object' &&
-      ((infraUsage.today && typeof infraUsage.today === 'object') ||
-        (infraUsage.summary && typeof infraUsage.summary === 'object'))
-    ) {
-      const globalRaw = (
-        infraUsage.today && typeof infraUsage.today === 'object'
-          ? infraUsage.today
-          : infraUsage.summary
-      ) as Record<string, unknown>;
-      todayBucket = normalizeAggregateBucket(globalRaw, infraUsage.by_model, infraUsage.recent);
-      todayScope = 'global';
-    } else if (data.today && typeof data.today === 'object') {
-      todayBucket = normalizeAggregateBucket(data.today as Record<string, unknown>);
-      todayScope = 'session';
     } else {
-      const startOfDaySec = new Date().setHours(0, 0, 0, 0) / 1000;
-      const todayRows = recent.filter((r) => Number(r.created_at ?? 0) >= startOfDaySec);
-      let tProv = 0;
-      let tEst = 0;
-      let tCost = 0;
-      let tUnknown = 0;
-      for (const r of todayRows) {
-        const tt = Number(r.total_tokens ?? 0) || 0;
-        if (r.usage_estimated) tEst += tt;
-        else tProv += tt;
-        const rc = Number(r.estimated_cost_usd ?? 0) || 0;
-        if (rc > 0) tCost += rc;
-        else if (!r.is_local && tt > 0) tUnknown += 1;
+      const infraUsage = await reqR8<Record<string, unknown>>('/api/infra/usage?days=1').catch(() => null);
+      if (
+        infraUsage &&
+        typeof infraUsage === 'object' &&
+        ((infraUsage.today && typeof infraUsage.today === 'object') ||
+          (infraUsage.summary && typeof infraUsage.summary === 'object'))
+      ) {
+        const globalRaw = (
+          infraUsage.today && typeof infraUsage.today === 'object'
+            ? infraUsage.today
+            : infraUsage.summary
+        ) as Record<string, unknown>;
+        todayBucket = normalizeAggregateBucket(globalRaw, infraUsage.by_model, infraUsage.recent);
+        todayScope = 'global';
+      } else if (data.today && typeof data.today === 'object') {
+        todayBucket = normalizeAggregateBucket(data.today as Record<string, unknown>);
+        todayScope = 'session';
+      } else {
+        const startOfDaySec = new Date().setHours(0, 0, 0, 0) / 1000;
+        const todayRows = recent.filter((r) => Number(r.created_at ?? 0) >= startOfDaySec);
+        let tProv = 0;
+        let tEst = 0;
+        let tCost = 0;
+        let tUnknown = 0;
+        for (const r of todayRows) {
+          const tt = Number(r.total_tokens ?? 0) || 0;
+          if (r.usage_estimated) tEst += tt;
+          else tProv += tt;
+          const rc = Number(r.estimated_cost_usd ?? 0) || 0;
+          if (rc > 0) tCost += rc;
+          else if (!r.is_local && tt > 0) tUnknown += 1;
+        }
+        todayBucket = {
+          provider_tokens: tProv,
+          estimated_tokens: tEst,
+          total_tokens: tProv + tEst,
+          estimated_cost_usd: tUnknown > 0 && tCost === 0 ? null : tCost,
+          unknown_price_calls: tUnknown,
+          calls: todayRows.length,
+          measurement: resolveMeasurement(tProv, tEst),
+        };
+        todayScope = 'session';
       }
-      todayBucket = {
-        provider_tokens: tProv,
-        estimated_tokens: tEst,
-        total_tokens: tProv + tEst,
-        estimated_cost_usd: tUnknown > 0 && tCost === 0 ? null : tCost,
-        unknown_price_calls: tUnknown,
-        calls: todayRows.length,
-        measurement: resolveMeasurement(tProv, tEst),
-      };
-      todayScope = 'session';
     }
 
     const budgetObj =

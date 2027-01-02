@@ -422,6 +422,8 @@ def _aggregate_usage_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
     tot_prompt = 0
     tot_comp = 0
     tot_tokens = 0
+    provider_tokens = 0
+    estimated_tokens = 0
     tot_cached = 0
     tot_reasoning = 0
     tot_cost = 0.0
@@ -434,6 +436,7 @@ def _aggregate_usage_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
         pt = int(r["prompt_tokens"] or 0)
         ct = int(r["completion_tokens"] or 0)
         tt = int(r["total_tokens"] or 0)
+        row_tokens = tt if tt > 0 else (pt + ct)
         cached_t = int(r.get("cached_tokens") or 0)
         reason_t = int(r.get("reasoning_tokens") or 0)
         is_est = bool(r.get("usage_estimated"))
@@ -444,8 +447,10 @@ def _aggregate_usage_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
             no_usage_calls += 1
         elif is_est:
             estimated_calls += 1
+            estimated_tokens += row_tokens
         else:
             provider_reported_calls += 1
+            provider_tokens += row_tokens
 
         row_cost, row_cost_status = estimate_cost_detail(
             r.get("model") or "",
@@ -538,12 +543,15 @@ def _aggregate_usage_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "prompt_tokens": tot_prompt,
             "completion_tokens": tot_comp,
             "total_tokens": tot_tokens,
+            "provider_tokens": provider_tokens,
+            "estimated_tokens": estimated_tokens,
             "cached_tokens": tot_cached,
             "reasoning_tokens": tot_reasoning,
             "estimated_cost_usd": round(tot_cost, 4),
             "cost_status": overall_cost_status,
             "cost_is_estimated": True,
             "unknown_pricing_calls": unknown_pricing_calls,
+            "unpriced_calls": unknown_pricing_calls,
             "local_calls": local_calls,
             "shield_masked_total": tot_masked,
             "cost_note": "费用依据本地价目表估算，非服务商实测账单；未收录定价的模型不估算金额。",
@@ -567,25 +575,58 @@ def get_usage_dashboard(days: int = 30) -> dict[str, Any]:
     }
 
 
+def _format_today_usage_bucket(raw: dict[str, Any]) -> dict[str, Any]:
+    provider_tokens = int(raw.get("provider_tokens", 0) or 0)
+    estimated_tokens = int(raw.get("estimated_tokens", 0) or 0)
+    total_tokens = int(raw.get("total_tokens", 0) or (provider_tokens + estimated_tokens))
+    total_calls = int(raw.get("total_calls", 0) or 0)
+    provider_reported_calls = int(raw.get("provider_reported_calls", 0) or 0)
+    estimated_calls = int(raw.get("estimated_calls", 0) or 0)
+    unpriced_calls = int(raw.get("unpriced_calls", 0) or 0)
+    estimated_cost = round(float(raw.get("estimated_cost_usd", 0.0) or 0.0), 6)
+    if total_calls == 0 or total_tokens == 0:
+        cost_status = "no_usage"
+    elif unpriced_calls > 0:
+        cost_status = "unknown_model_pricing"
+    else:
+        cost_status = "estimated_from_pricing_table"
+    return {
+        "provider_tokens": provider_tokens,
+        "estimated_tokens": estimated_tokens,
+        "total_tokens": total_tokens,
+        "total_calls": total_calls,
+        "calls": total_calls,
+        "provider_reported_calls": provider_reported_calls,
+        "estimated_calls": estimated_calls,
+        "unpriced_calls": unpriced_calls,
+        "unknown_pricing_calls": unpriced_calls,
+        "estimated_cost_usd": estimated_cost,
+        "cost_status": cost_status,
+    }
+
+
 def get_conversation_usage_summary(conversation_id: str) -> dict[str, Any]:
     conv = storage.get_conversation(conversation_id)
     project_id = str((conv or {}).get("project_id") or "default")
 
     # P0: Token 账本全量汇总 - 会话级统计不再受 recent[:20] 截断影响
-    # 通过 SQL 对该会话全部日志精确聚合
     rows = pdf_citations_jobs.list_usage_logs_filtered(
-        days=None, conversation_id=conversation_id, limit=20000  # Increase limit to get all logs
+        days=None, conversation_id=conversation_id, limit=20000
     )
     agg = _aggregate_usage_rows(rows)
 
-    # P0: 新增真实的 today_global 字段 - 聚合今日全站所有会话的指标
-    # P0: 新增 today_conversation 字段 - 今日该会话的指标
-    today_start = datetime.datetime.now(datetime.timezone.utc).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    ).timestamp()
+    # P0: 使用本地自然日零点，与前端浏览器及 daily 分桶保持一致
+    today_start = (
+        datetime.datetime.now()
+        .astimezone()
+        .replace(hour=0, minute=0, second=0, microsecond=0)
+        .timestamp()
+    )
 
     today_global_agg = pdf_citations_jobs.aggregate_usage_logs_since(today_start)
-    today_conversation_agg = pdf_citations_jobs.aggregate_usage_logs_for_conversation(conversation_id, today_start)
+    today_conversation_agg = pdf_citations_jobs.aggregate_usage_logs_for_conversation(
+        conversation_id, today_start
+    )
 
     return {
         "conversation_id": conversation_id,
@@ -593,22 +634,10 @@ def get_conversation_usage_summary(conversation_id: str) -> dict[str, Any]:
         **agg["summary"],
         "by_model": agg["by_model"],
         "by_purpose": agg["by_purpose"],
-        # P0: 今日全站聚合数据 (彻底消除前端用单会话冒充"今日全站"的根因！)
-        "today_global": {
-            "provider_tokens": today_global_agg.get("provider_tokens", 0),
-            "estimated_tokens": today_global_agg.get("estimated_tokens", 0),
-            "total_calls": today_global_agg.get("total_calls", 0),
-            "unpriced_calls": today_global_agg.get("unpriced_calls", 0),
-            "estimated_cost_usd": round(today_global_agg.get("estimated_cost_usd", 0.0), 6),
-        },
+        # P0: 今日全站聚合数据（跨会话全量汇总，消除单会话冒充全站的根因）
+        "today_global": _format_today_usage_bucket(today_global_agg),
         # P0: 今日该会话的聚合数据
-        "today_conversation": {
-            "provider_tokens": today_conversation_agg.get("provider_tokens", 0),
-            "estimated_tokens": today_conversation_agg.get("estimated_tokens", 0),
-            "total_calls": today_conversation_agg.get("total_calls", 0),
-            "unpriced_calls": today_conversation_agg.get("unpriced_calls", 0),
-            "estimated_cost_usd": round(today_conversation_agg.get("estimated_cost_usd", 0.0), 6),
-        },
+        "today_conversation": _format_today_usage_bucket(today_conversation_agg),
         # Keep recent for backward compatibility (may be truncated)
         "recent": rows[:20],
         "budget": check_project_budget(project_id),

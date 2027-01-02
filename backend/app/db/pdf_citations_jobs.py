@@ -24,6 +24,7 @@ BUDGET_PERIODS = ("daily", "weekly", "monthly", "total")
 _BUDGET_PERIOD_SET = set(BUDGET_PERIODS)
 JOB_STATUSES = ("pending", "running", "interrupted", "done", "failed", "cancelled")
 _JOB_STATUS_SET = set(JOB_STATUSES)
+_JOB_STATUS_ALIASES = {"queued": "pending", "completed": "done"}
 _TERMINAL_JOB_STATUSES = {"interrupted", "done", "failed", "cancelled"}
 
 
@@ -814,7 +815,7 @@ def list_usage_logs_filtered(
             clauses.append("project_id = ?")
             params.append(str(project_id))
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        safe_limit = max(1, min(5000, int(limit)))
+        safe_limit = max(1, min(20000, int(limit)))
         rows = conn.execute(
             f"SELECT * FROM usage_logs {where_sql} ORDER BY created_at DESC LIMIT ?",
             (*params, safe_limit),
@@ -822,47 +823,91 @@ def list_usage_logs_filtered(
         return [_usage_row_dict(r) for r in rows]
 
 
+_USAGE_AGG_SELECT_SQL = """
+    SELECT
+        COALESCE(SUM(CASE
+            WHEN COALESCE(usage_estimated, 0) = 0
+            THEN CASE WHEN COALESCE(total_tokens, 0) > 0 THEN total_tokens ELSE COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0) END
+            ELSE 0
+        END), 0) AS provider_tokens,
+        COALESCE(SUM(CASE
+            WHEN COALESCE(usage_estimated, 0) != 0
+            THEN CASE WHEN COALESCE(total_tokens, 0) > 0 THEN total_tokens ELSE COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0) END
+            ELSE 0
+        END), 0) AS estimated_tokens,
+        COALESCE(SUM(CASE
+            WHEN COALESCE(total_tokens, 0) > 0 THEN total_tokens
+            ELSE COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)
+        END), 0) AS total_tokens,
+        COUNT(*) AS total_calls,
+        COALESCE(SUM(CASE
+            WHEN COALESCE(usage_estimated, 0) = 0
+             AND (COALESCE(total_tokens, 0) > 0 OR COALESCE(prompt_tokens, 0) > 0 OR COALESCE(completion_tokens, 0) > 0 OR COALESCE(cached_tokens, 0) > 0 OR COALESCE(reasoning_tokens, 0) > 0)
+            THEN 1 ELSE 0
+        END), 0) AS provider_reported_calls,
+        COALESCE(SUM(CASE
+            WHEN COALESCE(usage_estimated, 0) != 0
+             AND (COALESCE(total_tokens, 0) > 0 OR COALESCE(prompt_tokens, 0) > 0 OR COALESCE(completion_tokens, 0) > 0 OR COALESCE(cached_tokens, 0) > 0 OR COALESCE(reasoning_tokens, 0) > 0)
+            THEN 1 ELSE 0
+        END), 0) AS estimated_calls,
+        COALESCE(SUM(CASE
+            WHEN COALESCE(is_local, 0) = 0
+             AND COALESCE(estimated_cost_usd, 0.0) <= 0.0
+             AND (COALESCE(total_tokens, 0) > 0 OR COALESCE(prompt_tokens, 0) > 0 OR COALESCE(completion_tokens, 0) > 0 OR COALESCE(cached_tokens, 0) > 0 OR COALESCE(reasoning_tokens, 0) > 0)
+            THEN 1 ELSE 0
+        END), 0) AS unpriced_calls,
+        COALESCE(SUM(COALESCE(estimated_cost_usd, 0.0)), 0.0) AS estimated_cost_usd
+    FROM usage_logs
+"""
+
+
+def _normalize_usage_agg_row(row: sqlite3.Row | None) -> dict[str, Any]:
+    if not row:
+        return {
+            "provider_tokens": 0,
+            "estimated_tokens": 0,
+            "total_tokens": 0,
+            "total_calls": 0,
+            "provider_reported_calls": 0,
+            "estimated_calls": 0,
+            "unpriced_calls": 0,
+            "estimated_cost_usd": 0.0,
+        }
+    return {
+        "provider_tokens": int(row["provider_tokens"] or 0),
+        "estimated_tokens": int(row["estimated_tokens"] or 0),
+        "total_tokens": int(row["total_tokens"] or 0),
+        "total_calls": int(row["total_calls"] or 0),
+        "provider_reported_calls": int(row["provider_reported_calls"] or 0),
+        "estimated_calls": int(row["estimated_calls"] or 0),
+        "unpriced_calls": int(row["unpriced_calls"] or 0),
+        "estimated_cost_usd": float(row["estimated_cost_usd"] or 0.0),
+    }
+
+
 def aggregate_usage_logs_since(since_ts: float) -> dict[str, Any]:
     """Aggregate usage logs since timestamp for today_global calculation.
 
-    Returns aggregated metrics across ALL conversations for today.
+    Returns aggregated metrics across ALL conversations since ``since_ts``.
     """
     with storage.get_conn() as conn:
         ensure_r8_schema(conn)
-        rows = conn.execute(
-            """
-            SELECT
-                COALESCE(SUM(CASE WHEN usage_estimated = 0 THEN COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0) ELSE 0 END), 0) AS provider_tokens,
-                COALESCE(SUM(CASE WHEN usage_estimated = 1 THEN 1 ELSE 0 END), 0) AS estimated_tokens,
-                COUNT(*) AS total_calls,
-                COALESCE(SUM(CASE WHEN total_tokens = 0 AND prompt_tokens = 0 AND completion_tokens = 0 THEN 1 ELSE 0 END), 0) AS unpriced_calls,
-                COALESCE(SUM(estimated_cost_usd), 0.0) AS estimated_cost_usd
-            FROM usage_logs
-            WHERE created_at >= ?
-            """,
+        row = conn.execute(
+            f"{_USAGE_AGG_SELECT_SQL} WHERE created_at >= ?",
             (float(since_ts),),
         ).fetchone()
-        return dict(rows or {})
+        return _normalize_usage_agg_row(row)
 
 
 def aggregate_usage_logs_for_conversation(conversation_id: str, since_ts: float) -> dict[str, Any]:
     """Aggregate usage logs for a specific conversation since timestamp."""
     with storage.get_conn() as conn:
         ensure_r8_schema(conn)
-        rows = conn.execute(
-            """
-            SELECT
-                COALESCE(SUM(CASE WHEN usage_estimated = 0 THEN COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0) ELSE 0 END), 0) AS provider_tokens,
-                COALESCE(SUM(CASE WHEN usage_estimated = 1 THEN 1 ELSE 0 END), 0) AS estimated_tokens,
-                COUNT(*) AS total_calls,
-                COALESCE(SUM(CASE WHEN total_tokens = 0 AND prompt_tokens = 0 AND completion_tokens = 0 THEN 1 ELSE 0 END), 0) AS unpriced_calls,
-                COALESCE(SUM(estimated_cost_usd), 0.0) AS estimated_cost_usd
-            FROM usage_logs
-            WHERE conversation_id = ? AND created_at >= ?
-            """,
+        row = conn.execute(
+            f"{_USAGE_AGG_SELECT_SQL} WHERE conversation_id = ? AND created_at >= ?",
             (str(conversation_id), float(since_ts)),
         ).fetchone()
-        return dict(rows or {})
+        return _normalize_usage_agg_row(row)
 
 
 def set_project_budget(
@@ -1027,20 +1072,24 @@ def list_job_records(
             params.append(str(project_id).strip())
         if status is not None and str(status).strip():
             st = str(status).strip().lower()
-            # P1: 支持逗号分隔的状态列表（用于active_only参数）
-            if "," in st:
-                statuses = [s.strip() for s in st.split(",")]
-                valid_statuses = [s for s in statuses if s in _JOB_STATUS_SET]
-                if not valid_statuses:
+            # P1: 支持逗号分隔的状态列表及 queued/completed 别名（用于 active_only 契约闭合）
+            raw_tokens = [s.strip() for s in st.split(",") if s.strip()]
+            normalized_statuses: list[str] = []
+            for tok in raw_tokens:
+                mapped = _JOB_STATUS_ALIASES.get(tok, tok)
+                if mapped not in _JOB_STATUS_SET:
                     raise ValueError(f"无效的任务状态：{status!r}")
-                status_placeholders = ", ".join("?" * len(valid_statuses))
-                clauses.append(f"status IN ({status_placeholders})")
-                params.extend(valid_statuses)
-            else:
-                if st not in _JOB_STATUS_SET:
-                    raise ValueError(f"无效的任务状态：{status!r}")
+                if mapped not in normalized_statuses:
+                    normalized_statuses.append(mapped)
+            if not normalized_statuses:
+                raise ValueError(f"无效的任务状态：{status!r}")
+            if len(normalized_statuses) == 1:
                 clauses.append("status = ?")
-                params.append(st)
+                params.append(normalized_statuses[0])
+            else:
+                status_placeholders = ", ".join("?" * len(normalized_statuses))
+                clauses.append(f"status IN ({status_placeholders})")
+                params.extend(normalized_statuses)
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         safe_limit = max(1, min(500, int(limit)))
         rows = conn.execute(
