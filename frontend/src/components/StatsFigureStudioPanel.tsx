@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import DOMPurify from 'dompurify';
 import {
   Activity,
@@ -933,7 +933,9 @@ const KpiCard: React.FC<{
       {badge}
     </div>
     <div
-      className="mt-1 text-[16px] font-semibold leading-tight tabular-nums truncate"
+      className={`mt-1 font-semibold leading-tight tabular-nums ${
+        value.length > 14 ? 'text-[13.5px] break-words' : 'text-[16px] truncate'
+      }`}
       style={{ color: 'var(--dl-text)' }}
       title={value}
     >
@@ -1017,23 +1019,38 @@ const BooktabsExportCard: React.FC<{
     mode: 'local',
   }));
 
+  const specKey = useMemo(() => JSON.stringify(spec), [spec]);
+  const reqSeqRef = useRef(0);
+
   useEffect(() => {
+    reqSeqRef.current += 1;
+    setSyncing(false);
     setResult({
       latex: buildBooktabsLatex(spec),
       markdown: buildMarkdownTable(spec),
       csv: buildCsvTable(spec),
       mode: 'local',
     });
-  }, [spec]);
+    // Reset only when spec content changes, not on parent re-renders (e.g. copy feedback).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [specKey]);
 
   const handleToggle = () => {
     const next = !open;
     setOpen(next);
     if (next) {
+      const seq = ++reqSeqRef.current;
       setSyncing(true);
       void generateBooktabsViaApiOrLocal(spec)
-        .then((res) => setResult(res))
-        .finally(() => setSyncing(false));
+        .then((res) => {
+          if (reqSeqRef.current === seq) setResult(res);
+        })
+        .finally(() => {
+          if (reqSeqRef.current === seq) setSyncing(false);
+        });
+    } else {
+      reqSeqRef.current += 1;
+      setSyncing(false);
     }
   };
 
@@ -1907,6 +1924,25 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
 
   const activeStatMeta = STAT_TEST_OPTIONS.find((o) => o.value === testType)!;
   const activeFitMeta = FIT_MODEL_OPTIONS.find((m) => m.value === fitModel)!;
+
+  const statBooktabsSpec = useMemo(() => {
+    if (!statResult) return null;
+    return statResultToBooktabsSpec(
+      statResult as unknown as Record<string, any>,
+      testType,
+      activeStatMeta.label,
+      lastStatParsed?.groups?.map((g) => g.label),
+    );
+  }, [statResult, testType, activeStatMeta.label, lastStatParsed]);
+
+  const fitBooktabsSpec = useMemo(() => {
+    if (!fitResult) return null;
+    return fitResultToBooktabsSpec(
+      fitResult as unknown as Record<string, any>,
+      fitModel,
+      activeFitMeta.label,
+    );
+  }, [fitResult, fitModel, activeFitMeta.label]);
   const activePresetMeta = JOURNAL_PRESETS.find((p) => p.value === figPreset)!;
 
   return (
@@ -2689,17 +2725,14 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                   )}
 
                   {/* Nature/ACS LaTeX booktabs Three-Line Table */}
-                  <BooktabsExportCard
-                    copyPrefix="stat"
-                    copiedKey={copiedKey}
-                    onCopy={handleCopy}
-                    spec={statResultToBooktabsSpec(
-                      statResult as unknown as Record<string, any>,
-                      testType,
-                      activeStatMeta.label,
-                      lastStatParsed?.groups?.map((g) => g.label),
-                    )}
-                  />
+                  {statBooktabsSpec && (
+                    <BooktabsExportCard
+                      copyPrefix="stat"
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                      spec={statBooktabsSpec}
+                    />
+                  )}
 
                   {/* Reproducible Python Script */}
                   <CollapsibleCode
@@ -3157,16 +3190,14 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                     )}
 
                     {/* Nature/ACS LaTeX booktabs Three-Line Table */}
-                    <BooktabsExportCard
-                      copyPrefix="fit"
-                      copiedKey={copiedKey}
-                      onCopy={handleCopy}
-                      spec={fitResultToBooktabsSpec(
-                        fitResult as unknown as Record<string, any>,
-                        fitModel,
-                        activeFitMeta.label,
-                      )}
-                    />
+                    {fitBooktabsSpec && (
+                      <BooktabsExportCard
+                        copyPrefix="fit"
+                        copiedKey={copiedKey}
+                        onCopy={handleCopy}
+                        spec={fitBooktabsSpec}
+                      />
+                    )}
 
                     <CollapsibleCode
                       title="reproduce.py — 独立纯 NumPy 拟合复现脚本"

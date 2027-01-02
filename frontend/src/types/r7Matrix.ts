@@ -92,6 +92,7 @@ export interface CrystalOpenDetail {
   doi?: string;
   citation_key?: string;
   project_id?: string;
+  status?: 'candidate' | 'verified' | 'superseded' | string;
 }
 
 export interface R7Capabilities {

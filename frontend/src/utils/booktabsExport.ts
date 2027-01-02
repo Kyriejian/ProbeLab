@@ -45,57 +45,71 @@ export const SCIENTIFIC_UNIT_CHIPS: ScientificUnitChip[] = [
   { label: 'μmol·g⁻¹·h⁻¹', value: 'μmol·g⁻¹·h⁻¹', hint: '产氢 / 催化产率' },
 ];
 
+const LATEX_ESCAPE_MAP: Record<string, string> = {
+  '\\': '\\textbackslash{}',
+  '&': '\\&',
+  '%': '\\%',
+  '$': '\\$',
+  '#': '\\#',
+  '_': '\\_',
+  '{': '\\{',
+  '}': '\\}',
+  '~': '\\textasciitilde{}',
+  '^': '\\textasciicircum{}',
+  '<': '$<$',
+  '>': '$>$',
+  '⁻¹': '$^{-1}$',
+  '⁻²': '$^{-2}$',
+  '⁻³': '$^{-3}$',
+  '²': '$^{2}$',
+  '³': '$^{3}$',
+  '₀': '$_{0}$',
+  '₁': '$_{1}$',
+  '₂': '$_{2}$',
+  '₃': '$_{3}$',
+  '₄': '$_{4}$',
+  '₅': '$_{5}$',
+  '₆': '$_{6}$',
+  '₇': '$_{7}$',
+  '₈': '$_{8}$',
+  '₉': '$_{9}$',
+  'μ': '$\\mu$',
+  'α': '$\\alpha$',
+  'β': '$\\beta$',
+  'γ': '$\\gamma$',
+  'δ': '$\\delta$',
+  'χ': '$\\chi$',
+  'η': '$\\eta$',
+  'ω': '$\\omega$',
+  'ρ': '$\\rho$',
+  'λ': '$\\lambda$',
+  'θ': '$\\theta$',
+  'σ': '$\\sigma$',
+  'Ω': '$\\Omega$',
+  '±': '$\\pm$',
+  '·': '$\\cdot$',
+  '×': '$\\times$',
+  '≤': '$\\le$',
+  '≥': '$\\ge$',
+  '°': '$^{\\circ}$',
+};
+
+const LATEX_ESCAPE_RE = /⁻¹|⁻²|⁻³|[\\&%$#_{}~^<>²³₀₁₂₃₄₅₆₇₈₉μαβγδχηωρλθσΩ±·×≤≥°]/g;
+
 /**
  * Escape arbitrary text for safe inclusion inside LaTeX table cells while
- * turning common scientific Unicode symbols into clean math-mode tokens.
+ * turning common scientific Unicode symbols into clean math-mode tokens in a
+ * single pass (avoiding double-escaping and placeholder collisions).
  */
 export function escapeLatex(raw: string): string {
   const s = String(raw ?? '').replace(/\r?\n/g, ' ').trim();
   if (!s) return '---';
 
-  // Use unique placeholder tokens for math substitutions so subsequent escaping won't break them.
-  const placeholders: string[] = [];
-  const stash = (tex: string): string => {
-    const idx = placeholders.push(tex) - 1;
-    return `@@MATH${idx}@@`;
-  };
-
-  let out = s
-    .replace(/⁻¹/g, () => stash('$^{-1}$'))
-    .replace(/⁻²/g, () => stash('$^{-2}$'))
-    .replace(/⁻³/g, () => stash('$^{-3}$'))
-    .replace(/²/g, () => stash('$^{2}$'))
-    .replace(/³/g, () => stash('$^{3}$'))
-    .replace(/μ/g, () => stash('$\\mu$'))
-    .replace(/α/g, () => stash('$\\alpha$'))
-    .replace(/β/g, () => stash('$\\beta$'))
-    .replace(/χ/g, () => stash('$\\chi$'))
-    .replace(/η/g, () => stash('$\\eta$'))
-    .replace(/ω/g, () => stash('$\\omega$'))
-    .replace(/ρ/g, () => stash('$\\rho$'))
-    .replace(/λ/g, () => stash('$\\lambda$'))
-    .replace(/θ/g, () => stash('$\\theta$'))
-    .replace(/Ω/g, () => stash('$\\Omega$'))
-    .replace(/±/g, () => stash('$\\pm$'))
-    .replace(/·/g, () => stash('$\\cdot$'))
-    .replace(/×/g, () => stash('$\\times$'))
-    .replace(/≤/g, () => stash('$\\le$'))
-    .replace(/≥/g, () => stash('$\\ge$'))
-    .replace(/°/g, () => stash('$^{\\circ}$'));
-
-  out = out
-    .replace(/\\/g, '\\textbackslash{}')
-    .replace(/&/g, '\\&')
-    .replace(/%/g, '\\%')
-    .replace(/\$/g, '\\$')
-    .replace(/#/g, '\\#')
-    .replace(/_/g, '\\_')
-    .replace(/\{/g, '\\{')
-    .replace(/\}/g, '\\}')
-    .replace(/~/g, '\\textasciitilde{}')
-    .replace(/\^/g, '\\textasciicircum{}');
-
-  out = out.replace(/@@MATH(\d+)@@/g, (_m, idxStr: string) => placeholders[Number(idxStr)] ?? '');
+  let out = s.replace(LATEX_ESCAPE_RE, (tok) => LATEX_ESCAPE_MAP[tok] ?? tok);
+  // Prevent LaTeX from interpreting a leading '[' after '\\' as an optional spacing argument.
+  if (out.startsWith('[')) {
+    out = `{[}${out.slice(1)}`;
+  }
   return out;
 }
 
@@ -207,11 +221,14 @@ export function buildMarkdownTable(spec: BooktabsTableSpec): string {
 }
 
 function csvCell(v: string): string {
-  const s = String(v ?? '').replace(/\r?\n/g, ' ');
-  if (/[",\n]/.test(s)) {
-    return `"${s.replace(/"/g, '""')}"`;
+  const raw = String(v ?? '');
+  const cleaned = raw.replace(/\r?\n/g, ' ').replace(/\r/g, ' ');
+  const isNumeric = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(cleaned.trim());
+  const neutralized = !isNumeric && /^[=+\-@\t\r]/.test(raw) ? `'${cleaned}` : cleaned;
+  if (/[",\n\r]/.test(neutralized)) {
+    return `"${neutralized.replace(/"/g, '""')}"`;
   }
-  return s;
+  return neutralized;
 }
 
 export function buildCsvTable(spec: BooktabsTableSpec): string {
@@ -223,7 +240,7 @@ export function buildCsvTable(spec: BooktabsTableSpec): string {
 }
 
 export function downloadTextFile(content: string, filename: string, mime: string, withUtf8Bom = false): void {
-  const payload = withUtf8Bom ? `\uFEFF${content}` : content;
+  const payload = withUtf8Bom && !content.startsWith('\uFEFF') ? `\uFEFF${content}` : content;
   const blob = new Blob([payload], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

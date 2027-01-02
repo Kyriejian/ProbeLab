@@ -131,9 +131,22 @@ export const ReferencePicker: React.FC<Props> = ({
       ]);
 
       if (!cancelled) {
-        const crystalEntries = crysRes.crystals.slice(0, 6).map(crystalToEntry);
-        const refEntries: PickerEntry[] = (refRes.items || []).map((item) => ({ ...item }));
-        setItems([...crystalEntries, ...refEntries]);
+        const seenUris = new Set<string>();
+        const merged: PickerEntry[] = [];
+        for (const entry of crysRes.crystals.slice(0, 6).map(crystalToEntry)) {
+          if (seenUris.has(entry.uri)) continue;
+          seenUris.add(entry.uri);
+          merged.push(entry);
+        }
+        for (const item of refRes.items || []) {
+          if (kindFilter === 'all' && item.uri.startsWith('probelab://crystal/') && seenUris.has(item.uri)) {
+            continue;
+          }
+          if (seenUris.has(item.uri)) continue;
+          seenUris.add(item.uri);
+          merged.push({ ...item });
+        }
+        setItems(merged);
         setActiveIdx(0);
       }
     };

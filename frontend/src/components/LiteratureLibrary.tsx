@@ -418,6 +418,11 @@ export const LiteratureLibrary: React.FC<Props> = ({
   const [appendSelection, setAppendSelection] = useState<string[]>([]);
   const [appending, setAppending] = useState(false);
   const [exportCopied, setExportCopied] = useState<'latex' | 'markdown' | ''>('');
+  const exportCopyTimerRef = useRef<number | null>(null);
+  const focusTimerRef = useRef<number | null>(null);
+  const [focusedPaperId, setFocusedPaperId] = useState<string | null>(null);
+  const [focusedHypothesisId, setFocusedHypothesisId] = useState<string | null>(null);
+  const paperRowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
   const [cellEditing, setCellEditing] = useState(false);
   const [cellDraftValue, setCellDraftValue] = useState('');
   const [cellDraftNote, setCellDraftNote] = useState('');
@@ -453,6 +458,42 @@ export const LiteratureLibrary: React.FC<Props> = ({
     setSubView(initialSubView);
     onConsumeInitialSubView?.();
   }, [initialSubView, onConsumeInitialSubView]);
+
+  useEffect(() => {
+    return () => {
+      if (exportCopyTimerRef.current) window.clearTimeout(exportCopyTimerRef.current);
+      if (focusTimerRef.current) window.clearTimeout(focusTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onFocusPaper = (event: Event) => {
+      const detail = (event as CustomEvent<{ projectId?: string; paperId?: string; q?: string }>).detail;
+      const targetId = detail?.paperId;
+      if (!targetId) return;
+      setSubView('papers');
+      setPaperSearch('');
+      setExpandedPaperId(targetId);
+      setFocusedPaperId(targetId);
+      if (focusTimerRef.current) window.clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = window.setTimeout(() => {
+        setFocusedPaperId((cur) => (cur === targetId ? null : cur));
+      }, 2600);
+    };
+    const onFocusHypothesis = (event: Event) => {
+      const detail = (event as CustomEvent<{ projectId?: string; hypothesisId?: string }>).detail;
+      const targetId = detail?.hypothesisId;
+      if (!targetId) return;
+      setSubView('gaps');
+      setFocusedHypothesisId(targetId);
+    };
+    window.addEventListener('probelab:focus-paper', onFocusPaper);
+    window.addEventListener('probelab:focus-hypothesis', onFocusHypothesis);
+    return () => {
+      window.removeEventListener('probelab:focus-paper', onFocusPaper);
+      window.removeEventListener('probelab:focus-hypothesis', onFocusHypothesis);
+    };
+  }, []);
 
   useEffect(() => {
     if (cachedCapabilities) {
@@ -606,6 +647,12 @@ export const LiteratureLibrary: React.FC<Props> = ({
       return tb - ta;
     });
   }, [papers, paperSearch, sortBy]);
+
+  useEffect(() => {
+    if (subView !== 'papers' || !focusedPaperId) return;
+    const row = paperRowRefs.current.get(focusedPaperId);
+    row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [subView, focusedPaperId, visiblePapers.length]);
 
   const allVisibleSelected = useMemo(
     () => visiblePapers.length > 0 && visiblePapers.every((p) => selectedPaperIds.includes(p.id)),
@@ -962,7 +1009,11 @@ export const LiteratureLibrary: React.FC<Props> = ({
     const ok = await copyPlainText(res.content);
     if (ok) {
       setExportCopied(format);
-      window.setTimeout(() => setExportCopied((cur) => (cur === format ? '' : cur)), 1800);
+      if (exportCopyTimerRef.current) window.clearTimeout(exportCopyTimerRef.current);
+      exportCopyTimerRef.current = window.setTimeout(
+        () => setExportCopied((cur) => (cur === format ? '' : cur)),
+        1800,
+      );
       showToast(
         format === 'latex'
           ? res.source === 'server'
@@ -1032,7 +1083,6 @@ export const LiteratureLibrary: React.FC<Props> = ({
       const res = await patchLibraryMatrixCell(projectId, matrix.id, {
         paper_id: paperId,
         column: col,
-        value: cell.value || '',
         verified: nextVerified,
         note: cell.note,
       });
@@ -1119,6 +1169,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
     ]
       .filter(Boolean)
       .join('\n');
+    const isCellVerified = Boolean(cell.verified || cell.manual_verified || cell.quote_verified);
     try {
       const res = await createCrystalFromPayload({
         project_id: projectId,
@@ -1130,6 +1181,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
         page_number: cell.page_number ?? null,
         paper_id: paperId,
         doi: row.doi,
+        status: isCellVerified ? 'verified' : 'candidate',
       });
       setCrystallizedKeys((prev) => ({ ...prev, [activeCellKey]: true }));
       showToast(res.message);
@@ -1613,6 +1665,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
                             const deleting = deletingId === paper.id;
                             const checked = selectedPaperIds.includes(paper.id);
                             const expanded = expandedPaperId === paper.id;
+                            const focused = focusedPaperId === paper.id;
                             const previewChunks = previewChunksByPaper[paper.id] || [];
                             const doiHref = paper.doi
                               ? /^https?:\/\//i.test(paper.doi)
@@ -1623,11 +1676,20 @@ export const LiteratureLibrary: React.FC<Props> = ({
                             return (
                               <React.Fragment key={paper.id}>
                                 <tr
+                                  ref={(el) => {
+                                    if (el) paperRowRefs.current.set(paper.id, el);
+                                    else paperRowRefs.current.delete(paper.id);
+                                  }}
                                   data-testid={`library-paper-row-${paper.id}`}
                                   className="border-b last:border-b-0 transition hover:bg-[var(--dl-hover)]"
                                   style={{
                                     borderColor: 'var(--dl-border-soft)',
-                                    backgroundColor: checked ? 'var(--dl-accent-soft)' : undefined,
+                                    backgroundColor: focused
+                                      ? 'var(--dl-status-info-bg)'
+                                      : checked
+                                        ? 'var(--dl-accent-soft)'
+                                        : undefined,
+                                    boxShadow: focused ? 'inset 3px 0 0 var(--dl-status-info)' : undefined,
                                   }}
                                 >
                                   <td className="py-2.5 pl-3 pr-1.5 align-top">
@@ -2431,6 +2493,8 @@ export const LiteratureLibrary: React.FC<Props> = ({
               hasModelKey={hasModelKey}
               hypothesisReady={hypothesisReady}
               precedentReady={precedentReady}
+              focusedHypothesisId={focusedHypothesisId}
+              onConsumeFocusedHypothesis={() => setFocusedHypothesisId(null)}
               onOpenSource={(t) => openSource(t, null)}
               onGoToPapers={() => setSubView('papers')}
               onStartConversationWithPrompt={onStartConversationWithPrompt}

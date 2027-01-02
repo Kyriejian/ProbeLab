@@ -127,8 +127,8 @@ html[data-paper-surface="warm"]:not(.dark) {
   --dl-kbd-bg: #2b2b32;
   --dl-text: #ededf1;
   --dl-text-secondary: #b9b9c1;
-  --dl-text-muted: #8b8b94;
-  --dl-muted: #8b8b94;
+  --dl-text-muted: #9a9aa4;
+  --dl-muted: #9a9aa4;
   --dl-focus-ring: rgba(237, 237, 241, 0.28);
 
   --dl-code-bg: rgba(237, 237, 241, 0.05);
