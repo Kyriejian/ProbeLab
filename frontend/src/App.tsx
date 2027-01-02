@@ -153,6 +153,9 @@ const BackgroundWatch = React.lazy(() => import('./components/BackgroundWatch'))
 const CommandPalette = React.lazy(() =>
   import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })),
 );
+const CrystalDrawer = React.lazy(() =>
+  import('./components/CrystalDrawer').then((m) => ({ default: m.CrystalDrawer })),
+);
 const Exploration = React.lazy(() =>
   import('./components/Exploration').then((m) => ({ default: m.Exploration })),
 );
@@ -491,7 +494,10 @@ export default function App() {
       // ignore storage errors
     }
   }, []);
-  const [, setCrystalDrawerOpen] = useState(false);
+  const [crystalDrawerOpen, setCrystalDrawerOpen] = useState(false);
+  const [crystalSeedContent, setCrystalSeedContent] = useState('');
+  const [crystalInitialQuery, setCrystalInitialQuery] = useState('');
+  const [crystalInitialId, setCrystalInitialId] = useState<string | null>(null);
   const [studiosExpanded, setStudiosExpanded] = useState<boolean>(() => {
     try {
       return localStorage.getItem(SIDEBAR_STUDIOS_KEY) === 'true';
@@ -766,15 +772,27 @@ export default function App() {
     [appearance, handleAppearanceChange],
   );
 
-  // Listen for bottom-dock Crystal Zone events (integration point for CrystalDrawer)
+  // Listen for bottom-dock / cross-module Crystal Zone events
   useEffect(() => {
-    const onOpenCrystals = () => {
+    const onOpenCrystals = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        seedContent?: string;
+        content?: string;
+        title?: string;
+        q?: string;
+        crystalId?: string;
+      }>).detail;
+      const seed =
+        detail?.seedContent ||
+        (detail?.content ? (detail.title ? `${detail.title}\n${detail.content}` : detail.content) : '');
+      if (seed) setCrystalSeedContent(seed);
+      setCrystalInitialQuery(typeof detail?.q === 'string' ? detail.q : '');
+      setCrystalInitialId(detail?.crystalId || null);
       setCrystalDrawerOpen(true);
-      showToast('已打开科研结晶区入口，可在此管理沉淀的研究记忆', 'info');
     };
     window.addEventListener('probelab:open-crystals', onOpenCrystals);
     return () => window.removeEventListener('probelab:open-crystals', onOpenCrystals);
-  }, [showToast]);
+  }, []);
 
   useEffect(() => {
     setIsDark(applyAppearanceToDOM(themeMode, appearance));
@@ -5420,6 +5438,7 @@ export default function App() {
             onClose={() => setCommandOpen(false)}
             conversations={conversations}
             workflowModes={workflowModes}
+            projectId={activeProjectId === 'all' ? 'default' : activeProjectId}
             labsEnabled={labsEnabled}
             isDark={isDark}
             sidebarMode={sidebarMode}
@@ -5431,6 +5450,40 @@ export default function App() {
             onOpenSettings={(tab) => {
               setSettingsInitialTab(tab || 'appearance');
               setSettingsOpen(true);
+            }}
+            onOpenCrystals={(crystalQuery, crystalId) => {
+              setCrystalInitialQuery(crystalQuery || '');
+              setCrystalInitialId(crystalId || null);
+              setCrystalSeedContent('');
+              setCrystalDrawerOpen(true);
+            }}
+            onSelectPaper={(paperId) => {
+              setLibraryTargetSubView('papers');
+              switchWorkspace('library');
+              window.setTimeout(() => {
+                window.dispatchEvent(
+                  new CustomEvent('probelab:focus-paper', {
+                    detail: {
+                      projectId: activeProjectId === 'all' ? 'default' : activeProjectId,
+                      paperId,
+                    },
+                  }),
+                );
+              }, 80);
+            }}
+            onSelectHypothesis={(hypothesisId) => {
+              setLibraryTargetSubView('gaps');
+              switchWorkspace('library');
+              window.setTimeout(() => {
+                window.dispatchEvent(
+                  new CustomEvent('probelab:focus-hypothesis', {
+                    detail: {
+                      projectId: activeProjectId === 'all' ? 'default' : activeProjectId,
+                      hypothesisId,
+                    },
+                  }),
+                );
+              }, 80);
             }}
             onToggleTheme={handleBinaryThemeToggle}
             onToggleSidebarMode={() => {
@@ -5572,6 +5625,36 @@ export default function App() {
               setConfig(c);
               void refreshCliAgents(true);
               showToast('设置已保存并生效');
+            }}
+          />
+        </LazyBoundary>
+      )}
+
+      {/* Research Crystal Drawer */}
+      {crystalDrawerOpen && (
+        <LazyBoundary label="科研结晶区" compact>
+          <CrystalDrawer
+            open={crystalDrawerOpen}
+            projectId={activeProjectId === 'all' ? 'default' : activeProjectId}
+            seedContent={crystalSeedContent}
+            initialQuery={crystalInitialQuery}
+            initialCrystalId={crystalInitialId}
+            onClose={() => {
+              setCrystalDrawerOpen(false);
+              setCrystalSeedContent('');
+              setCrystalInitialQuery('');
+              setCrystalInitialId(null);
+            }}
+            onInsert={(text, crystal) => {
+              const mention = crystal ? `@[${crystal.title}](probelab://crystal/${crystal.id})` : text;
+              setInputText((old) => (old ? `${old}\n${mention}` : mention));
+              setCrystalDrawerOpen(false);
+              setCrystalSeedContent('');
+              setCrystalInitialQuery('');
+              setCrystalInitialId(null);
+              if (view !== 'focused') switchWorkspace('focused');
+              window.setTimeout(() => textareaRef.current?.focus(), 60);
+              showToast('已将科研结晶插入对话输入框');
             }}
           />
         </LazyBoundary>

@@ -155,6 +155,8 @@ export interface CrystalDrawerProps {
   open?: boolean;
   projectId?: string;
   seedContent?: string;
+  initialQuery?: string;
+  initialCrystalId?: string | null;
   onClose?: () => void;
   onInsert?: (text: string, crystal?: ResearchCrystal) => void;
 }
@@ -163,6 +165,8 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
   open: controlledOpen,
   projectId = 'default',
   seedContent = '',
+  initialQuery = '',
+  initialCrystalId = null,
   onClose,
   onInsert,
 }) => {
@@ -245,7 +249,15 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
   useEffect(() => {
     if (!open) return;
     if (eventQuery) setQuery(eventQuery);
-  }, [open, eventQuery]);
+    else if (initialQuery) setQuery(initialQuery);
+  }, [open, eventQuery, initialQuery]);
+
+  useEffect(() => {
+    if (!open || !initialCrystalId) return;
+    setHighlightId(initialCrystalId);
+    setStatusFilter('all');
+    setTypeFilter('all');
+  }, [open, initialCrystalId]);
 
   useEffect(() => {
     if (!open || !seedContent) return;

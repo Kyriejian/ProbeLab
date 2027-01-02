@@ -49,6 +49,8 @@ import {
   ACCENT_SWATCHES,
   DEFAULT_APPEARANCE,
   THEME_PRESETS,
+  buildThreeThemeChange,
+  getActivePaperThemeId,
   type ThemeMode,
 } from '../theme';
 import type {
@@ -859,33 +861,14 @@ export const SettingsModal: React.FC<Props> = ({
   };
 
   const activePaperSurface: 'warm' | 'pure' | 'dark' = useMemo(() => {
-    if (themeMode === 'dark') return 'dark';
-    if (themeMode === 'light' && appearance.surface_tint === 'warm') return 'warm';
-    if (typeof document !== 'undefined' && document.documentElement.dataset.paperSurface === 'warm' && !document.documentElement.classList.contains('dark')) {
-      return 'warm';
-    }
-    return 'pure';
-  }, [themeMode, appearance.surface_tint]);
+    const presetId = getActivePaperThemeId(themeMode, appearance);
+    if (presetId === 'obsidian') return 'dark';
+    return presetId;
+  }, [themeMode, appearance]);
 
   const applyPaperSurface = (surface: 'warm' | 'pure' | 'dark') => {
-    try {
-      if (surface === 'dark') {
-        document.documentElement.classList.add('dark');
-        onAppearanceChange('dark', appearance);
-        return;
-      }
-      localStorage.setItem('probelab-paper-surface-v1', surface);
-      document.documentElement.dataset.paperSurface = surface;
-      document.documentElement.classList.remove('dark');
-    } catch {
-      // ignore storage failures
-    }
-    const isDarkPreset = appearance.preset === 'obsidian' || appearance.preset === 'soft-dark';
-    onAppearanceChange('light', {
-      ...appearance,
-      surface_tint: surface === 'warm' ? 'warm' : 'pure',
-      preset: isDarkPreset ? (surface === 'warm' ? 'warm' : 'percho') : appearance.preset,
-    });
+    const next = buildThreeThemeChange(surface === 'dark' ? 'obsidian' : surface, appearance);
+    onAppearanceChange(next.mode, next.appearance);
   };
 
   const jumpToSearchResult = (targetTab: SettingsTab, title: string) => {
