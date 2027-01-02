@@ -313,11 +313,26 @@ export async function updatePaperScreening(
   paperId: string,
   stage: ScreeningStage,
   reason?: string,
+  options?: { force?: boolean },
 ): Promise<ScreeningUpdateResponse> {
+  if (!options?.force) {
+    const caps = await probeR8Capabilities();
+    if (!caps.prisma) {
+      return {
+        ok: false,
+        available: false,
+        paper_id: paperId,
+        stage,
+        reason,
+        message: '当前运行的服务尚未启用筛查状态持久化。',
+      };
+    }
+  }
+  const pid = projectId && projectId !== 'all' ? projectId : 'default';
   try {
     const backendStage = toBackendScreeningStage(stage);
     const data = await reqR8<Record<string, unknown>>(
-      `/api/projects/${encodeURIComponent(projectId)}/library/papers/${encodeURIComponent(paperId)}/screening`,
+      `/api/projects/${encodeURIComponent(pid)}/library/papers/${encodeURIComponent(paperId)}/screening`,
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -757,14 +772,15 @@ export async function getConversationUsageSummary(
 
 export async function getProjectBudget(
   projectId: string,
-  options?: { force?: boolean },
+  options?: { force?: boolean; period?: string },
 ): Promise<ProjectBudget> {
+  const pid = projectId && projectId !== 'all' ? projectId : 'default';
   if (!options?.force) {
     const caps = await probeR8Capabilities();
     if (!caps.usageLedger) {
       return {
         available: false,
-        project_id: projectId,
+        project_id: pid,
         daily_limit_usd: null,
         monthly_limit_usd: null,
         warn_ratio: 0.8,
@@ -774,11 +790,12 @@ export async function getProjectBudget(
       };
     }
   }
+  const periodParam = options?.period ? `?period=${encodeURIComponent(options.period)}` : '';
   try {
     const data = await reqR8<Record<string, unknown>>(
-      `/api/projects/${encodeURIComponent(projectId)}/budget`,
+      `/api/projects/${encodeURIComponent(pid)}/budget${periodParam}`,
     );
-    const period = String(data.period || 'monthly').toLowerCase();
+    const period = String(data.period || options?.period || 'monthly').toLowerCase();
     const hardUsd = Number(data.hard_usd ?? 0) || 0;
     const softUsd = Number(data.soft_usd ?? 0) || 0;
     const spentUsd =
@@ -786,7 +803,7 @@ export async function getProjectBudget(
     const limitFromBackend = hardUsd > 0 ? hardUsd : softUsd > 0 ? softUsd : null;
     return {
       available: true,
-      project_id: String(data.project_id || projectId),
+      project_id: String(data.project_id || pid),
       daily_limit_usd:
         data.daily_limit_usd !== undefined && data.daily_limit_usd !== null
           ? Number(data.daily_limit_usd)
@@ -818,11 +835,21 @@ export async function getProjectBudget(
             ? spentUsd
             : null,
       hard_stop: Boolean(data.hard_stop ?? data.hard_exceeded ?? (hardUsd > 0)),
+      period,
+      configured: Boolean(data.configured ?? (softUsd > 0 || hardUsd > 0)),
+      soft_usd: softUsd,
+      hard_usd: hardUsd,
+      spent_usd: spentUsd,
+      soft_exceeded: Boolean(data.soft_exceeded),
+      hard_exceeded: Boolean(data.hard_exceeded),
+      allowed: data.allowed !== false,
+      status: data.status ? String(data.status) : undefined,
+      warning: data.warning ? String(data.warning) : undefined,
     };
   } catch (err) {
     return {
       available: false,
-      project_id: projectId,
+      project_id: pid,
       daily_limit_usd: null,
       monthly_limit_usd: null,
       warn_ratio: 0.8,
@@ -837,39 +864,65 @@ export async function getProjectBudget(
 export async function updateProjectBudget(
   projectId: string,
   reqBody: UpdateProjectBudgetRequest,
+  options?: { force?: boolean },
 ): Promise<ProjectBudget> {
+  const pid = projectId && projectId !== 'all' ? projectId : 'default';
+  if (!options?.force) {
+    const caps = await probeR8Capabilities();
+    if (!caps.usageLedger) {
+      return {
+        available: false,
+        project_id: pid,
+        daily_limit_usd: reqBody.daily_limit_usd ?? null,
+        monthly_limit_usd: reqBody.monthly_limit_usd ?? null,
+        warn_ratio: reqBody.warn_ratio ?? 0.8,
+        spent_today_usd: null,
+        spent_month_usd: null,
+        hard_stop: Boolean(reqBody.hard_stop),
+        message: '当前运行的服务尚未启用项目预算接口。',
+      };
+    }
+  }
   try {
     const period =
-      reqBody.monthly_limit_usd !== undefined && reqBody.monthly_limit_usd !== null
+      reqBody.period ||
+      (reqBody.monthly_limit_usd !== undefined && reqBody.monthly_limit_usd !== null
         ? 'monthly'
         : reqBody.daily_limit_usd !== undefined && reqBody.daily_limit_usd !== null
           ? 'daily'
-          : 'monthly';
-    const hardUsd =
-      period === 'daily'
+          : 'monthly');
+    const explicitSoftHard = reqBody.soft_usd !== undefined || reqBody.hard_usd !== undefined;
+    const hardUsd = explicitSoftHard
+      ? Math.max(0, Number(reqBody.hard_usd ?? 0) || 0)
+      : period === 'daily'
         ? Number(reqBody.daily_limit_usd ?? 0) || 0
         : Number(reqBody.monthly_limit_usd ?? 0) || 0;
     const warnRatio = Number(reqBody.warn_ratio ?? 0.8);
-    const softUsd = hardUsd > 0 ? Math.max(0, hardUsd * Math.min(1, warnRatio)) : 0;
+    const softUsd = explicitSoftHard
+      ? Math.max(0, Number(reqBody.soft_usd ?? 0) || 0)
+      : hardUsd > 0
+        ? Math.max(0, hardUsd * Math.min(1, warnRatio))
+        : 0;
+    const effectiveHard = !explicitSoftHard && reqBody.hard_stop === false ? 0 : hardUsd;
     const data = await reqR8<Record<string, unknown>>(
-      `/api/projects/${encodeURIComponent(projectId)}/budget`,
+      `/api/projects/${encodeURIComponent(pid)}/budget`,
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           period,
           soft_usd: softUsd,
-          hard_usd: reqBody.hard_stop === false ? 0 : hardUsd,
+          hard_usd: effectiveHard,
         }),
       },
     );
     const spentUsd =
       data.spent_usd === null || data.spent_usd === undefined ? null : Number(data.spent_usd);
-    const resHard = Number(data.hard_usd ?? 0) || 0;
-    const resSoft = Number(data.soft_usd ?? 0) || 0;
+    const resHard = Number(data.hard_usd ?? effectiveHard) || 0;
+    const resSoft = Number(data.soft_usd ?? softUsd) || 0;
     return {
       available: true,
-      project_id: String(data.project_id || projectId),
+      project_id: String(data.project_id || pid),
       daily_limit_usd:
         data.daily_limit_usd !== undefined && data.daily_limit_usd !== null
           ? Number(data.daily_limit_usd)
@@ -896,11 +949,21 @@ export async function updateProjectBudget(
             ? spentUsd
             : null,
       hard_stop: Boolean(data.hard_stop ?? data.hard_exceeded ?? (resHard > 0)),
+      period: String(data.period || period),
+      configured: Boolean(data.configured ?? (resSoft > 0 || resHard > 0)),
+      soft_usd: resSoft,
+      hard_usd: resHard,
+      spent_usd: spentUsd,
+      soft_exceeded: Boolean(data.soft_exceeded),
+      hard_exceeded: Boolean(data.hard_exceeded),
+      allowed: data.allowed !== false,
+      status: data.status ? String(data.status) : undefined,
+      warning: data.warning ? String(data.warning) : undefined,
     };
   } catch (err) {
     return {
       available: false,
-      project_id: projectId,
+      project_id: pid,
       daily_limit_usd: reqBody.daily_limit_usd ?? null,
       monthly_limit_usd: reqBody.monthly_limit_usd ?? null,
       warn_ratio: reqBody.warn_ratio ?? 0.8,

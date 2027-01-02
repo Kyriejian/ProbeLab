@@ -172,6 +172,16 @@ export interface ProjectBudget {
   spent_today_usd: number | null;
   spent_month_usd: number | null;
   hard_stop: boolean;
+  period?: string;
+  configured?: boolean;
+  soft_usd?: number;
+  hard_usd?: number;
+  spent_usd?: number | null;
+  soft_exceeded?: boolean;
+  hard_exceeded?: boolean;
+  allowed?: boolean;
+  status?: string;
+  warning?: string;
   message?: string;
 }
 
@@ -180,6 +190,9 @@ export interface UpdateProjectBudgetRequest {
   monthly_limit_usd?: number | null;
   warn_ratio?: number;
   hard_stop?: boolean;
+  period?: 'daily' | 'weekly' | 'monthly' | 'total';
+  soft_usd?: number | null;
+  hard_usd?: number | null;
 }
 
 export interface EvidencePeekTarget {

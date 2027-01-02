@@ -25,8 +25,24 @@ import {
 } from 'lucide-react';
 import { generateBooktabsViaApiOrLocal } from '../apiMatrixR7';
 import { getAnalysisRun, listAnalysisRuns } from '../apiR8Integrity';
+import {
+  downloadReproBundle,
+  downloadSavedRunReproBundle,
+  probeR9Capabilities,
+  runAdvancedStats,
+} from '../apiR9Science';
 import type { BooktabsExportResult, BooktabsTableSpec } from '../types/r7Matrix';
 import type { AnalysisRunRecord } from '../types/r8Integrity';
+import type {
+  AdvancedStatMethod,
+  AdvancedStatsResult,
+  CorrelationMatrixResult,
+  DoseResponse4PlResult,
+  DunnettResult,
+  PcaResult,
+  R9Capabilities,
+  SurvivalKmResult,
+} from '../types/r9Science';
 import {
   SCIENTIFIC_UNIT_CHIPS,
   applyUnitChipToLabel,
@@ -65,7 +81,20 @@ type StatTestType =
   | 'fisher_exact_2x2'
   | 'pearson'
   | 'spearman'
-  | 'ols_regression';
+  | 'ols_regression'
+  | AdvancedStatMethod;
+
+const ADVANCED_STAT_METHODS: ReadonlySet<string> = new Set<AdvancedStatMethod>([
+  'dunnett',
+  'correlation_matrix',
+  'pca',
+  'survival_km',
+  'dose_response_4pl',
+]);
+
+function isAdvancedStatMethod(t: string): t is AdvancedStatMethod {
+  return ADVANCED_STAT_METHODS.has(t);
+}
 
 type FitModelType =
   | 'pseudo_first_order'
@@ -350,6 +379,41 @@ const STAT_TEST_OPTIONS: Array<{
     group: '相关与回归',
     apiTestType: 'ols_regression',
     hint: '多特征最小二乘回归，输出系数 t/p/CI、VIF 共线性与 Durbin-Watson',
+  },
+  {
+    value: 'dunnett',
+    label: 'Dunnett 事后检验（多组 vs 对照组）',
+    group: '高级科研统计',
+    apiTestType: 'dunnett',
+    hint: '多个处理组对比单一对照组（Gauss-Legendre 精确多元 t 分布与同时置信区间）',
+  },
+  {
+    value: 'correlation_matrix',
+    label: '相关矩阵 + BH-FDR 多重校正',
+    group: '高级科研统计',
+    apiTestType: 'correlation_matrix',
+    hint: 'Pearson / Spearman 相关矩阵，输出原始 p 值与 BH-FDR / Holm / Bonferroni 校正 q 值',
+  },
+  {
+    value: 'pca',
+    label: '主成分分析 PCA（方差与载荷）',
+    group: '高级科研统计',
+    apiTestType: 'pca',
+    hint: '奇异值分解 PCA，输出特征值、解释方差比、主成分载荷与样本得分表',
+  },
+  {
+    value: 'survival_km',
+    label: 'Kaplan-Meier 生存分析 + Log-Rank',
+    group: '高级科研统计',
+    apiTestType: 'survival_km',
+    hint: 'Greenwood 95% 置信区间生存曲线、中位生存时间与 Mantel-Cox Log-Rank 组间检验',
+  },
+  {
+    value: 'dose_response_4pl',
+    label: '4PL / Hill 剂量-效应非线性拟合',
+    group: '高级科研统计',
+    apiTestType: 'dose_response_4pl',
+    hint: '四参数 Hill 曲线阻尼最小二乘拟合，求解 EC50/IC50、Hill 斜率与 95% 置信区间',
   },
 ];
 
@@ -1016,6 +1080,91 @@ const CollapsibleCode: React.FC<{
   );
 };
 
+const DualReproCode: React.FC<{
+  pythonCode?: string;
+  rCode?: string;
+  copyPrefix: string;
+  copiedKey: string | null;
+  onCopy: (key: string, value: string) => void;
+  defaultOpen?: boolean;
+}> = ({ pythonCode = '', rCode = '', copyPrefix, copiedKey, onCopy, defaultOpen = false }) => {
+  const [open, setOpen] = useState(defaultOpen);
+  const [lang, setLang] = useState<'python' | 'r'>('python');
+  const hasPy = Boolean(pythonCode.trim());
+  const hasR = Boolean(rCode.trim());
+  if (!hasPy && !hasR) return null;
+
+  const activeLang: 'python' | 'r' =
+    lang === 'r' && hasR ? 'r' : hasPy ? 'python' : 'r';
+  const activeCode = activeLang === 'r' ? rCode : pythonCode;
+  const activeFilename = activeLang === 'r' ? 'reproduce.R' : 'reproduce.py';
+  const copyKey = `${copyPrefix}-${activeLang}`;
+
+  return (
+    <div
+      data-testid={`${copyPrefix}-code-box`}
+      className="rounded-lg border overflow-hidden"
+      style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+    >
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+        style={{ backgroundColor: 'var(--dl-subtle)' }}
+      >
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="inline-flex items-center gap-1.5 text-[12.5px] font-medium min-w-0 cursor-pointer"
+          style={{ color: 'var(--dl-text-secondary)' }}
+        >
+          {open ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
+          <Code2 className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{activeFilename} — 独立可复现脚本</span>
+        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {hasPy && hasR && (
+            <SegmentedControl<'python' | 'r'>
+              size="sm"
+              mode="radiogroup"
+              ariaLabel="选择复现脚本语言"
+              value={activeLang}
+              onChange={(next) => {
+                setLang(next);
+                setOpen(true);
+              }}
+              options={[
+                { value: 'python', label: 'Python' },
+                { value: 'r', label: 'R' },
+              ]}
+            />
+          )}
+          <button
+            type="button"
+            onClick={() => onCopy(copyKey, activeCode)}
+            className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] font-medium shrink-0 transition-colors cursor-pointer"
+            style={{
+              borderColor: 'var(--dl-border)',
+              backgroundColor: 'var(--dl-card)',
+              color: 'var(--dl-text-secondary)',
+            }}
+          >
+            {copiedKey === copyKey ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+            {copiedKey === copyKey ? '已复制' : '复制脚本'}
+          </button>
+        </div>
+      </div>
+      {open && (
+        <pre
+          data-testid={`${copyPrefix}-code-pre`}
+          className="m-0 max-h-64 overflow-auto px-3.5 py-2.5 text-[12px] leading-relaxed font-mono whitespace-pre select-text"
+          style={{ backgroundColor: 'var(--dl-code-surface)', color: 'var(--dl-text)' }}
+        >
+          {activeCode}
+        </pre>
+      )}
+    </div>
+  );
+};
+
 const BooktabsExportCard: React.FC<{
   spec: BooktabsTableSpec;
   copyPrefix: string;
@@ -1179,10 +1328,24 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
   const [savedRunsLoading, setSavedRunsLoading] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [selectedRunId, setSelectedRunId] = useState('');
+  const [r9Caps, setR9Caps] = useState<R9Capabilities | null>(null);
+  const [exportingZipKey, setExportingZipKey] = useState<string | null>(null);
   const savedRunsSeqRef = useRef(0);
   const savedRunsAbortRef = useRef<AbortController | null>(null);
   const loadRunSeqRef = useRef(0);
   const loadRunAbortRef = useRef<AbortController | null>(null);
+  const statSeqRef = useRef(0);
+  const statAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void probeR9Capabilities().then((caps) => {
+      if (!cancelled) setR9Caps(caps);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const refreshSavedRuns = useCallback(async () => {
     savedRunsAbortRef.current?.abort();
@@ -1241,6 +1404,17 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
   const [statLoading, setStatLoading] = useState(false);
   const [statError, setStatError] = useState<string | null>(null);
   const [statResult, setStatResult] = useState<StatTestResult | null>(null);
+  const [advResult, setAdvResult] = useState<AdvancedStatsResult | null>(null);
+  const [lastAdvRequest, setLastAdvRequest] = useState<{
+    method: AdvancedStatMethod;
+    data: Record<string, unknown>;
+    options: Record<string, unknown>;
+  } | null>(null);
+  const [lastStatRequest, setLastStatRequest] = useState<{
+    testType: string;
+    data: Record<string, unknown>;
+    options: Record<string, unknown>;
+  } | null>(null);
   const [lastStatParsed, setLastStatParsed] = useState<{
     testType: StatTestType;
     groups?: Array<{ label: string; values: number[] }>;
@@ -1250,6 +1424,32 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
     olsX?: number[][];
     featureNames?: string[];
   } | null>(null);
+
+  // Round 9 Advanced 5-Method Input States (strictly real user input, never fabricated results)
+  const [advAlpha, setAdvAlpha] = useState('0.05');
+  const [dunnettControlLabel, setDunnettControlLabel] = useState('Control');
+  const [dunnettControlInput, setDunnettControlInput] = useState('');
+  const [dunnettTreatments, setDunnettTreatments] = useState<Array<{ label: string; values: string }>>([
+    { label: 'Treatment_1', values: '' },
+    { label: 'Treatment_2', values: '' },
+  ]);
+  const [dunnettAlternative, setDunnettAlternative] = useState<'two-sided' | 'greater' | 'less'>('two-sided');
+  const [corrMatrixInput, setCorrMatrixInput] = useState('');
+  const [corrFeatureNamesInput, setCorrFeatureNamesInput] = useState('');
+  const [corrMethod, setCorrMethod] = useState<'pearson' | 'spearman'>('pearson');
+  const [corrAdjustMethod, setCorrAdjustMethod] = useState<'bh_fdr' | 'holm' | 'bonferroni'>('bh_fdr');
+  const [pcaMatrixInput, setPcaMatrixInput] = useState('');
+  const [pcaFeatureNamesInput, setPcaFeatureNamesInput] = useState('');
+  const [pcaSampleLabelsInput, setPcaSampleLabelsInput] = useState('');
+  const [pcaGroupsInput, setPcaGroupsInput] = useState('');
+  const [pcaCenter, setPcaCenter] = useState(true);
+  const [pcaScale, setPcaScale] = useState(true);
+  const [pcaNComponents, setPcaNComponents] = useState('');
+  const [kmTimesInput, setKmTimesInput] = useState('');
+  const [kmEventsInput, setKmEventsInput] = useState('');
+  const [kmGroupsInput, setKmGroupsInput] = useState('');
+  const [fourPlXyInput, setFourPlXyInput] = useState('');
+  const [fourPlMaxIter, setFourPlMaxIter] = useState('500');
 
   const loadStatDemo = useCallback((target: StatTestType) => {
     setStatError(null);
@@ -1291,7 +1491,168 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
 
   const runStatisticalTest = useCallback(async () => {
     setStatError(null);
+    statAbortRef.current?.abort();
+    const controller = new AbortController();
+    statAbortRef.current = controller;
+    const seq = ++statSeqRef.current;
     const meta = STAT_TEST_OPTIONS.find((o) => o.value === testType)!;
+
+    if (isAdvancedStatMethod(testType)) {
+      let data: Record<string, unknown> = {};
+      const options: Record<string, unknown> = {};
+      try {
+        const alphaVal = Number(advAlpha);
+        if (!Number.isFinite(alphaVal) || alphaVal <= 0 || alphaVal >= 1) {
+          throw new Error('显著性水平 α 必须严格介于 0 与 1 之间');
+        }
+        const splitLabels = (raw: string) =>
+          raw
+            .split(/[,;\n\r]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+        if (testType === 'dunnett') {
+          const ctrl = parseNumberList(dunnettControlInput);
+          if (ctrl.length < 2) throw new Error('对照组至少需要 2 个有限数值');
+          const trValues: number[][] = [];
+          const trLabels: string[] = [];
+          for (let i = 0; i < dunnettTreatments.length; i++) {
+            const row = dunnettTreatments[i];
+            const vals = parseNumberList(row.values);
+            if (vals.length < 2) {
+              throw new Error(`实验组 ${row.label.trim() || `#${i + 1}`} 至少需要 2 个有限数值`);
+            }
+            trValues.push(vals);
+            trLabels.push(row.label.trim() || `Treatment_${i + 1}`);
+          }
+          if (trValues.length < 1) throw new Error('至少需要 1 个实验组');
+          const ctrlLbl = dunnettControlLabel.trim() || 'Control';
+          data = { control: ctrl, treatments: trValues, treatment_labels: trLabels, control_label: ctrlLbl };
+          options.treatment_labels = trLabels;
+          options.control_label = ctrlLbl;
+          options.alternative = dunnettAlternative;
+          options.alpha = alphaVal;
+        } else if (testType === 'correlation_matrix') {
+          const mat = parseMatrixRows(corrMatrixInput);
+          if (mat.length < 3 || mat[0].length < 2) {
+            throw new Error('相关矩阵至少需要 3 行样本与 2 列变量');
+          }
+          const fNames = splitLabels(corrFeatureNamesInput);
+          if (fNames.length > 0 && fNames.length !== mat[0].length) {
+            throw new Error(`特征名数量 (${fNames.length}) 必须与矩阵列数 (${mat[0].length}) 一致`);
+          }
+          data = { matrix: mat, ...(fNames.length ? { feature_names: fNames } : {}) };
+          if (fNames.length) options.feature_names = fNames;
+          options.method = corrMethod;
+          options.adjust_method = corrAdjustMethod;
+          options.alpha = alphaVal;
+        } else if (testType === 'pca') {
+          const mat = parseMatrixRows(pcaMatrixInput);
+          if (mat.length < 2 || mat[0].length < 2) {
+            throw new Error('PCA 至少需要 2 行样本与 2 列特征');
+          }
+          const fNames = splitLabels(pcaFeatureNamesInput);
+          if (fNames.length > 0 && fNames.length !== mat[0].length) {
+            throw new Error(`特征名数量 (${fNames.length}) 必须与矩阵列数 (${mat[0].length}) 一致`);
+          }
+          const sLabels = splitLabels(pcaSampleLabelsInput);
+          if (sLabels.length > 0 && sLabels.length !== mat.length) {
+            throw new Error(`样本标签数量 (${sLabels.length}) 必须与矩阵行数 (${mat.length}) 一致`);
+          }
+          const grpLabels = splitLabels(pcaGroupsInput);
+          if (grpLabels.length > 0 && grpLabels.length !== mat.length) {
+            throw new Error(`分组标签数量 (${grpLabels.length}) 必须与矩阵行数 (${mat.length}) 一致`);
+          }
+          data = {
+            matrix: mat,
+            ...(fNames.length ? { feature_names: fNames } : {}),
+            ...(sLabels.length ? { sample_labels: sLabels } : {}),
+            ...(grpLabels.length ? { groups: grpLabels } : {}),
+          };
+          if (fNames.length) options.feature_names = fNames;
+          if (sLabels.length) options.sample_labels = sLabels;
+          if (grpLabels.length) options.groups = grpLabels;
+          options.center = pcaCenter;
+          options.scale = pcaScale;
+          if (pcaNComponents.trim()) {
+            const kVal = Number(pcaNComponents);
+            const maxK = Math.min(mat.length, mat[0].length);
+            if (!Number.isInteger(kVal) || kVal < 1 || kVal > maxK) {
+              throw new Error(`保留主成分数 n_components 必须是 1 到 ${maxK} 之间的整数`);
+            }
+            options.n_components = kVal;
+          }
+        } else if (testType === 'survival_km') {
+          const times = parseNumberList(kmTimesInput);
+          const events = parseNumberList(kmEventsInput);
+          if (times.length < 2) throw new Error('生存时间序列至少需要 2 个观测值');
+          if (times.some((v) => v < 0)) throw new Error('生存时间 times 不能包含负数');
+          if (events.length !== times.length) {
+            throw new Error(`events 长度 (${events.length}) 必须与 times 长度 (${times.length}) 一致`);
+          }
+          if (events.some((ev) => ev !== 0 && ev !== 1)) {
+            throw new Error('events 仅允许 0（右删失）或 1（事件发生）');
+          }
+          const grpLabels = splitLabels(kmGroupsInput);
+          if (grpLabels.length > 0 && grpLabels.length !== times.length) {
+            throw new Error(`分组标签数量 (${grpLabels.length}) 必须与样本数 (${times.length}) 一致`);
+          }
+          data = {
+            times,
+            events,
+            ...(grpLabels.length ? { groups: grpLabels } : {}),
+          };
+          if (grpLabels.length) options.groups = grpLabels;
+          options.alpha = alphaVal;
+        } else if (testType === 'dose_response_4pl') {
+          const { x, y } = parseXyPairs(fourPlXyInput);
+          if (x.length < 5) throw new Error('四参数 4PL/Hill 拟合至少需要 5 对有效数据');
+          if (x.some((v) => v < 0)) throw new Error('剂量/浓度 x 不能包含负数');
+          const maxIterVal = Number(fourPlMaxIter);
+          if (!Number.isInteger(maxIterVal) || maxIterVal < 1 || maxIterVal > 10000) {
+            throw new Error('max_iter 必须是 1 到 10000 之间的整数');
+          }
+          data = { x, y };
+          options.max_iter = maxIterVal;
+          options.alpha = alphaVal;
+        }
+      } catch (err) {
+        setStatError(err instanceof Error ? err.message : String(err));
+        return;
+      }
+
+      setStatLoading(true);
+      try {
+        const res = await runAdvancedStats(
+          {
+            method: testType,
+            data,
+            options,
+            project_id: projectId,
+            dataset_label: datasetLabel.trim(),
+          },
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted || statSeqRef.current !== seq) return;
+        if (!res.available || res.error || !res.result) {
+          setAdvResult(null);
+          setStatError(res.error || '高级统计分析未返回有效结果。');
+          return;
+        }
+        setStatResult(null);
+        setAdvResult(res.result);
+        setLastAdvRequest({ method: testType, data, options });
+        const runId = res.result.analysis_run_id || null;
+        setLastAnalysisRunId(runId);
+        if (runId || savedRunsAvailable) void refreshSavedRuns();
+      } finally {
+        if (!controller.signal.aborted && statSeqRef.current === seq) {
+          setStatLoading(false);
+        }
+      }
+      return;
+    }
+
     let data: Record<string, unknown> = {};
     const options: Record<string, unknown> = {};
     let parsedSnap: typeof lastStatParsed = null;
@@ -1371,19 +1732,47 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
         data,
         options,
       });
+      if (controller.signal.aborted || statSeqRef.current !== seq) return;
       const unwrapped = (resp && typeof resp === 'object' && resp.result ? resp.result : resp) as StatTestResult;
       const runId = resp.analysis_run_id || resp.run_id || unwrapped.analysis_run_id || unwrapped.run_id || null;
+      setAdvResult(null);
+      setLastAdvRequest(null);
       setStatResult(unwrapped);
       setLastStatParsed(parsedSnap);
+      setLastStatRequest({ testType: meta.apiTestType, data, options });
       setLastAnalysisRunId(runId);
       if (runId || savedRunsAvailable) void refreshSavedRuns();
     } catch (err) {
+      if (controller.signal.aborted || statSeqRef.current !== seq) return;
       setStatError(`统计计算失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      setStatLoading(false);
+      if (!controller.signal.aborted && statSeqRef.current === seq) {
+        setStatLoading(false);
+      }
     }
   }, [
     testType,
+    advAlpha,
+    dunnettControlLabel,
+    dunnettControlInput,
+    dunnettTreatments,
+    dunnettAlternative,
+    corrMatrixInput,
+    corrFeatureNamesInput,
+    corrMethod,
+    corrAdjustMethod,
+    pcaMatrixInput,
+    pcaFeatureNamesInput,
+    pcaSampleLabelsInput,
+    pcaGroupsInput,
+    pcaCenter,
+    pcaScale,
+    pcaNComponents,
+    kmTimesInput,
+    kmEventsInput,
+    kmGroupsInput,
+    fourPlXyInput,
+    fourPlMaxIter,
     groupAInput,
     groupBInput,
     groupALabel,
@@ -1659,11 +2048,17 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
   useEffect(() => {
     loadRunAbortRef.current?.abort();
     loadRunSeqRef.current += 1;
+    statAbortRef.current?.abort();
+    statSeqRef.current += 1;
     setLastAnalysisRunId(null);
     setSelectedRunId('');
     setStatResult(null);
+    setAdvResult(null);
+    setLastAdvRequest(null);
+    setLastStatRequest(null);
     setLastStatParsed(null);
     setStatError(null);
+    setStatLoading(false);
     setFitResult(null);
     setLastFitInput(null);
     setFitError(null);
@@ -1673,6 +2068,12 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
     setSavedRuns([]);
     setSavedRunsAvailable(false);
     setTargetPaperId('');
+    return () => {
+      statAbortRef.current?.abort();
+      statSeqRef.current += 1;
+      loadRunAbortRef.current?.abort();
+      loadRunSeqRef.current += 1;
+    };
   }, [projectId]);
 
   useEffect(() => {
@@ -1799,6 +2200,95 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
         resultObj.reproduce_python = record.reproduce_python;
       }
 
+      const rawAdvMethod = String(
+        record.test_type || record.model_type || record.method || resultObj?.method || resultObj?.test || '',
+      )
+        .trim()
+        .toLowerCase();
+      if (isAdvancedStatMethod(rawAdvMethod)) {
+        setTestType(rawAdvMethod);
+        setStatResult(null);
+        setStatError(null);
+        if (typeof opts.alpha === 'number') setAdvAlpha(String(opts.alpha));
+
+        if (rawAdvMethod === 'dunnett') {
+          setDunnettControlLabel(String(opts.control_label || inputData.control_label || 'Control'));
+          if (Array.isArray(inputData.control)) {
+            setDunnettControlInput(inputData.control.map(Number).join(', '));
+          }
+          const tLabels = Array.isArray(opts.treatment_labels)
+            ? opts.treatment_labels.map(String)
+            : Array.isArray(inputData.treatment_labels)
+              ? inputData.treatment_labels.map(String)
+              : [];
+          if (Array.isArray(inputData.treatments)) {
+            setDunnettTreatments(
+              (inputData.treatments as unknown[]).map((arr, idx) => ({
+                label: tLabels[idx] || `Treatment_${idx + 1}`,
+                values: Array.isArray(arr) ? arr.map(Number).join(', ') : '',
+              })),
+            );
+          } else if (inputData.treatments && typeof inputData.treatments === 'object') {
+            setDunnettTreatments(
+              Object.entries(inputData.treatments as Record<string, unknown[]>).map(([k, arr]) => ({
+                label: k,
+                values: Array.isArray(arr) ? arr.map(Number).join(', ') : '',
+              })),
+            );
+          }
+          if (opts.alternative === 'two-sided' || opts.alternative === 'greater' || opts.alternative === 'less') {
+            setDunnettAlternative(opts.alternative);
+          }
+        } else if (rawAdvMethod === 'correlation_matrix') {
+          const mat = (inputData.matrix || inputData.data || inputData.columns) as unknown;
+          if (Array.isArray(mat)) {
+            setCorrMatrixInput(mat.map((row) => (Array.isArray(row) ? row.join(', ') : String(row))).join('\n'));
+          }
+          const fNames = opts.feature_names || inputData.feature_names;
+          setCorrFeatureNamesInput(Array.isArray(fNames) ? fNames.map(String).join(', ') : '');
+          if (opts.method === 'pearson' || opts.method === 'spearman') setCorrMethod(opts.method);
+          if (opts.adjust_method === 'bh_fdr' || opts.adjust_method === 'holm' || opts.adjust_method === 'bonferroni') {
+            setCorrAdjustMethod(opts.adjust_method);
+          }
+        } else if (rawAdvMethod === 'pca') {
+          const mat = (inputData.matrix || inputData.data || inputData.X) as unknown;
+          if (Array.isArray(mat)) {
+            setPcaMatrixInput(mat.map((row) => (Array.isArray(row) ? row.join(', ') : String(row))).join('\n'));
+          }
+          const fNames = opts.feature_names || inputData.feature_names;
+          const sLabels = opts.sample_labels || inputData.sample_labels;
+          const grps = opts.groups || inputData.groups;
+          setPcaFeatureNamesInput(Array.isArray(fNames) ? fNames.map(String).join(', ') : '');
+          setPcaSampleLabelsInput(Array.isArray(sLabels) ? sLabels.map(String).join(', ') : '');
+          setPcaGroupsInput(Array.isArray(grps) ? grps.map(String).join(', ') : '');
+          setPcaCenter(opts.center !== false);
+          setPcaScale(opts.scale !== false);
+          setPcaNComponents(opts.n_components != null ? String(opts.n_components) : '');
+        } else if (rawAdvMethod === 'survival_km') {
+          if (Array.isArray(inputData.times)) setKmTimesInput(inputData.times.map(Number).join(', '));
+          if (Array.isArray(inputData.events)) setKmEventsInput(inputData.events.map(Number).join(', '));
+          const grps = inputData.groups || opts.groups;
+          setKmGroupsInput(Array.isArray(grps) ? grps.map(String).join(', ') : '');
+        } else if (rawAdvMethod === 'dose_response_4pl') {
+          const xs = Array.isArray(inputData.x) ? inputData.x.map(Number) : [];
+          const ys = Array.isArray(inputData.y) ? inputData.y.map(Number) : [];
+          if (xs.length > 0 && xs.length === ys.length) {
+            setFourPlXyInput(xs.map((xv, i) => `${xv}\t${ys[i]}`).join('\n'));
+          }
+          if (opts.max_iter != null) setFourPlMaxIter(String(opts.max_iter));
+        }
+
+        setLastAdvRequest({
+          method: rawAdvMethod,
+          data: inputData as Record<string, unknown>,
+          options: opts as Record<string, unknown>,
+        });
+        if (resultObj) setAdvResult(resultObj as unknown as AdvancedStatsResult);
+        setActiveTab('stats');
+        onNotify?.(`已载入高级统计记录：${record.dataset_label || rawAdvMethod}`);
+        return;
+      }
+
       if (record.kind === 'curve_fit' || record.model_type) {
         const modelKey = (record.model_type || record.method || 'pseudo_first_order') as FitModelType;
         setFitModel(modelKey);
@@ -1900,11 +2390,165 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
       }
 
       if (resultObj) setStatResult(resultObj as unknown as StatTestResult);
+      setAdvResult(null);
+      setLastAdvRequest(null);
       setLastStatParsed(nextParsed);
+      setLastStatRequest({
+        testType: rawTest || nextTest,
+        data: inputData as Record<string, unknown>,
+        options: opts as Record<string, unknown>,
+      });
       setActiveTab('stats');
       onNotify?.(`已载入统计记录：${record.dataset_label || matchedOpt?.label || rawTest}`);
     },
     [savedRuns, projectId, onNotify, spectrumKind, testType, oneSampleMu],
+  );
+
+  const sendAdvToFigure = useCallback(() => {
+    if (!advResult) return;
+    setStatError(null);
+    const rec = advResult.figure_hint?.recommended_spec;
+    if (!rec || !rec.data) {
+      setStatError(
+        advResult.figure_hint?.note_zh ||
+          '当前分析结果暂不满足无损出图条件，已拒绝使用示例数据替代。',
+      );
+      return;
+    }
+    const figTypeCandidate = (
+      ['group_comparison', 'scatter_fit', 'spectrum_deconv', 'kinetics_isotherm', 'nyquist_eis', 'multi_panel'].includes(
+        rec.figure_type,
+      )
+        ? rec.figure_type
+        : 'scatter_fit'
+    ) as FigureType;
+    const spec: PubFigureSpec = {
+      figure_type: figTypeCandidate,
+      preset: figPreset,
+      palette: figPalette,
+      x_label: rec.x_label,
+      y_label: rec.y_label,
+      title: rec.title,
+      show_title: Boolean(rec.title),
+      data: rec.data,
+    };
+    setFigType(spec.figure_type);
+    setFigXLabel(spec.x_label ?? '');
+    setFigYLabel(spec.y_label ?? '');
+    setFigTitle(spec.title ?? '');
+    setFigShowTitle(Boolean(spec.show_title));
+    setFigDataJson(JSON.stringify(spec.data, null, 2));
+    setFigSourceLabel(`来自高级统计（${advResult.method}）`);
+    setActiveTab('figure');
+    void renderFigureSpec(spec);
+  }, [advResult, figPreset, figPalette, renderFigureSpec]);
+
+  const handleExportCurrentStatReproZip = useCallback(async () => {
+    if (exportingZipKey) return;
+    if (advResult) {
+      setExportingZipKey('current-adv');
+      setStatError(null);
+      try {
+        const res = await downloadReproBundle({
+          method: advResult.method,
+          kind: advResult.method === 'dose_response_4pl' ? 'curve_fit' : 'stats_test',
+          data: lastAdvRequest?.data ?? null,
+          options: lastAdvRequest?.options ?? null,
+          result: advResult as unknown as Record<string, unknown>,
+          run_id: advResult.analysis_run_id || lastAnalysisRunId || '',
+          dataset_label: datasetLabel.trim(),
+        });
+        if (!res.ok) {
+          setStatError(res.error || '可复现数据包导出失败。');
+        } else {
+          onNotify?.(`已导出可复现数据包：${res.filename}`);
+        }
+      } finally {
+        setExportingZipKey(null);
+      }
+      return;
+    }
+
+    if (statResult) {
+      setExportingZipKey('current-stat');
+      setStatError(null);
+      try {
+        const effMethod = String(statResult.test || lastStatRequest?.testType || testType);
+        const res = await downloadReproBundle({
+          method: effMethod,
+          kind: 'stats_test',
+          data: lastStatRequest?.data ?? null,
+          options: lastStatRequest?.options ?? null,
+          result: statResult as unknown as Record<string, unknown>,
+          run_id: statResult.analysis_run_id || statResult.run_id || lastAnalysisRunId || '',
+          dataset_label: datasetLabel.trim(),
+        });
+        if (!res.ok) {
+          setStatError(res.error || '可复现数据包导出失败。');
+        } else {
+          onNotify?.(`已导出可复现数据包：${res.filename}`);
+        }
+      } finally {
+        setExportingZipKey(null);
+      }
+    }
+  }, [
+    exportingZipKey,
+    advResult,
+    lastAdvRequest,
+    statResult,
+    lastStatRequest,
+    testType,
+    lastAnalysisRunId,
+    datasetLabel,
+    onNotify,
+  ]);
+
+  const handleExportCurrentFitReproZip = useCallback(async () => {
+    if (!fitResult || exportingZipKey) return;
+    setExportingZipKey('current-fit');
+    setFitError(null);
+    try {
+      const effMethod = String(fitResult.model || lastFitInput?.model || fitModel);
+      const res = await downloadReproBundle({
+        method: effMethod,
+        kind: 'curve_fit',
+        data: lastFitInput ? { x: lastFitInput.x, y: lastFitInput.y } : null,
+        options: null,
+        result: fitResult as unknown as Record<string, unknown>,
+        run_id: fitResult.analysis_run_id || fitResult.run_id || lastAnalysisRunId || '',
+        dataset_label: datasetLabel.trim(),
+      });
+      if (!res.ok) {
+        setFitError(res.error || '可复现数据包导出失败。');
+      } else {
+        onNotify?.(`已导出可复现数据包：${res.filename}`);
+      }
+    } finally {
+      setExportingZipKey(null);
+    }
+  }, [exportingZipKey, fitResult, lastFitInput, fitModel, lastAnalysisRunId, datasetLabel, onNotify]);
+
+  const handleExportSavedRunZip = useCallback(
+    async (run: AnalysisRunRecord) => {
+      if (!run.id || exportingZipKey) return;
+      setExportingZipKey(run.id);
+      try {
+        const res = await downloadSavedRunReproBundle(projectId, run.id, {
+          fallbackMethod: run.test_type || run.model_type || run.kind,
+        });
+        if (!res.ok) {
+          const msg = res.error || '可复现数据包导出失败。';
+          setStatError(msg);
+          onNotify?.(msg);
+        } else {
+          onNotify?.(`已导出历史分析复现包：${res.filename}`);
+        }
+      } finally {
+        setExportingZipKey(null);
+      }
+    },
+    [exportingZipKey, projectId, onNotify],
   );
 
   // Seamless cross-tab handoff: Statistics -> Figure Studio (STRICTLY NO demo fallback!)
@@ -2263,15 +2907,17 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
   const activeStatMeta = STAT_TEST_OPTIONS.find((o) => o.value === testType)!;
   const activeFitMeta = FIT_MODEL_OPTIONS.find((m) => m.value === fitModel)!;
 
+  const activeBooktabsSource = advResult || statResult;
   const statBooktabsSpec = useMemo(() => {
-    if (!statResult) return null;
+    if (!activeBooktabsSource) return null;
+    const methodKey = ('method' in activeBooktabsSource ? activeBooktabsSource.method : undefined) || testType;
     return statResultToBooktabsSpec(
-      statResult as unknown as Record<string, any>,
-      testType,
+      activeBooktabsSource as unknown as Record<string, any>,
+      String(methodKey),
       activeStatMeta.label,
       lastStatParsed?.groups?.map((g) => g.label),
     );
-  }, [statResult, testType, activeStatMeta.label, lastStatParsed]);
+  }, [activeBooktabsSource, testType, activeStatMeta.label, lastStatParsed]);
 
   const fitBooktabsSpec = useMemo(() => {
     if (!fitResult) return null;
@@ -2420,33 +3066,66 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
             </div>
           ) : (
             <div
-              className={`grid grid-cols-1 gap-1.5 max-h-40 overflow-y-auto ${
+              className={`grid grid-cols-1 gap-2 max-h-48 overflow-y-auto ${
                 savedRuns.length <= 4 ? 'sm:grid-cols-2' : 'md:grid-cols-2 lg:grid-cols-3'
               }`}
             >
-              {savedRuns.map((run) => (
-                <button
-                  key={run.id}
-                  type="button"
-                  onClick={() => void handleLoadSavedRun(run.id)}
-                  className="dl-interactive text-left rounded-lg border px-2.5 py-1.5 flex items-center justify-between gap-2"
-                  style={{
-                    backgroundColor: selectedRunId === run.id ? 'var(--dl-sel)' : 'var(--dl-card)',
-                    borderColor: selectedRunId === run.id ? 'var(--dl-border-strong)' : 'var(--dl-border)',
-                    color: 'var(--dl-text)',
-                  }}
-                >
-                  <div className="min-w-0">
-                    <div className="font-medium truncate">
-                      {run.dataset_label || run.title || run.test_type || run.model_type || '分析记录'}
-                    </div>
-                    <div className="font-mono text-[11.5px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
-                      {run.test_type || run.model_type || run.kind}
-                    </div>
+              {savedRuns.map((run) => {
+                const isExportingRun = exportingZipKey === run.id;
+                return (
+                  <div
+                    key={run.id}
+                    data-testid={`saved-run-card-${run.id}`}
+                    className="rounded-lg border px-2.5 py-2 flex items-center justify-between gap-2"
+                    style={{
+                      backgroundColor: selectedRunId === run.id ? 'var(--dl-sel)' : 'var(--dl-card)',
+                      borderColor: selectedRunId === run.id ? 'var(--dl-border-strong)' : 'var(--dl-border)',
+                      color: 'var(--dl-text)',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      data-testid={`load-saved-run-${run.id}`}
+                      onClick={() => void handleLoadSavedRun(run.id)}
+                      className="dl-interactive text-left min-w-0 flex-1 flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">
+                          {run.dataset_label || run.title || run.test_type || run.model_type || '分析记录'}
+                        </div>
+                        <div className="font-mono text-[11.5px] truncate" style={{ color: 'var(--dl-text-muted)' }}>
+                          {run.test_type || run.model_type || run.kind}
+                        </div>
+                      </div>
+                      <Badge variant="neutral" size="sm">载入</Badge>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`saved-run-repro-zip-${run.id}`}
+                      disabled={Boolean(exportingZipKey)}
+                      onClick={() => void handleExportSavedRunZip(run)}
+                      title={
+                        r9Caps && !r9Caps.r9_repro_bundle
+                          ? '当前服务尚未启用可复现打包接口'
+                          : '下载 data.csv + reproduce.py + reproduce.R + result.json + manifest.json'
+                      }
+                      className="dl-interactive inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11.5px] font-medium shrink-0 cursor-pointer disabled:opacity-50"
+                      style={{
+                        backgroundColor: 'var(--dl-subtle)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text-secondary)',
+                      }}
+                    >
+                      {isExportingRun ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Download className="h-3 w-3" />
+                      )}
+                      <span>导出可复现包 (.zip)</span>
+                    </button>
                   </div>
-                  <Badge variant="neutral" size="sm">载入</Badge>
-                </button>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -2467,14 +3146,72 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                 borderColor: 'var(--dl-border)',
               }}
             >
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="sf-test-type"
-                  className="block text-[12px] font-medium"
-                  style={{ color: 'var(--dl-text-secondary)' }}
-                >
-                  统计检验方法
-                </label>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="sf-test-type"
+                    className="block text-[12px] font-medium"
+                    style={{ color: 'var(--dl-text-secondary)' }}
+                  >
+                    统计检验方法
+                  </label>
+                  <SegmentedControl<'classic' | 'advanced'>
+                    size="sm"
+                    mode="radiogroup"
+                    ariaLabel="选择统计方法分组"
+                    value={isAdvancedStatMethod(testType) ? 'advanced' : 'classic'}
+                    onChange={(mode) => {
+                      setStatError(null);
+                      setStatResult(null);
+                      setAdvResult(null);
+                      if (mode === 'advanced') {
+                        if (!isAdvancedStatMethod(testType)) setTestType('dunnett');
+                      } else if (isAdvancedStatMethod(testType)) {
+                        setTestType('ttest_independent');
+                      }
+                    }}
+                    options={[
+                      { value: 'classic', label: '常规检验 (12)' },
+                      { value: 'advanced', label: '高级科研统计 (5)' },
+                    ]}
+                  />
+                </div>
+                {isAdvancedStatMethod(testType) && (
+                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="高级科研统计方法快选">
+                    {(
+                      [
+                        { value: 'dunnett', label: 'Dunnett 事后' },
+                        { value: 'correlation_matrix', label: '相关矩阵 + FDR' },
+                        { value: 'pca', label: 'PCA 主成分' },
+                        { value: 'survival_km', label: 'Kaplan-Meier' },
+                        { value: 'dose_response_4pl', label: '4PL / Hill' },
+                      ] as const
+                    ).map((pill) => {
+                      const active = testType === pill.value;
+                      return (
+                        <button
+                          key={pill.value}
+                          type="button"
+                          data-testid={`adv-stat-pill-${pill.value}`}
+                          onClick={() => {
+                            setTestType(pill.value);
+                            setStatError(null);
+                            setStatResult(null);
+                            setAdvResult(null);
+                          }}
+                          className="dl-interactive rounded-md border px-2 py-1 text-[11.5px] font-medium cursor-pointer"
+                          style={{
+                            backgroundColor: active ? 'var(--dl-accent)' : 'var(--dl-bg)',
+                            borderColor: active ? 'var(--dl-accent)' : 'var(--dl-border)',
+                            color: active ? 'var(--dl-accent-fg)' : 'var(--dl-text-secondary)',
+                          }}
+                        >
+                          {pill.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
                 <select
                   id="sf-test-type"
                   value={testType}
@@ -2483,6 +3220,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                     setTestType(next);
                     setStatError(null);
                     setStatResult(null);
+                    setAdvResult(null);
                   }}
                   className="w-full rounded-lg border px-3 py-2 text-[13px] outline-none"
                   style={{
@@ -2491,7 +3229,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                     color: 'var(--dl-text)',
                   }}
                 >
-                  {['参数检验', '非参数检验', '列联表', '相关与回归'].map((grp) => (
+                  {['参数检验', '非参数检验', '列联表', '相关与回归', '高级科研统计'].map((grp) => (
                     <optgroup key={grp} label={grp}>
                       {STAT_TEST_OPTIONS.filter((o) => o.group === grp).map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -2505,6 +3243,496 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                   {activeStatMeta.hint}
                 </p>
               </div>
+
+              {/* Round 9 Advanced 5-Method Inputs */}
+              {testType === 'dunnett' && (
+                <div className="space-y-2.5" data-testid="adv-input-dunnett">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={dunnettControlLabel}
+                        onChange={(e) => setDunnettControlLabel(e.target.value)}
+                        aria-label="对照组名称"
+                        placeholder="Control"
+                        className="w-36 rounded-md border px-2 py-1 text-[12px] font-medium outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      />
+                      <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                        对照组观测值（≥ 2 个）
+                      </span>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={dunnettControlInput}
+                      onChange={(e) => setDunnettControlInput(e.target.value)}
+                      placeholder="例如: 10.2, 11.1, 10.8, 11.4"
+                      className="w-full rounded-lg border px-3 py-2 text-[12.5px] font-mono tabular-nums outline-none resize-y"
+                      style={{
+                        backgroundColor: 'var(--dl-code-surface)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                        实验组（{dunnettTreatments.length} 组 vs {dunnettControlLabel || 'Control'}）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDunnettTreatments((prev) => [
+                            ...prev,
+                            { label: `Treatment_${prev.length + 1}`, values: '' },
+                          ])
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[12px] font-medium cursor-pointer"
+                        style={{
+                          borderColor: 'var(--dl-border)',
+                          backgroundColor: 'var(--dl-bg)',
+                          color: 'var(--dl-text-secondary)',
+                        }}
+                      >
+                        <Plus className="h-3 w-3" /> 添加实验组
+                      </button>
+                    </div>
+                    {dunnettTreatments.map((t, idx) => (
+                      <div key={idx} className="space-y-1">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={t.label}
+                            onChange={(e) =>
+                              setDunnettTreatments((prev) =>
+                                prev.map((row, i) => (i === idx ? { ...row, label: e.target.value } : row)),
+                              )
+                            }
+                            aria-label={`实验组 ${idx + 1} 名称`}
+                            className="w-36 rounded-md border px-2 py-1 text-[12px] font-medium outline-none"
+                            style={{
+                              backgroundColor: 'var(--dl-bg)',
+                              borderColor: 'var(--dl-border)',
+                              color: 'var(--dl-text)',
+                            }}
+                          />
+                          {dunnettTreatments.length > 1 && (
+                            <button
+                              type="button"
+                              aria-label={`删除实验组 ${idx + 1}`}
+                              onClick={() =>
+                                setDunnettTreatments((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="rounded-md p-1 cursor-pointer"
+                              style={{ color: 'var(--dl-text-muted)' }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          type="text"
+                          value={t.values}
+                          onChange={(e) =>
+                            setDunnettTreatments((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, values: e.target.value } : row)),
+                            )
+                          }
+                          placeholder="逗号或空格分隔数值（≥ 2 个）"
+                          className="w-full rounded-lg border px-3 py-1.5 text-[12.5px] font-mono tabular-nums outline-none"
+                          style={{
+                            backgroundColor: 'var(--dl-code-surface)',
+                            borderColor: 'var(--dl-border)',
+                            color: 'var(--dl-text)',
+                          }}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        备择假设
+                      </label>
+                      <select
+                        value={dunnettAlternative}
+                        onChange={(e) =>
+                          setDunnettAlternative(e.target.value as 'two-sided' | 'greater' | 'less')
+                        }
+                        className="w-full rounded-md border px-2 py-1.5 text-[12px] outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      >
+                        <option value="two-sided">双侧 (two-sided)</option>
+                        <option value="greater">单侧大于 (greater)</option>
+                        <option value="less">单侧小于 (less)</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        显著性水平 α
+                      </label>
+                      <input
+                        type="text"
+                        value={advAlpha}
+                        onChange={(e) => setAdvAlpha(e.target.value)}
+                        className="w-full rounded-md border px-2 py-1.5 text-[12px] font-mono tabular-nums outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {testType === 'correlation_matrix' && (
+                <div className="space-y-2.5" data-testid="adv-input-correlation-matrix">
+                  <div className="space-y-1">
+                    <label className="block text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                      变量名称（逗号分隔，可选）
+                    </label>
+                    <input
+                      type="text"
+                      value={corrFeatureNamesInput}
+                      onChange={(e) => setCorrFeatureNamesInput(e.target.value)}
+                      placeholder="例如: BET, Loading, k_obs, E_a"
+                      className="w-full rounded-md border px-2.5 py-1.5 text-[12.5px] outline-none"
+                      style={{
+                        backgroundColor: 'var(--dl-bg)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                      观测数据矩阵（每行 1 个样本，至少 3 行 × 2 列）
+                    </label>
+                    <textarea
+                      rows={5}
+                      value={corrMatrixInput}
+                      onChange={(e) => setCorrMatrixInput(e.target.value)}
+                      placeholder={'每行数值用逗号、制表符或空格分隔，例如:\n1.0, 2.1, 10.2\n2.0, 4.9, 8.1\n3.0, 6.2, 5.9'}
+                      className="w-full rounded-lg border px-3 py-2 text-[12.5px] font-mono tabular-nums outline-none resize-y"
+                      style={{
+                        backgroundColor: 'var(--dl-code-surface)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="space-y-1">
+                      <label className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        相关系数
+                      </label>
+                      <select
+                        value={corrMethod}
+                        onChange={(e) => setCorrMethod(e.target.value as 'pearson' | 'spearman')}
+                        className="w-full rounded-md border px-2 py-1.5 text-[12px] outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      >
+                        <option value="pearson">Pearson</option>
+                        <option value="spearman">Spearman</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        多重校正
+                      </label>
+                      <select
+                        value={corrAdjustMethod}
+                        onChange={(e) =>
+                          setCorrAdjustMethod(e.target.value as 'bh_fdr' | 'holm' | 'bonferroni')
+                        }
+                        className="w-full rounded-md border px-2 py-1.5 text-[12px] outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      >
+                        <option value="bh_fdr">BH-FDR</option>
+                        <option value="holm">Holm</option>
+                        <option value="bonferroni">Bonferroni</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        α 阈值
+                      </label>
+                      <input
+                        type="text"
+                        value={advAlpha}
+                        onChange={(e) => setAdvAlpha(e.target.value)}
+                        className="w-full rounded-md border px-2 py-1.5 text-[12px] font-mono tabular-nums outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {testType === 'pca' && (
+                <div className="space-y-2.5" data-testid="adv-input-pca">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        特征名称（可选）
+                      </label>
+                      <input
+                        type="text"
+                        value={pcaFeatureNamesInput}
+                        onChange={(e) => setPcaFeatureNamesInput(e.target.value)}
+                        placeholder="F1, F2, F3"
+                        className="w-full rounded-md border px-2 py-1.5 text-[12px] outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        样本标签（可选）
+                      </label>
+                      <input
+                        type="text"
+                        value={pcaSampleLabelsInput}
+                        onChange={(e) => setPcaSampleLabelsInput(e.target.value)}
+                        placeholder="S1, S2, S3..."
+                        className="w-full rounded-md border px-2 py-1.5 text-[12px] outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        分组标签（可选，用于得分着色）
+                      </label>
+                      <input
+                        type="text"
+                        value={pcaGroupsInput}
+                        onChange={(e) => setPcaGroupsInput(e.target.value)}
+                        placeholder="Ctrl, Ctrl, Treat, Treat"
+                        className="w-full rounded-md border px-2 py-1.5 text-[12px] outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        主成分数（留空全保留）
+                      </label>
+                      <input
+                        type="text"
+                        value={pcaNComponents}
+                        onChange={(e) => setPcaNComponents(e.target.value)}
+                        placeholder="自动"
+                        className="w-full rounded-md border px-2 py-1.5 text-[12px] font-mono tabular-nums outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                      数值矩阵（每行 1 个样本，至少 2 行 × 2 列）
+                    </label>
+                    <textarea
+                      rows={5}
+                      value={pcaMatrixInput}
+                      onChange={(e) => setPcaMatrixInput(e.target.value)}
+                      placeholder={'每行数值用逗号或空格分隔，例如:\n2.5, 2.4, 0.5\n0.5, 0.7, 2.1\n2.2, 2.9, 0.8'}
+                      className="w-full rounded-lg border px-3 py-2 text-[12.5px] font-mono tabular-nums outline-none resize-y"
+                      style={{
+                        backgroundColor: 'var(--dl-code-surface)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={pcaCenter}
+                        onChange={(e) => setPcaCenter(e.target.checked)}
+                      />
+                      均值中心化 (center)
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={pcaScale}
+                        onChange={(e) => setPcaScale(e.target.checked)}
+                      />
+                      单位方差标准化 (scale)
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {testType === 'survival_km' && (
+                <div className="space-y-2.5" data-testid="adv-input-survival-km">
+                  <div className="space-y-1">
+                    <label className="block text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                      生存时间 times（非负数值，逗号/空格分隔）
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={kmTimesInput}
+                      onChange={(e) => setKmTimesInput(e.target.value)}
+                      placeholder="例如: 2, 3, 4, 5, 6, 7, 8, 10, 12, 12"
+                      className="w-full rounded-lg border px-3 py-2 text-[12.5px] font-mono tabular-nums outline-none resize-y"
+                      style={{
+                        backgroundColor: 'var(--dl-code-surface)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                      事件指示 events（1 = 发生事件，0 = 右删失，与 times 等长）
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={kmEventsInput}
+                      onChange={(e) => setKmEventsInput(e.target.value)}
+                      placeholder="例如: 1, 1, 0, 1, 1, 1, 0, 1, 1, 0"
+                      className="w-full rounded-lg border px-3 py-2 text-[12.5px] font-mono tabular-nums outline-none resize-y"
+                      style={{
+                        backgroundColor: 'var(--dl-code-surface)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="col-span-2 space-y-1">
+                      <label className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        分组标签（可选，逗号分隔）
+                      </label>
+                      <input
+                        type="text"
+                        value={kmGroupsInput}
+                        onChange={(e) => setKmGroupsInput(e.target.value)}
+                        placeholder="Ctrl, Ctrl, ..., Treat, Treat"
+                        className="w-full rounded-md border px-2.5 py-1.5 text-[12px] outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        α 阈值
+                      </label>
+                      <input
+                        type="text"
+                        value={advAlpha}
+                        onChange={(e) => setAdvAlpha(e.target.value)}
+                        className="w-full rounded-md border px-2 py-1.5 text-[12px] font-mono tabular-nums outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {testType === 'dose_response_4pl' && (
+                <div className="space-y-2.5" data-testid="adv-input-4pl">
+                  <div className="space-y-1">
+                    <label className="block text-[12px] font-medium" style={{ color: 'var(--dl-text-secondary)' }}>
+                      剂量 / 浓度 (X) 与响应 (Y) 对（每行两列，≥ 5 组）
+                    </label>
+                    <textarea
+                      rows={6}
+                      value={fourPlXyInput}
+                      onChange={(e) => setFourPlXyInput(e.target.value)}
+                      placeholder={'每行一对 X  Y（非负剂量，至少 4 个不同浓度），例如:\n0\t100\n0.1\t94.2\n1.0\t66.8\n10\t18.5\n100\t4.1'}
+                      className="w-full rounded-lg border px-3 py-2 text-[12.5px] font-mono tabular-nums outline-none resize-y"
+                      style={{
+                        backgroundColor: 'var(--dl-code-surface)',
+                        borderColor: 'var(--dl-border)',
+                        color: 'var(--dl-text)',
+                      }}
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        最大迭代数 max_iter
+                      </label>
+                      <input
+                        type="text"
+                        value={fourPlMaxIter}
+                        onChange={(e) => setFourPlMaxIter(e.target.value)}
+                        className="w-full rounded-md border px-2 py-1.5 text-[12px] font-mono tabular-nums outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
+                        α 阈值
+                      </label>
+                      <input
+                        type="text"
+                        value={advAlpha}
+                        onChange={(e) => setAdvAlpha(e.target.value)}
+                        className="w-full rounded-md border px-2 py-1.5 text-[12px] font-mono tabular-nums outline-none"
+                        style={{
+                          backgroundColor: 'var(--dl-bg)',
+                          borderColor: 'var(--dl-border)',
+                          color: 'var(--dl-text)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Dynamic Data Inputs */}
               {(testType === 'ttest_independent' ||
@@ -2798,19 +4026,21 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                   {statLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                   {statLoading ? '计算中…' : '运行统计检验'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => loadStatDemo(testType)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[12.5px] font-medium"
-                  style={{
-                    backgroundColor: 'var(--dl-bg)',
-                    borderColor: 'var(--dl-border)',
-                    color: 'var(--dl-text-secondary)',
-                  }}
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  载入催化对照示例数据
-                </button>
+                {!isAdvancedStatMethod(testType) && (
+                  <button
+                    type="button"
+                    onClick={() => loadStatDemo(testType)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[12.5px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--dl-bg)',
+                      borderColor: 'var(--dl-border)',
+                      color: 'var(--dl-text-secondary)',
+                    }}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    载入催化对照示例数据
+                  </button>
+                )}
               </div>
             </div>
 
@@ -2822,7 +4052,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                 </StatusBanner>
               )}
 
-              {!statResult && !statLoading && (
+              {!statResult && !advResult && !statLoading && (
                 <div
                   className="rounded-xl border p-8"
                   style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
@@ -2830,7 +4060,727 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                   <EmptyState
                     icon={<BarChart3 className="h-6 w-6" />}
                     title="等待运行统计检验"
-                    description="粘贴实验观测值或点击「载入催化对照示例数据」，运行后将输出精确 p 值、效应量、前置假设诊断及可供核对的中英统计参考表述。"
+                    description={
+                      isAdvancedStatMethod(testType)
+                        ? '输入真实实验数据后点击「运行统计检验」，系统将仅展示后端实测统计结果、Python / R 复现代码与一键可复现压缩包。'
+                        : '粘贴实验观测值或点击「载入催化对照示例数据」，运行后将输出精确 p 值、效应量、前置假设诊断及可供核对的中英统计参考表述。'
+                    }
+                  />
+                </div>
+              )}
+
+              {/* Round 9 Advanced Statistics Result View */}
+              {advResult && (
+                <div className="space-y-3" data-testid="adv-stat-result-panel">
+                  {/* Method-specific KPI Strip */}
+                  {advResult.test === 'dunnett' && (() => {
+                    const dr = advResult as DunnettResult;
+                    return (
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                        <KpiCard
+                          label="显著处理组数"
+                          value={`${dr.n_significant} / ${dr.n_treatments}`}
+                          sub={`对照组：${dr.control_label} (n=${dr.n_control})`}
+                        />
+                        <KpiCard
+                          label="Dunnett 临界值"
+                          value={formatNum(dr.critical_value, 4)}
+                          sub={dr.alternative}
+                        />
+                        <KpiCard
+                          label="残差自由度 df"
+                          value={String(dr.df_error)}
+                          sub={`α = ${formatNum(dr.alpha, 3)}`}
+                        />
+                        <KpiCard
+                          label="合并标准差 Sp"
+                          value={formatNum(dr.pooled_sd, 4)}
+                          sub={`MSW = ${formatNum(dr.msw, 4)}`}
+                        />
+                      </div>
+                    );
+                  })()}
+
+                  {advResult.test === 'correlation_matrix' && (() => {
+                    const cr = advResult as CorrelationMatrixResult;
+                    return (
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                        <KpiCard
+                          label="变量 × 样本"
+                          value={`${cr.feature_names.length} × ${cr.n}`}
+                          sub={cr.correlation_method}
+                        />
+                        <KpiCard
+                          label="配对检验总数"
+                          value={String(cr.n_tests)}
+                          sub={`α = ${formatNum(cr.alpha, 3)}`}
+                        />
+                        <KpiCard
+                          label="FDR 显著配对"
+                          value={`${cr.n_significant} / ${cr.n_tests}`}
+                          badge={
+                            <Badge variant={cr.n_significant > 0 ? 'ok' : 'neutral'} size="sm">
+                              {cr.adjust_method}
+                            </Badge>
+                          }
+                        />
+                        <KpiCard
+                          label="p 值算法"
+                          value={cr.p_method}
+                        />
+                      </div>
+                    );
+                  })()}
+
+                  {advResult.test === 'pca' && (() => {
+                    const pr = advResult as PcaResult;
+                    const pc1 = (pr.explained_variance_ratio?.[0] ?? 0) * 100;
+                    const pc2 = pr.explained_variance_ratio?.[1] !== undefined ? pr.explained_variance_ratio[1] * 100 : null;
+                    const cum2 = (pr.cumulative_variance_ratio?.[Math.min(1, pr.cumulative_variance_ratio.length - 1)] ?? 0) * 100;
+                    return (
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                        <KpiCard
+                          label="样本 × 特征"
+                          value={`${pr.n_samples} × ${pr.n_features}`}
+                          sub={`保留 ${pr.n_components} 成分`}
+                        />
+                        <KpiCard
+                          label="PC1 解释方差"
+                          value={`${formatNum(pc1, 4)}%`}
+                        />
+                        <KpiCard
+                          label="PC2 解释方差"
+                          value={pc2 !== null ? `${formatNum(pc2, 4)}%` : '—'}
+                        />
+                        <KpiCard
+                          label="前两主成分累计"
+                          value={`${formatNum(cum2, 4)}%`}
+                          sub={`center=${String(pr.center)}, scale=${String(pr.scale)}`}
+                        />
+                      </div>
+                    );
+                  })()}
+
+                  {advResult.test === 'survival_km' && (() => {
+                    const km = advResult as SurvivalKmResult;
+                    return (
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                        <KpiCard
+                          label="总样本 / 事件数"
+                          value={`${km.n_total} / ${km.n_events_total}`}
+                          sub={`右删失 ${km.n_censored_total}`}
+                        />
+                        <KpiCard
+                          label="分组数量"
+                          value={String(km.group_order.length)}
+                        />
+                        <KpiCard
+                          label="Log-Rank χ²"
+                          value={km.logrank?.chi2 != null ? formatNum(km.logrank.chi2, 4) : '—'}
+                          sub={km.logrank ? `df = ${km.logrank.df}` : '单组未检验'}
+                        />
+                        <KpiCard
+                          label="Log-Rank p 值"
+                          value={km.logrank?.p_value != null ? `p = ${formatP(km.logrank.p_value)}` : '—'}
+                          badge={
+                            km.logrank?.p_value != null ? (
+                              <Badge variant={sigStars(km.logrank.p_value).variant} size="sm">
+                                {sigStars(km.logrank.p_value).label}
+                              </Badge>
+                            ) : undefined
+                          }
+                        />
+                      </div>
+                    );
+                  })()}
+
+                  {advResult.test === 'dose_response_4pl' && (() => {
+                    const dr4 = advResult as DoseResponse4PlResult;
+                    return (
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                        <KpiCard
+                          label="EC50 / IC50 (c)"
+                          value={formatNum(dr4.ec50_ic50, 5)}
+                          badge={
+                            <Badge variant={dr4.converged ? 'ok' : 'err'} size="sm">
+                              {dr4.converged ? '已收敛' : '未收敛'}
+                            </Badge>
+                          }
+                        />
+                        <KpiCard
+                          label="Hill 斜率 (b)"
+                          value={formatNum(dr4.hill_slope, 4)}
+                          sub={dr4.direction}
+                        />
+                        <KpiCard
+                          label="决定系数 R²"
+                          value={formatNum(dr4.r2, 5)}
+                          sub={`adj R² = ${formatNum(dr4.r2_adj, 5)}`}
+                        />
+                        <KpiCard
+                          label="Top / Bottom"
+                          value={`${formatNum(dr4.top, 4)} / ${formatNum(dr4.bottom, 4)}`}
+                          sub={`RMSE = ${formatNum(dr4.rmse, 4)}`}
+                        />
+                      </div>
+                    );
+                  })()}
+
+                  {/* Report Snippet + Repro Bundle + Figure Handoff */}
+                  {(advResult.report_snippet_zh || advResult.report_snippet_en) && (
+                    <div
+                      className="rounded-xl border p-3.5 space-y-2"
+                      style={{ backgroundColor: 'var(--dl-card)', borderColor: 'var(--dl-border)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[12.5px] font-semibold" style={{ color: 'var(--dl-text)' }}>
+                            统计结果参考表述（真实后端计算输出）
+                          </span>
+                          <div
+                            className="inline-flex rounded-md border p-0.5 text-[11.5px]"
+                            style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setSnippetLang('zh')}
+                              className="rounded px-2 py-0.5 font-medium cursor-pointer"
+                              style={{
+                                backgroundColor: snippetLang === 'zh' ? 'var(--dl-card)' : 'transparent',
+                                color: snippetLang === 'zh' ? 'var(--dl-text)' : 'var(--dl-text-muted)',
+                              }}
+                            >
+                              中文
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSnippetLang('en')}
+                              className="rounded px-2 py-0.5 font-medium cursor-pointer"
+                              style={{
+                                backgroundColor: snippetLang === 'en' ? 'var(--dl-card)' : 'transparent',
+                                color: snippetLang === 'en' ? 'var(--dl-text)' : 'var(--dl-text-muted)',
+                              }}
+                            >
+                              EN
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopy(
+                                'adv-snippet',
+                                (snippetLang === 'zh' ? advResult.report_snippet_zh : advResult.report_snippet_en) || '',
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[12px] font-medium cursor-pointer"
+                            style={{
+                              borderColor: 'var(--dl-border)',
+                              backgroundColor: 'var(--dl-bg)',
+                              color: 'var(--dl-text-secondary)',
+                            }}
+                          >
+                            {copiedKey === 'adv-snippet' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                            {copiedKey === 'adv-snippet' ? '已复制' : '复制表述'}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="adv-export-repro-zip-btn"
+                            disabled={Boolean(exportingZipKey)}
+                            onClick={() => void handleExportCurrentStatReproZip()}
+                            className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                            style={{
+                              borderColor: 'var(--dl-border)',
+                              backgroundColor: 'var(--dl-bg)',
+                              color: 'var(--dl-text)',
+                            }}
+                          >
+                            {exportingZipKey === 'current-adv' ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Download className="h-3.5 w-3.5" />
+                            )}
+                            导出可复现包 (.zip)
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!advResult.figure_hint?.recommended_spec}
+                            onClick={sendAdvToFigure}
+                            className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--dl-accent)',
+                              color: 'var(--dl-accent-fg)',
+                            }}
+                          >
+                            转入期刊出图 <ArrowRight className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-[13px] leading-relaxed select-text tabular-nums" style={{ color: 'var(--dl-text-secondary)' }}>
+                        {snippetLang === 'zh' ? advResult.report_snippet_zh : advResult.report_snippet_en}
+                      </p>
+                      {advResult.figure_hint?.note_zh && (
+                        <div className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                          出图提示：{advResult.figure_hint.note_zh}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Assumptions & Diagnostics */}
+                  {((advResult.assumptions && advResult.assumptions.length > 0) ||
+                    (advResult.warnings && advResult.warnings.length > 0)) && (
+                    <div
+                      className="rounded-lg border px-3 py-2.5 space-y-1 text-[12px]"
+                      style={{
+                        backgroundColor: 'var(--dl-status-warn-bg)',
+                        borderColor: 'var(--dl-status-warn-border)',
+                        color: 'var(--dl-status-warn)',
+                      }}
+                    >
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        前置假设与计算诊断
+                      </div>
+                      <ul className="list-disc pl-5 space-y-0.5 leading-snug">
+                        {[...(advResult.assumptions || []), ...(advResult.warnings || [])].map((msg, i) => (
+                          <li key={i}>{msg}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Method-specific Detailed Tables */}
+                  {advResult.test === 'dunnett' && (() => {
+                    const dr = advResult as DunnettResult;
+                    return (
+                      <div
+                        className="rounded-xl border overflow-x-auto"
+                        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                      >
+                        <div
+                          className="px-3 py-2 text-[12px] font-semibold border-b"
+                          style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}
+                        >
+                          Dunnett 多重比较表（vs {dr.control_label}）
+                        </div>
+                        <table className="w-full text-[12.5px] tabular-nums">
+                          <thead>
+                            <tr style={{ color: 'var(--dl-text-muted)' }}>
+                              <th className="text-left px-3 py-1.5 font-medium">处理组</th>
+                              <th className="text-right px-3 py-1.5 font-medium">n</th>
+                              <th className="text-right px-3 py-1.5 font-medium">均值 ± SD</th>
+                              <th className="text-right px-3 py-1.5 font-medium">均值差</th>
+                              <th className="text-right px-3 py-1.5 font-medium">t</th>
+                              <th className="text-right px-3 py-1.5 font-medium">p 值</th>
+                              <th className="text-right px-3 py-1.5 font-medium">置信区间</th>
+                              <th className="text-right px-3 py-1.5 font-medium">显著性</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {dr.comparisons.map((c) => {
+                              const star = sigStars(c.p_value);
+                              const ciText =
+                                c.ci_low != null || c.ci_high != null
+                                  ? `[${c.ci_low != null ? formatNum(c.ci_low, 4) : '-∞'}, ${c.ci_high != null ? formatNum(c.ci_high, 4) : '+∞'}]`
+                                  : '—';
+                              return (
+                                <tr key={c.treatment} className="border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                                  <td className="px-3 py-1.5 font-medium">{c.treatment}</td>
+                                  <td className="text-right px-3 py-1.5">{c.n_treatment}</td>
+                                  <td className="text-right px-3 py-1.5">
+                                    {formatNum(c.mean_treatment, 4)} ± {formatNum(c.sd_treatment, 4)}
+                                  </td>
+                                  <td className="text-right px-3 py-1.5">{formatNum(c.mean_diff, 4)}</td>
+                                  <td className="text-right px-3 py-1.5">{formatNum(c.t_stat, 4)}</td>
+                                  <td className="text-right px-3 py-1.5">{formatP(c.p_value)}</td>
+                                  <td className="text-right px-3 py-1.5 font-mono text-[11.5px]">{ciText}</td>
+                                  <td className="text-right px-3 py-1.5">
+                                    <Badge variant={star.variant} size="sm">
+                                      {star.label}
+                                    </Badge>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })()}
+
+                  {advResult.test === 'correlation_matrix' && (() => {
+                    const cr = advResult as CorrelationMatrixResult;
+                    return (
+                      <div className="space-y-3">
+                        <div
+                          className="rounded-xl border overflow-x-auto"
+                          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                        >
+                          <div
+                            className="px-3 py-2 text-[12px] font-semibold border-b"
+                            style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}
+                          >
+                            相关系数矩阵（r / 校正 q 值）
+                          </div>
+                          <table className="w-full text-[12px] tabular-nums">
+                            <thead>
+                              <tr style={{ color: 'var(--dl-text-muted)' }}>
+                                <th className="text-left px-3 py-1.5 font-medium">变量</th>
+                                {cr.feature_names.map((fn) => (
+                                  <th key={fn} className="text-right px-3 py-1.5 font-medium">
+                                    {fn}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {cr.feature_names.map((rowName, i) => (
+                                <tr key={rowName} className="border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                                  <td className="px-3 py-1.5 font-medium">{rowName}</td>
+                                  {cr.feature_names.map((_, j) => {
+                                    const rv = cr.r_matrix[i]?.[j];
+                                    const qv = cr.q_matrix[i]?.[j];
+                                    const isSig = i !== j && qv !== undefined && qv < cr.alpha;
+                                    return (
+                                      <td
+                                        key={j}
+                                        className="text-right px-3 py-1.5 font-mono"
+                                        style={{
+                                          backgroundColor: isSig ? 'var(--dl-status-ok-bg)' : undefined,
+                                          color: isSig ? 'var(--dl-status-ok)' : undefined,
+                                        }}
+                                        title={i === j ? 'diagonal' : `p=${formatP(cr.p_matrix[i]?.[j])}, q=${formatP(qv)}`}
+                                      >
+                                        {formatNum(rv, 3)}
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div
+                          className="rounded-xl border overflow-x-auto"
+                          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                        >
+                          <div
+                            className="px-3 py-2 text-[12px] font-semibold border-b"
+                            style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}
+                          >
+                            配对变量检验明细（{cr.adjust_method} 校正）
+                          </div>
+                          <table className="w-full text-[12px] tabular-nums">
+                            <thead>
+                              <tr style={{ color: 'var(--dl-text-muted)' }}>
+                                <th className="text-left px-3 py-1.5 font-medium">变量对</th>
+                                <th className="text-right px-3 py-1.5 font-medium">r</th>
+                                <th className="text-right px-3 py-1.5 font-medium">p (原始)</th>
+                                <th className="text-right px-3 py-1.5 font-medium">q (校正)</th>
+                                <th className="text-right px-3 py-1.5 font-medium">显著性</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {cr.all_pairs.map((p) => (
+                                <tr key={`${p.var_x}-${p.var_y}`} className="border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                                  <td className="px-3 py-1.5 font-medium">
+                                    {p.var_x} vs {p.var_y}
+                                  </td>
+                                  <td className="text-right px-3 py-1.5">{formatNum(p.r, 4)}</td>
+                                  <td className="text-right px-3 py-1.5">{formatP(p.p_value)}</td>
+                                  <td className="text-right px-3 py-1.5">{formatP(p.q_value)}</td>
+                                  <td className="text-right px-3 py-1.5">
+                                    <Badge variant={p.significant ? 'ok' : 'neutral'} size="sm">
+                                      {sigStars(p.q_value).label}
+                                    </Badge>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {advResult.test === 'pca' && (() => {
+                    const pr = advResult as PcaResult;
+                    return (
+                      <div className="space-y-3">
+                        <div
+                          className="rounded-xl border overflow-x-auto"
+                          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                        >
+                          <div
+                            className="px-3 py-2 text-[12px] font-semibold border-b"
+                            style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}
+                          >
+                            主成分解释方差表 (Scree)
+                          </div>
+                          <table className="w-full text-[12px] tabular-nums">
+                            <thead>
+                              <tr style={{ color: 'var(--dl-text-muted)' }}>
+                                <th className="text-left px-3 py-1.5 font-medium">主成分</th>
+                                <th className="text-right px-3 py-1.5 font-medium">奇异值</th>
+                                <th className="text-right px-3 py-1.5 font-medium">特征值</th>
+                                <th className="text-right px-3 py-1.5 font-medium">解释方差 %</th>
+                                <th className="text-right px-3 py-1.5 font-medium">累计方差 %</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {pr.scree_data.map((row) => (
+                                <tr key={row.component} className="border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                                  <td className="px-3 py-1.5 font-mono font-medium">{row.component}</td>
+                                  <td className="text-right px-3 py-1.5">{formatNum(row.singular_value, 4)}</td>
+                                  <td className="text-right px-3 py-1.5">{formatNum(row.eigenvalue, 4)}</td>
+                                  <td className="text-right px-3 py-1.5">{formatNum(row.explained_variance_ratio * 100, 3)}%</td>
+                                  <td className="text-right px-3 py-1.5">{formatNum(row.cumulative_variance_ratio * 100, 3)}%</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div
+                          className="rounded-xl border overflow-x-auto"
+                          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                        >
+                          <div
+                            className="px-3 py-2 text-[12px] font-semibold border-b"
+                            style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}
+                          >
+                            特征载荷与贡献度 (Loadings / Contrib %)
+                          </div>
+                          <table className="w-full text-[12px] tabular-nums">
+                            <thead>
+                              <tr style={{ color: 'var(--dl-text-muted)' }}>
+                                <th className="text-left px-3 py-1.5 font-medium">特征</th>
+                                {pr.component_names.map((pc) => (
+                                  <th key={pc} className="text-right px-3 py-1.5 font-medium">
+                                    {pc}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {pr.feature_names.map((fn, j) => (
+                                <tr key={fn} className="border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                                  <td className="px-3 py-1.5 font-medium">{fn}</td>
+                                  {pr.component_names.map((pc, k) => (
+                                    <td key={pc} className="text-right px-3 py-1.5 font-mono">
+                                      {formatNum(pr.loadings[j]?.[k], 4)}{' '}
+                                      <span className="text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                                        ({formatNum(pr.feature_contributions_pct[j]?.[k], 3)}%)
+                                      </span>
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div
+                          className="rounded-xl border overflow-x-auto"
+                          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                        >
+                          <div
+                            className="px-3 py-2 text-[12px] font-semibold border-b"
+                            style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}
+                          >
+                            样本主成分得分表 (Scores)
+                          </div>
+                          <table className="w-full text-[12px] tabular-nums">
+                            <thead>
+                              <tr style={{ color: 'var(--dl-text-muted)' }}>
+                                <th className="text-left px-3 py-1.5 font-medium">样本</th>
+                                {pr.groups && <th className="text-left px-3 py-1.5 font-medium">分组</th>}
+                                {pr.component_names.map((pc) => (
+                                  <th key={pc} className="text-right px-3 py-1.5 font-medium">
+                                    {pc}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {pr.sample_labels.map((sl, i) => (
+                                <tr key={sl} className="border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                                  <td className="px-3 py-1.5 font-medium">{sl}</td>
+                                  {pr.groups && <td className="px-3 py-1.5">{pr.groups[i]}</td>}
+                                  {pr.component_names.map((pc, k) => (
+                                    <td key={pc} className="text-right px-3 py-1.5 font-mono">
+                                      {formatNum(pr.scores[i]?.[k], 4)}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {advResult.test === 'survival_km' && (() => {
+                    const km = advResult as SurvivalKmResult;
+                    const lrMap = new Map(
+                      (km.logrank?.groups || []).map((g) => [g.group, g]),
+                    );
+                    return (
+                      <div className="space-y-3">
+                        <div
+                          className="rounded-xl border overflow-x-auto"
+                          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                        >
+                          <div
+                            className="px-3 py-2 text-[12px] font-semibold border-b"
+                            style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}
+                          >
+                            分组生存汇总（Greenwood 95% CI）
+                          </div>
+                          <table className="w-full text-[12.5px] tabular-nums">
+                            <thead>
+                              <tr style={{ color: 'var(--dl-text-muted)' }}>
+                                <th className="text-left px-3 py-1.5 font-medium">分组</th>
+                                <th className="text-right px-3 py-1.5 font-medium">N</th>
+                                <th className="text-right px-3 py-1.5 font-medium">事件</th>
+                                <th className="text-right px-3 py-1.5 font-medium">删失</th>
+                                <th className="text-right px-3 py-1.5 font-medium">中位生存时间</th>
+                                {km.logrank && <th className="text-right px-3 py-1.5 font-medium">期望事件</th>}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {km.group_order.map((gName) => {
+                                const c = km.curves[gName];
+                                const lr = lrMap.get(gName);
+                                if (!c) return null;
+                                return (
+                                  <tr key={gName} className="border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                                    <td className="px-3 py-1.5 font-medium">{c.group}</td>
+                                    <td className="text-right px-3 py-1.5">{c.n}</td>
+                                    <td className="text-right px-3 py-1.5">{c.events}</td>
+                                    <td className="text-right px-3 py-1.5">{c.censored}</td>
+                                    <td className="text-right px-3 py-1.5">
+                                      {c.median_survival != null ? formatNum(c.median_survival, 4) : '未达中位'}
+                                    </td>
+                                    {km.logrank && (
+                                      <td className="text-right px-3 py-1.5">{lr ? formatNum(lr.expected, 3) : '—'}</td>
+                                    )}
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        <div
+                          className="rounded-xl border overflow-x-auto max-h-64 overflow-y-auto"
+                          style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                        >
+                          <div
+                            className="px-3 py-2 text-[12px] font-semibold border-b"
+                            style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}
+                          >
+                            Kaplan-Meier 生存率时间节点表
+                          </div>
+                          <table className="w-full text-[12px] tabular-nums">
+                            <thead>
+                              <tr style={{ color: 'var(--dl-text-muted)' }}>
+                                <th className="text-left px-3 py-1.5 font-medium">分组</th>
+                                <th className="text-right px-3 py-1.5 font-medium">Time</th>
+                                <th className="text-right px-3 py-1.5 font-medium">在险数</th>
+                                <th className="text-right px-3 py-1.5 font-medium">事件</th>
+                                <th className="text-right px-3 py-1.5 font-medium">生存率</th>
+                                <th className="text-right px-3 py-1.5 font-medium">95% CI</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {km.group_order.flatMap((gName) =>
+                                (km.curves[gName]?.points || []).map((pt, idx) => (
+                                  <tr
+                                    key={`${gName}-${pt.time}-${idx}`}
+                                    className="border-t"
+                                    style={{ borderColor: 'var(--dl-border-soft)' }}
+                                  >
+                                    <td className="px-3 py-1.5 font-medium">{gName}</td>
+                                    <td className="text-right px-3 py-1.5">{formatNum(pt.time, 4)}</td>
+                                    <td className="text-right px-3 py-1.5">{pt.n_risk}</td>
+                                    <td className="text-right px-3 py-1.5">{pt.n_event}</td>
+                                    <td className="text-right px-3 py-1.5">{formatNum(pt.survival, 4)}</td>
+                                    <td className="text-right px-3 py-1.5 font-mono text-[11.5px]">
+                                      [{formatNum(pt.ci_low, 4)}, {formatNum(pt.ci_high, 4)}]
+                                    </td>
+                                  </tr>
+                                )),
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {advResult.test === 'dose_response_4pl' && (() => {
+                    const dr4 = advResult as DoseResponse4PlResult;
+                    const paramRows = [
+                      { key: 'top', label: 'Top (a)', val: dr4.params?.top ?? dr4.top },
+                      { key: 'bottom', label: 'Bottom (d)', val: dr4.params?.bottom ?? dr4.bottom },
+                      { key: 'ec50_ic50', label: 'EC50 / IC50 (c)', val: dr4.params?.EC50_IC50 ?? dr4.ec50_ic50 },
+                      { key: 'Hill_slope', label: 'Hill_slope (b)', val: dr4.params?.Hill_slope ?? dr4.hill_slope },
+                    ];
+                    return (
+                      <div
+                        className="rounded-xl border overflow-x-auto"
+                        style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
+                      >
+                        <div
+                          className="px-3 py-2 text-[12px] font-semibold border-b flex items-center justify-between"
+                          style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-subtle)' }}
+                        >
+                          <span>4PL / Hill 拟合参数（{dr4.formula}）</span>
+                          <span className="font-mono text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
+                            AIC = {formatNum(dr4.aic, 3)} · BIC = {formatNum(dr4.bic, 3)}
+                          </span>
+                        </div>
+                        <table className="w-full text-[12.5px] tabular-nums">
+                          <thead>
+                            <tr style={{ color: 'var(--dl-text-muted)' }}>
+                              <th className="text-left px-3 py-1.5 font-medium">参数</th>
+                              <th className="text-right px-3 py-1.5 font-medium">估值</th>
+                              <th className="text-right px-3 py-1.5 font-medium">SE</th>
+                              <th className="text-right px-3 py-1.5 font-medium">95% CI</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {paramRows.map((row) => (
+                              <tr key={row.key} className="border-t" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                                <td className="px-3 py-1.5 font-mono font-medium">{row.label}</td>
+                                <td className="text-right px-3 py-1.5">{formatNum(row.val, 5)}</td>
+                                <td className="text-right px-3 py-1.5">{formatNum(dr4.param_se?.[row.key], 4)}</td>
+                                <td className="text-right px-3 py-1.5">{formatCi(dr4.param_ci95?.[row.key])}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })()}
+
+                  {statBooktabsSpec && (
+                    <BooktabsExportCard
+                      copyPrefix="adv-stat"
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                      spec={statBooktabsSpec}
+                    />
+                  )}
+
+                  <DualReproCode
+                    pythonCode={advResult.reproduce_python}
+                    rCode={advResult.reproduce_r}
+                    copyPrefix="adv-repro"
+                    copiedKey={copiedKey}
+                    onCopy={handleCopy}
                   />
                 </div>
               )}
@@ -2905,7 +4855,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                           </div>
                         </div>
                         <div className="flex flex-col items-end gap-1">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() =>
@@ -2914,7 +4864,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                                   (snippetLang === 'zh' ? statResult.report_snippet_zh : statResult.report_snippet_en) || '',
                                 )
                               }
-                              className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[12px] font-medium"
+                              className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[12px] font-medium cursor-pointer"
                               style={{
                                 borderColor: 'var(--dl-border)',
                                 backgroundColor: 'var(--dl-bg)',
@@ -2926,9 +4876,28 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                             </button>
                             <button
                               type="button"
+                              data-testid="stat-export-repro-zip-btn"
+                              disabled={Boolean(exportingZipKey)}
+                              onClick={() => void handleExportCurrentStatReproZip()}
+                              className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                              style={{
+                                borderColor: 'var(--dl-border)',
+                                backgroundColor: 'var(--dl-bg)',
+                                color: 'var(--dl-text)',
+                              }}
+                            >
+                              {exportingZipKey === 'current-stat' ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Download className="h-3.5 w-3.5" />
+                              )}
+                              导出可复现包 (.zip)
+                            </button>
+                            <button
+                              type="button"
                               disabled={isContingencyTest}
                               onClick={sendStatToFigure}
-                              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium disabled:opacity-45 disabled:cursor-not-allowed"
+                              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                               style={{
                                 backgroundColor: 'var(--dl-accent)',
                                 color: 'var(--dl-accent-fg)',
@@ -3567,18 +5536,39 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                           </span>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={sendFitToFigure}
-                        disabled={fitResult.converged === false}
-                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium shrink-0 disabled:opacity-50"
-                        style={{
-                          backgroundColor: 'var(--dl-accent)',
-                          color: 'var(--dl-accent-fg)',
-                        }}
-                      >
-                        生成期刊级拟合图 <ArrowRight className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          data-testid="fit-export-repro-zip-btn"
+                          disabled={Boolean(exportingZipKey)}
+                          onClick={() => void handleExportCurrentFitReproZip()}
+                          className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                          style={{
+                            borderColor: 'var(--dl-border)',
+                            backgroundColor: 'var(--dl-bg)',
+                            color: 'var(--dl-text)',
+                          }}
+                        >
+                          {exportingZipKey === 'current-fit' ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                          导出可复现包 (.zip)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={sendFitToFigure}
+                          disabled={fitResult.converged === false}
+                          className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium shrink-0 disabled:opacity-50 cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--dl-accent)',
+                            color: 'var(--dl-accent-fg)',
+                          }}
+                        >
+                          生成期刊级拟合图 <ArrowRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
 
                     {/* Parameter Table */}

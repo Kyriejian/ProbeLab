@@ -2440,6 +2440,8 @@ export interface LibraryPaper {
   fulltext_pages?: number | null;
   page_count?: number;
   chunk_count?: number;
+  screening_stage?: string;
+  exclude_reason?: string;
   added_at?: string;
   updated_at?: string | number;
   [key: string]: unknown;
