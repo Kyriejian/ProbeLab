@@ -171,15 +171,15 @@ export function buildThreeThemeChange(
   current: AppearanceSettings,
 ): { mode: ThemeMode; appearance: AppearanceSettings } {
   if (preset === 'obsidian') {
-    const rememberedSurface: PaperSurfaceKind =
-      current.surface_tint === 'warm' ? 'warm' : current.surface_tint === 'pure' ? 'pure' : loadPreferredPaperSurface();
-    savePreferredPaperSurface(rememberedSurface);
+    if (current.preset !== 'obsidian' && (current.surface_tint === 'warm' || current.surface_tint === 'pure')) {
+      savePreferredPaperSurface(current.surface_tint);
+    }
     return {
       mode: 'dark',
       appearance: {
         ...current,
         preset: 'obsidian',
-        surface_tint: rememberedSurface,
+        surface_tint: 'pure',
       },
     };
   }
@@ -249,10 +249,10 @@ export function saveStoredAppearance(mode: ThemeMode, appearance: AppearanceSett
   try {
     localStorage.setItem(THEME_MODE_STORAGE_KEY, mode);
     localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(appearance));
-    if (appearance.surface_tint === 'warm' || appearance.surface_tint === 'pure') {
+    const isDark = resolveIsDark(mode);
+    if (!isDark && (appearance.surface_tint === 'warm' || appearance.surface_tint === 'pure')) {
       localStorage.setItem(PAPER_SURFACE_STORAGE_KEY, appearance.surface_tint);
     }
-    const isDark = resolveIsDark(mode);
     localStorage.setItem('deeplab-theme', isDark ? 'dark' : 'light');
   } catch {
     // ignore
@@ -422,7 +422,7 @@ export function applyAppearanceToDOM(mode: ThemeMode, appearance: AppearanceSett
     sidebarCard = '#1d1d22';
     text = '#ededf1';
     textSecondary = '#b9b9c1';
-    textMuted = '#8b8b94';
+    textMuted = '#9a9aa4';
     hover = 'rgba(237, 237, 241, 0.06)';
     scrollbar = '#56565f';
     if (appearance.surface_tint === 'warm') {

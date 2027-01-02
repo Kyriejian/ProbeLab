@@ -109,7 +109,7 @@ export async function fetchMatrixPresets(options?: {
 export interface PatchMatrixCellPayload {
   paper_id: string;
   column: string;
-  value: string;
+  value?: string;
   verified?: boolean;
   note?: string;
 }
@@ -267,12 +267,7 @@ function normalizeCrystalList(raw: unknown): CrystalItem[] {
     .map((obj, idx) => {
       const citationKey = String(obj.citation_key || obj.cite_key || '').trim();
       const rawOrigin = String(obj.origin_type || obj.source_scope || '').toLowerCase();
-      const isLit =
-        rawOrigin === 'literature' ||
-        rawOrigin === 'paper' ||
-        Boolean(citationKey) ||
-        Boolean(obj.doi) ||
-        Boolean(obj.paper_id);
+      const isLit = rawOrigin === 'literature' || obj.source_kind === 'literature_quote';
       return {
         id: String(obj.id || `crystal-${idx}`),
         project_id: String(obj.project_id || 'default'),
@@ -361,7 +356,7 @@ export async function createCrystalFromPayload(
         paper_id: payload.paper_id,
         doi: payload.doi,
         citation_key: payload.citation_key,
-        status: 'verified',
+        status: payload.status || 'candidate',
       }),
     });
     return {

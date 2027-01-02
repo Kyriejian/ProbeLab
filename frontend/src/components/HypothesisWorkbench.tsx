@@ -43,6 +43,8 @@ interface HypothesisWorkbenchProps {
   hasModelKey: boolean;
   hypothesisReady: boolean | null;
   precedentReady: boolean | null;
+  focusedHypothesisId?: string | null;
+  onConsumeFocusedHypothesis?: () => void;
   onOpenSource: (target: ProvenanceTarget) => void;
   onGoToPapers?: () => void;
   onStartConversationWithPrompt?: (prompt: string, mode?: string) => void;
@@ -475,6 +477,8 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
   hasModelKey,
   hypothesisReady,
   precedentReady,
+  focusedHypothesisId,
+  onConsumeFocusedHypothesis,
   onOpenSource,
   onGoToPapers,
   onStartConversationWithPrompt,
@@ -513,6 +517,31 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | HypothesisStatus>('all');
   const [expandedDetailIds, setExpandedDetailIds] = useState<Record<string, boolean>>({});
   const [expandedPrecedentIds, setExpandedPrecedentIds] = useState<Record<string, boolean>>({});
+  const [highlightedHypId, setHighlightedHypId] = useState<string | null>(null);
+  const hypCardRefs = React.useRef<Map<string, HTMLElement>>(new Map());
+  const hypHighlightTimerRef = React.useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hypHighlightTimerRef.current) window.clearTimeout(hypHighlightTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!focusedHypothesisId || !hypotheses.length) return;
+    if (!hypotheses.some((h) => h.id === focusedHypothesisId)) return;
+    setStatusFilter('all');
+    setExpandedDetailIds((prev) => ({ ...prev, [focusedHypothesisId]: true }));
+    setHighlightedHypId(focusedHypothesisId);
+    onConsumeFocusedHypothesis?.();
+    if (hypHighlightTimerRef.current) window.clearTimeout(hypHighlightTimerRef.current);
+    hypHighlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedHypId((cur) => (cur === focusedHypothesisId ? null : cur));
+    }, 2600);
+    window.setTimeout(() => {
+      hypCardRefs.current.get(focusedHypothesisId)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }, 40);
+  }, [focusedHypothesisId, hypotheses, onConsumeFocusedHypothesis]);
   const [recheckingId, setRecheckingId] = useState('');
   const [updatingStatusId, setUpdatingStatusId] = useState('');
   const [handoffLoadingId, setHandoffLoadingId] = useState('');
@@ -1639,11 +1668,22 @@ export const HypothesisWorkbench: React.FC<HypothesisWorkbenchProps> = ({
             return (
               <article
                 key={h.id}
+                ref={(el) => {
+                  if (el) hypCardRefs.current.set(h.id, el);
+                  else hypCardRefs.current.delete(h.id);
+                }}
                 data-testid="hypothesis-card"
-                className="dl-card rounded-xl px-4 py-3.5 space-y-2.5"
+                className="dl-card rounded-xl px-4 py-3.5 space-y-2.5 transition-colors"
                 style={{
-                  borderLeftWidth: h.status === 'selected' ? 3 : 1,
-                  borderLeftColor: h.status === 'selected' ? 'var(--dl-status-ok)' : undefined,
+                  borderColor: highlightedHypId === h.id ? 'var(--dl-status-warn)' : undefined,
+                  backgroundColor: highlightedHypId === h.id ? 'var(--dl-status-warn-bg)' : undefined,
+                  borderLeftWidth: h.status === 'selected' || highlightedHypId === h.id ? 3 : 1,
+                  borderLeftColor:
+                    highlightedHypId === h.id
+                      ? 'var(--dl-status-warn)'
+                      : h.status === 'selected'
+                        ? 'var(--dl-status-ok)'
+                        : undefined,
                   opacity: h.status === 'rejected' ? 0.72 : 1,
                 }}
               >

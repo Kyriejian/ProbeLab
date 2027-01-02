@@ -84,6 +84,17 @@ interface PaletteEntry {
   run: () => void;
 }
 
+const PALETTE_SECTIONS: PaletteEntry['section'][] = [
+  '结晶区',
+  '文献库',
+  '假说',
+  '快捷功能',
+  '科研工坊',
+  '瞬时操作',
+  '科研工作流模式',
+  '会话记录',
+];
+
 const renderShortcut = (shortcut: string) => (
   <kbd className="dl-kbd shrink-0">{shortcut}</kbd>
 );
@@ -723,6 +734,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         run: () => onSelectConversation(c.id),
       });
     }
+    const sectionOrder = new Map<PaletteEntry['section'], number>(
+      PALETTE_SECTIONS.map((sec, idx) => [sec, idx]),
+    );
+    list.sort((a, b) => (sectionOrder.get(a.section) ?? 99) - (sectionOrder.get(b.section) ?? 99));
     return list;
   }, [
     query,
@@ -793,16 +808,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   if (!rendered) return null;
 
-  const sections: PaletteEntry['section'][] = [
-    '结晶区',
-    '文献库',
-    '假说',
-    '快捷功能',
-    '科研工坊',
-    '瞬时操作',
-    '科研工作流模式',
-    '会话记录',
-  ];
+  const sections = PALETTE_SECTIONS;
 
   return (
     <div

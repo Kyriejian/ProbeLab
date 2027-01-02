@@ -882,12 +882,17 @@ export const PaperStudio: React.FC<Props> = ({
   };
 
   const handleInsertCrystalNote = (crystal: CrystalItem) => {
+    const cleanTitle = (crystal.title || '').replace(/[\r\n]+/g, ' ').trim();
     const cleanBody = (crystal.content || crystal.summary || '').trim().replace(/\r?\n/g, ' ');
     const citeKey = (crystal.citation_key || '').trim();
-    const isLitWithKey = crystal.origin_type === 'literature' && Boolean(citeKey);
+    const isLitWithKey =
+      crystal.origin_type === 'literature' &&
+      crystal.source_kind === 'literature_quote' &&
+      Boolean(citeKey) &&
+      bibKeysInDraft.includes(citeKey);
     const snippet = isLitWithKey
-      ? `\n% [文献结晶] ${crystal.title}${crystal.page_number ? ` (p.${crystal.page_number})` : ''}\n${cleanBody} \\cite{${citeKey}}\n`
-      : `\n% [内部结晶] ${crystal.title}（不含外部引文键，仅限内部论证参考）\n${cleanBody}\n`;
+      ? `\n% [文献结晶] ${cleanTitle}${crystal.page_number ? ` (p.${crystal.page_number})` : ''}\n${cleanBody} \\cite{${citeKey}}\n`
+      : `\n% [内部结晶] ${cleanTitle}（不含外部引文键，仅限内部论证参考）\n${cleanBody}\n`;
     insertAtTexCursor(snippet);
     setCrystalMenuOpen(false);
     onShowToast(
@@ -2612,7 +2617,11 @@ export const PaperStudio: React.FC<Props> = ({
                           ) : (
                             <div className="max-h-60 overflow-y-auto space-y-1">
                               {crystalItems.map((cr) => {
-                                const hasKey = cr.origin_type === 'literature' && Boolean(cr.citation_key);
+                                const citeKey = (cr.citation_key || '').trim();
+                                const isLitQuote =
+                                  cr.origin_type === 'literature' && cr.source_kind === 'literature_quote';
+                                const hasKey =
+                                  isLitQuote && Boolean(citeKey) && bibKeysInDraft.includes(citeKey);
                                 return (
                                   <button
                                     key={cr.id}
@@ -2632,7 +2641,7 @@ export const PaperStudio: React.FC<Props> = ({
                                           hasKey ? 'dl-status-ok' : 'dl-pill-quiet border-[var(--dl-border)]'
                                         }`}
                                       >
-                                        {hasKey ? `文献 · ${cr.citation_key}` : '内部结晶'}
+                                        {hasKey ? `文献 · ${citeKey}` : isLitQuote ? '文献（未入 bib）' : '内部结晶'}
                                       </span>
                                     </div>
                                     {cr.content && (

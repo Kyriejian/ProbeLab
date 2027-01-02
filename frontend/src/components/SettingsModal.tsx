@@ -1493,11 +1493,11 @@ export const SettingsModal: React.FC<Props> = ({
                         description="切换阅读画布材质，同步兼容明暗外观偏好"
                         highlighted={Boolean(highlightedSettingTitle && '界面材质 / 主题预设'.includes(highlightedSettingTitle))}
                         onReset={
-                          activePaperSurface !== 'pure'
-                            ? () => applyPaperSurface('pure')
+                          activePaperSurface !== 'warm'
+                            ? () => applyPaperSurface('warm')
                             : undefined
                         }
-                        resetLabel="重置界面材质为纯白科研"
+                        resetLabel="重置界面材质为暖纸书房"
                         control={
                           <div
                             role="radiogroup"

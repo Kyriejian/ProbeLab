@@ -760,7 +760,11 @@ export default function App() {
     } else {
       const currentSurface = appearance.surface_tint === 'warm' ? 'warm' : 'pure';
       savePreferredPaperSurface(currentSurface);
-      handleAppearanceChange('dark', appearance);
+      handleAppearanceChange('dark', {
+        ...appearance,
+        preset: 'obsidian',
+        surface_tint: 'pure',
+      });
     }
   }, [isDark, appearance, handleAppearanceChange]);
 

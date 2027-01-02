@@ -107,8 +107,8 @@ function parseTagsInput(raw: string): string[] {
 }
 
 function formatCrystalMention(item: ResearchCrystal): string {
-  const citeSuffix = item.citation_key ? ` [${item.citation_key}]` : '';
-  return `@结晶(${item.id}) ${item.title}${citeSuffix}`;
+  const safeTitle = (item.title || '未命名结晶').replace(/[\[\]\r\n]/g, ' ').trim();
+  return `@[${safeTitle}](probelab://crystal/${item.id})`;
 }
 
 interface FormState {
@@ -197,6 +197,9 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const fetchSeqRef = useRef(0);
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
 
   const showToast = useCallback((msg: string) => {
@@ -208,6 +211,8 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      fetchAbortRef.current?.abort();
     };
   }, []);
 
@@ -282,55 +287,58 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, confirmDeleteId, handleClose]);
 
-  const fetchCrystals = useCallback(
-    async (signal?: AbortSignal) => {
-      if (!activeProjectId) return;
-      setLoading(true);
-      setErrorNote('');
-      try {
-        const res = await apiCrystals.list(
-          {
-            project_id: activeProjectId,
-            status: statusFilter,
-            crystal_type: typeFilter,
-            q: query,
-            include_global: true,
-            limit: 200,
-          },
-          signal,
-        );
-        if (signal?.aborted) return;
-        setItems(Array.isArray(res.crystals) ? res.crystals : []);
-        setCounts(res.counts || null);
-        setOfflineNote('');
-      } catch (err) {
-        if (signal?.aborted) return;
-        setItems([]);
-        setCounts(null);
-        if (isCrystalRouteUnavailable(err)) {
-          setOfflineNote('结晶后端服务尚未启用或当前为离线模式，待服务就绪后刷新即可使用。');
-        } else {
-          setErrorNote(err instanceof Error ? err.message : '加载结晶列表失败。');
-        }
-      } finally {
-        if (!signal?.aborted) setLoading(false);
+  const fetchCrystals = useCallback(async () => {
+    if (!activeProjectId) return;
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+    const seq = ++fetchSeqRef.current;
+    setLoading(true);
+    setErrorNote('');
+    try {
+      const res = await apiCrystals.list(
+        {
+          project_id: activeProjectId,
+          status: statusFilter,
+          crystal_type: typeFilter,
+          q: query,
+          include_global: true,
+          limit: 200,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted || fetchSeqRef.current !== seq) return;
+      setItems(Array.isArray(res.crystals) ? res.crystals : []);
+      setCounts(res.counts || null);
+      setOfflineNote('');
+    } catch (err) {
+      if (controller.signal.aborted || fetchSeqRef.current !== seq) return;
+      setItems([]);
+      setCounts(null);
+      if (isCrystalRouteUnavailable(err)) {
+        setOfflineNote('结晶后端服务尚未启用或当前为离线模式，待服务就绪后刷新即可使用。');
+      } else {
+        setErrorNote(err instanceof Error ? err.message : '加载结晶列表失败。');
       }
-    },
-    [activeProjectId, statusFilter, typeFilter, query],
-  );
+    } finally {
+      if (!controller.signal.aborted && fetchSeqRef.current === seq) setLoading(false);
+    }
+  }, [activeProjectId, statusFilter, typeFilter, query]);
 
   useEffect(() => {
-    if (!open) return;
-    const controller = new AbortController();
+    if (!open) {
+      fetchAbortRef.current?.abort();
+      return;
+    }
     const timer = window.setTimeout(
       () => {
-        void fetchCrystals(controller.signal);
+        void fetchCrystals();
       },
       query.trim() ? 180 : 0,
     );
     return () => {
-      controller.abort();
       window.clearTimeout(timer);
+      fetchAbortRef.current?.abort();
     };
   }, [open, query, fetchCrystals]);
 
@@ -439,7 +447,25 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
     setErrorNote('');
     try {
       const res = await apiCrystals.update(item.id, patch);
-      setItems((cur) => cur.map((row) => (row.id === item.id ? res.crystal : row)));
+      const updated = res.crystal;
+      setItems((cur) => cur.map((row) => (row.id === item.id ? updated : row)));
+      setCounts((prev) => {
+        if (!prev) return null;
+        const next: CrystalCounts = { ...prev };
+        if (item.status !== updated.status) {
+          next[item.status] = Math.max(0, next[item.status] - 1);
+          next[updated.status] = next[updated.status] + 1;
+        }
+        if (Boolean(item.pinned) !== Boolean(updated.pinned)) {
+          next.pinned = Math.max(0, next.pinned + (updated.pinned ? 1 : -1));
+        }
+        const wasRecall = item.status === 'verified' && Boolean(item.auto_recall);
+        const nowRecall = updated.status === 'verified' && Boolean(updated.auto_recall);
+        if (wasRecall !== nowRecall) {
+          next.auto_recall_active = Math.max(0, next.auto_recall_active + (nowRecall ? 1 : -1));
+        }
+        return next;
+      });
       if (toastMsg) showToast(toastMsg);
       if (patch.status) void fetchCrystals();
     } catch (err) {
@@ -456,8 +482,23 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
   const handleDelete = async (id: string) => {
     setErrorNote('');
     try {
+      const removed = items.find((row) => row.id === id);
       await apiCrystals.remove(id);
       setItems((cur) => cur.filter((row) => row.id !== id));
+      setCounts((prev) => {
+        if (!prev || !removed) return null;
+        const next: CrystalCounts = {
+          ...prev,
+          total: Math.max(0, prev.total - 1),
+          [removed.status]: Math.max(0, prev[removed.status] - 1),
+          pinned: removed.pinned ? Math.max(0, prev.pinned - 1) : prev.pinned,
+          auto_recall_active:
+            removed.status === 'verified' && removed.auto_recall
+              ? Math.max(0, prev.auto_recall_active - 1)
+              : prev.auto_recall_active,
+        };
+        return next;
+      });
       setConfirmDeleteId(null);
       showToast('已删除科研结晶');
     } catch (err) {
@@ -488,8 +529,11 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
     try {
       await navigator.clipboard?.writeText(mention);
       setCopiedId(item.id);
-      showToast('已复制 @结晶 引用');
-      window.setTimeout(() => setCopiedId((cur) => (cur === item.id ? null : cur)), 1600);
+      showToast('已复制结晶引用');
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedId((cur) => (cur === item.id ? null : cur));
+      }, 1600);
     } catch {
       showToast('剪贴板不可用，请点击插入对话');
     }
@@ -1171,7 +1215,7 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
           <span className="dl-tabular">
             共 {computedCounts.total} 条 · 自动召回生效 {computedCounts.auto_recall_active} 条
           </span>
-          <span>支持 @结晶(id) 引用与 Esc 关闭</span>
+          <span>支持 @[标题](probelab://crystal/id) 引用与 Esc 关闭</span>
         </footer>
       </aside>
     </div>
