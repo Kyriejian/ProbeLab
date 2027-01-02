@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { AgentPlanTodo, MessageItem, MessagePart } from '../types';
+import type { EvidencePeekTarget } from '../types/r8Platform';
 import { CouncilView } from './CouncilView';
 import { MarkdownRenderer, type CitationLookupItem } from './MarkdownRenderer';
 import { LoopProgress, type Progress } from './ResearchLoop';
@@ -51,6 +52,7 @@ interface Props {
   onSendToPaper?: (text: string) => void;
   onOpenSideChat?: () => void;
   onRegenerate?: () => void;
+  onOpenEvidencePeek?: (target: EvidencePeekTarget) => void;
   steerLog?: { id: string; text: string; ts: number }[];
 }
 
@@ -842,16 +844,17 @@ const CitationProofDrawer: React.FC<{
   return (
     <div
       data-testid="citation-proof-drawer"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-3 dl-overlay-in"
+      className="fixed inset-0 z-50 flex justify-end dl-overlay-in"
       style={{ backgroundColor: 'var(--dl-proof-overlay)' }}
       onClick={onClose}
     >
-      <div
+      <aside
         role="dialog"
         aria-modal="true"
         aria-label="引文与证据溯源"
         onClick={(e) => e.stopPropagation()}
-        className="dl-popover dl-sheet-in w-full max-w-xl max-h-[82vh] flex flex-col overflow-hidden"
+        className="dl-floating-pane dl-slide-right w-full max-w-[min(460px,94vw)] h-full border-l flex flex-col overflow-hidden"
+        style={{ borderColor: 'var(--dl-border)' }}
       >
         <div
           className="px-4 py-3 border-b flex items-center justify-between gap-2 shrink-0"
@@ -859,13 +862,13 @@ const CitationProofDrawer: React.FC<{
         >
           <div className="flex items-center gap-2 min-w-0">
             <BookOpen className="h-4 w-4 shrink-0" style={{ color: 'var(--dl-text-secondary)' }} />
-            <h3 className="text-[14px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
+            <div className="text-[14px] font-semibold truncate" style={{ color: 'var(--dl-text)' }}>
               {toolPart
                 ? `工具证据溯源 · ${rawToken}`
                 : paper
                   ? `文献来源溯源 · [${paper.number}]`
                   : `引文溯源 · ${rawToken}`}
-            </h3>
+            </div>
           </div>
           <button
             type="button"
@@ -1028,7 +1031,7 @@ const CitationProofDrawer: React.FC<{
             </>
           )}
         </div>
-      </div>
+      </aside>
     </div>
   );
 };
@@ -1051,6 +1054,7 @@ const AssistantPartsView: React.FC<{
   onSendToPaper?: (text: string) => void;
   onOpenSideChat?: () => void;
   onRegenerate?: () => void;
+  onOpenEvidencePeek?: (target: EvidencePeekTarget) => void;
   steerLog?: { id: string; text: string; ts: number }[];
 }> = ({
   parts,
@@ -1068,6 +1072,7 @@ const AssistantPartsView: React.FC<{
   onSendToPaper,
   onOpenSideChat,
   onRegenerate,
+  onOpenEvidencePeek,
   steerLog,
   latest,
   isMessageRunning,
@@ -1225,7 +1230,35 @@ const AssistantPartsView: React.FC<{
     if (citation?.kind === 'paper' && citation.paperNumber != null) {
       const paper = paperByNumber.get(citation.paperNumber);
       setHighlightedPaperNum(citation.paperNumber);
+      if (paper && onOpenEvidencePeek) {
+        onOpenEvidencePeek({
+          title: paper.title,
+          year: paper.year,
+          doi: paper.doi,
+          abstract: paper.abstract,
+          url: paper.url,
+          authors: paper.authors,
+          venue: paper.venue,
+          sourceScope: 'abstract',
+          status: 'abstract',
+        });
+        return;
+      }
       setProofModal({ rawToken, citation, paper });
+      return;
+    }
+    if (citation?.source && onOpenEvidencePeek) {
+      const src = citation.source;
+      onOpenEvidencePeek({
+        paperId: src.paper_id || undefined,
+        title: src.title || citation.title || rawToken,
+        year: src.year ?? undefined,
+        doi: src.doi || citation.doi,
+        pageNumber: src.page_number ?? undefined,
+        exactQuote: src.exact_quote || citation.snippet,
+        sourceScope: src.page_number ? 'fulltext' : 'abstract',
+        status: src.page_number ? 'fulltext' : 'abstract',
+      });
       return;
     }
     setProofModal({ rawToken, citation });
@@ -1402,6 +1435,20 @@ const AssistantPartsView: React.FC<{
               onRead={onRead}
               highlightedNumber={highlightedPaperNum}
               onInspectPaper={(paper) => {
+                if (onOpenEvidencePeek) {
+                  onOpenEvidencePeek({
+                    title: paper.title,
+                    year: paper.year,
+                    doi: paper.doi,
+                    abstract: paper.abstract,
+                    url: paper.url,
+                    authors: paper.authors,
+                    venue: paper.venue,
+                    sourceScope: 'abstract',
+                    status: 'abstract',
+                  });
+                  return;
+                }
                 setProofModal({
                   rawToken: `[${paper.number}]`,
                   citation: citationMap[String(paper.number)] || null,
@@ -1558,6 +1605,7 @@ export const MessageStream: React.FC<Props> = ({
   onSendToPaper,
   onOpenSideChat,
   onRegenerate,
+  onOpenEvidencePeek,
   steerLog,
 }) => {
   return (
@@ -1624,6 +1672,7 @@ export const MessageStream: React.FC<Props> = ({
                 onSendToPaper={onSendToPaper}
                 onOpenSideChat={onOpenSideChat}
                 onRegenerate={onRegenerate}
+                onOpenEvidencePeek={onOpenEvidencePeek}
                 steerLog={steerLog}
                 fallbackText={msg.content}
                 onOpenArtifact={onOpenArtifact}

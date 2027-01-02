@@ -16,6 +16,7 @@ import {
   Table2,
 } from 'lucide-react';
 import { api } from '../api';
+import { getConversationUsageSummary, probeR8Capabilities } from '../apiR8Platform';
 import { exportProjectArchive, getDesktopBridge } from '../apiCommercial';
 import { THREE_THEME_OPTIONS } from '../theme';
 import type {
@@ -23,6 +24,7 @@ import type {
   PaperThemePresetId,
   SidebarTreeMode,
 } from '../types';
+import type { ConversationUsageSummary, TokenCostBucket } from '../types/r8Platform';
 
 export interface SidebarBottomDockProps {
   activeProjectId: string;
@@ -80,7 +82,62 @@ export const SidebarBottomDock: React.FC<SidebarBottomDockProps> = ({
   const [exporting, setExporting] = useState(false);
   const [ctxInfo, setCtxInfo] = useState<ContextUsageInfo | null>(null);
   const [ctxError, setCtxError] = useState(false);
+  const [usageSummary, setUsageSummary] = useState<ConversationUsageSummary | null>(null);
+  const [usageLedgerReady, setUsageLedgerReady] = useState<boolean>(false);
   const rootRef = useRef<HTMLDivElement>(null);
+
+  const shortcutModLabel =
+    typeof navigator !== 'undefined' && /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '')
+      ? '⌘K'
+      : 'Ctrl+K';
+
+  const formatUsdEstimate = (cost: number | null) => {
+    if (cost === null || !Number.isFinite(cost)) return '未知单价';
+    return `$${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(3)}`;
+  };
+
+  const renderLedgerBucket = (label: string, bucket: TokenCostBucket) => {
+    const measurementLabel =
+      bucket.measurement === 'provider_reported'
+        ? '服务商实测'
+        : bucket.measurement === 'estimated'
+          ? '估算值'
+          : bucket.measurement === 'mixed'
+            ? '实测+估算混合'
+            : '暂无记录';
+    return (
+      <div
+        className="rounded-lg border px-2 py-1.5 space-y-1 text-[11.5px]"
+        style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-wash-bg)' }}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-medium" style={{ color: 'var(--dl-text)' }}>
+            {label}
+          </span>
+          <span style={{ color: 'var(--dl-text-muted)' }}>{measurementLabel}</span>
+        </div>
+        <div className="space-y-0.5 font-mono dl-tabular" style={{ color: 'var(--dl-text-secondary)' }}>
+          <div className="flex justify-between">
+            <span>实测 Token</span>
+            <span>{bucket.provider_tokens.toLocaleString()}</span>
+          </div>
+          <div className="flex justify-between">
+            <span>估算 Token</span>
+            <span>{bucket.estimated_tokens.toLocaleString()}</span>
+          </div>
+          <div className="flex justify-between">
+            <span>估算费用</span>
+            <span>
+              {bucket.estimated_cost_usd !== null
+                ? `${formatUsdEstimate(bucket.estimated_cost_usd)}`
+                : '未知单价'}
+              {bucket.unknown_price_calls > 0 ? `（${bucket.unknown_price_calls}次未定价）` : ''}
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   useEffect(() => {
     if (!openMenu) return;
@@ -104,6 +161,7 @@ export const SidebarBottomDock: React.FC<SidebarBottomDockProps> = ({
     if (!activeConvId) {
       setCtxInfo(null);
       setCtxError(false);
+      setUsageSummary(null);
       return;
     }
     let cancelled = false;
@@ -118,6 +176,17 @@ export const SidebarBottomDock: React.FC<SidebarBottomDockProps> = ({
       .catch(() => {
         if (!cancelled) setCtxError(true);
       });
+    void probeR8Capabilities().then((caps) => {
+      if (cancelled) return;
+      setUsageLedgerReady(caps.usageLedger);
+      if (caps.usageLedger) {
+        void getConversationUsageSummary(activeConvId).then((res) => {
+          if (!cancelled) setUsageSummary(res);
+        });
+      } else {
+        setUsageSummary(null);
+      }
+    });
     return () => {
       cancelled = true;
     };
@@ -359,7 +428,7 @@ export const SidebarBottomDock: React.FC<SidebarBottomDockProps> = ({
                     <Search className="h-[13.5px] w-[13.5px] shrink-0" strokeWidth={1.75} />
                     <span>快捷命令面板</span>
                   </span>
-                  <span className="dl-kbd">⌘K</span>
+                  <span className="dl-kbd">{shortcutModLabel}</span>
                 </button>
               </div>
 
@@ -439,23 +508,24 @@ export const SidebarBottomDock: React.FC<SidebarBottomDockProps> = ({
             {openMenu === 'context' && (
               <div
                 data-testid="sidebar-dock-context-popover"
-                className="dl-popover dl-pop-in absolute right-[-44px] bottom-[38px] z-50 w-[228px] rounded-[12px] p-3 space-y-2.5 text-[12px]"
+                className="dl-popover dl-pop-in absolute right-[-44px] bottom-[38px] z-50 w-[256px] max-w-[90vw] rounded-[12px] p-3 space-y-2.5 text-[12px]"
                 style={{
                   backgroundColor: 'var(--dl-elevated)',
                   borderColor: 'var(--dl-border)',
                 }}
               >
+                {/* Section 1: Context window estimate */}
                 <div className="space-y-0.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-medium" style={{ color: 'var(--dl-text)' }}>
-                      估算上下文占比
+                      本轮上下文窗口
                     </span>
                     <span className="font-mono dl-tabular font-medium" style={{ color: ringColor }}>
                       {rawPct !== null ? `${rawPct}%` : '未知'}
                     </span>
                   </div>
                   <p className="text-[11.5px] leading-snug" style={{ color: 'var(--dl-text-muted)' }}>
-                    估算上下文占比（含活跃结晶预算）
+                    字符估算占比（含活跃结晶预算，非精确账单）
                   </p>
                 </div>
 
@@ -478,7 +548,7 @@ export const SidebarBottomDock: React.FC<SidebarBottomDockProps> = ({
                       style={{ color: 'var(--dl-text-secondary)' }}
                     >
                       <div className="flex justify-between">
-                        <span>总估算</span>
+                        <span>字符估算总量</span>
                         <span>
                           {ctxInfo.used_tokens.toLocaleString()} / {ctxInfo.context_window.toLocaleString()}
                         </span>
@@ -498,6 +568,26 @@ export const SidebarBottomDock: React.FC<SidebarBottomDockProps> = ({
                     {ctxError ? '暂无法获取当前会话上下文估算。' : '正在加载上下文估算…'}
                   </p>
                 )}
+
+                <div className="border-t pt-2 space-y-1.5" style={{ borderColor: 'var(--dl-border-soft)' }}>
+                  <div className="text-[11.5px] font-medium" style={{ color: 'var(--dl-text)' }}>
+                    Token 与费用账本
+                  </div>
+                  {usageLedgerReady && usageSummary?.available ? (
+                    <div className="space-y-1.5">
+                      {renderLedgerBucket('本会话累计', usageSummary.session)}
+                      {renderLedgerBucket('今日全站', usageSummary.today)}
+                      <p className="text-[11.5px] leading-snug" style={{ color: 'var(--dl-text-muted)' }}>
+                        {usageSummary.pricing_note ||
+                          '费用按内置参考价目估算，仅供预算参考，不代表服务商精确账单。'}
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-[11.5px] leading-snug" style={{ color: 'var(--dl-text-muted)' }}>
+                      当前服务未启用实测 Token 账本，以上仅展示字符估算；不会伪造精确费用。
+                    </p>
+                  )}
+                </div>
 
                 {onCompactContext && ctxInfo && ctxInfo.message_count >= 2 && (
                   <button

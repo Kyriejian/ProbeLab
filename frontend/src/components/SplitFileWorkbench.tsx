@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { getWorkspacePdfPreviewUrl, probeR8Capabilities } from '../apiR8Platform';
 import type { PptxPreviewData, WorkspaceChangesResponse, WorkspaceFileContent, WorkspaceFileItem } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { LazyBoundary } from './LazyBoundary';
@@ -299,8 +300,19 @@ export const SplitFileWorkbench: React.FC<Props> = ({
   const [changes, setChanges] = useState<WorkspaceChangesResponse | null>(null);
   const [changesLoading, setChangesLoading] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [pdfSafeReady, setPdfSafeReady] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let disposed = false;
+    void probeR8Capabilities().then((caps) => {
+      if (!disposed) setPdfSafeReady(caps.pdfSafe);
+    });
+    return () => {
+      disposed = true;
+    };
+  }, []);
 
   const fileTree = useMemo(() => buildWorkspaceFileTree(files), [files]);
 
@@ -1082,12 +1094,47 @@ export const SplitFileWorkbench: React.FC<Props> = ({
                 />
               </div>
             ) : fileData.preview_kind === 'pdf' ? (
-              <iframe
-                src={api.rawFileUrl(conversationId, fileData.path)}
-                title={fileData.name}
-                className="w-full h-[75vh] rounded-xl border bg-white"
-                style={{ borderColor: 'var(--dl-border)' }}
-              />
+              (() => {
+                const pdfPreviewUrl = pdfSafeReady
+                  ? getWorkspacePdfPreviewUrl(fileData.path, conversationId)
+                  : api.rawFileUrl(conversationId, fileData.path);
+                return (
+                  <div
+                    className="rounded-xl border overflow-hidden flex flex-col"
+                    style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-subtle)' }}
+                  >
+                    <div
+                      className="px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 text-[12px]"
+                      style={{
+                        borderColor: 'var(--dl-border-soft)',
+                        backgroundColor: 'var(--dl-card)',
+                        color: 'var(--dl-text-secondary)',
+                      }}
+                    >
+                      <span>
+                        {pdfSafeReady
+                          ? 'PDF 安全预览模式（避免沙盒策略阻断）。'
+                          : '若浏览器拦截内嵌 PDF 预览，可使用右侧按钮在新标签页打开或下载。'}
+                      </span>
+                      <a
+                        href={pdfPreviewUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="dl-btn dl-btn-outline dl-btn-sm shrink-0"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>新标签页打开</span>
+                      </a>
+                    </div>
+                    <iframe
+                      src={pdfPreviewUrl}
+                      title={fileData.name}
+                      className="w-full h-[72vh] border-0"
+                      style={{ backgroundColor: 'var(--dl-subtle)' }}
+                    />
+                  </div>
+                );
+              })()
             ) : fileData.preview_kind === 'table' ? (
               <TablePreview content={fileData.content || ''} isTsv={fileData.name.toLowerCase().endsWith('.tsv')} />
             ) : fileData.preview_kind === 'sequence' ? (
