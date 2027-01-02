@@ -336,11 +336,37 @@ export const PaperStudio: React.FC<Props> = ({
   const [tab, setTab] = useState<StudioTab>('setup');
   const [loadingPapers, setLoadingPapers] = useState(false);
   const [isNarrow, setIsNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 768 : false));
+  const [studioWidth, setStudioWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+  );
+  const studioRootRef = useRef<HTMLDivElement | null>(null);
+  const openPaperSeqRef = useRef(0);
+  const openPaperAbortRef = useRef<AbortController | null>(null);
+  const loadPapersSeqRef = useRef(0);
+  const loadPapersAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const onResize = () => setIsNarrow(window.innerWidth < 768);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    const el = studioRootRef.current;
+    if (!el) return;
+    const updateWidth = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setStudioWidth(w);
+    };
+    updateWidth();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.contentRect.width > 0) setStudioWidth(entry.contentRect.width);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
   }, []);
 
   // ---- Create New Manuscript Form ----
@@ -493,13 +519,19 @@ export const PaperStudio: React.FC<Props> = ({
 
   const openPaper = useCallback(
     async (paperId: string) => {
+      openPaperAbortRef.current?.abort();
+      const controller = new AbortController();
+      openPaperAbortRef.current = controller;
+      const seq = ++openPaperSeqRef.current;
       try {
-        const res = await api.getPaper(paperId);
+        const res = await api.getPaper(paperId, controller.signal);
+        if (controller.signal.aborted || openPaperSeqRef.current !== seq) return;
         setActivePaper(res.paper);
         setCreatingMode(false);
         setCompileResult(null);
         syncLocalPaperFields(res.paper);
       } catch (err: any) {
+        if (controller.signal.aborted || openPaperSeqRef.current !== seq) return;
         onShowToast(err.message || '加载论文项目失败');
       }
     },
@@ -508,21 +540,33 @@ export const PaperStudio: React.FC<Props> = ({
 
   const loadPapers = useCallback(
     async (selectId?: string) => {
+      loadPapersAbortRef.current?.abort();
+      const controller = new AbortController();
+      loadPapersAbortRef.current = controller;
+      const seq = ++loadPapersSeqRef.current;
       setLoadingPapers(true);
       try {
-        const res = await api.listPapers(projectId);
+        const res = await api.listPapers(projectId, controller.signal);
+        if (controller.signal.aborted || loadPapersSeqRef.current !== seq) return;
         setPapers(res.papers);
-        const targetId = selectId || (activePaper && res.papers.some((x) => x.id === activePaper.id) ? activePaper.id : res.papers[0]?.id);
+        const targetId =
+          selectId ||
+          (activePaper && res.papers.some((x) => x.id === activePaper.id)
+            ? activePaper.id
+            : res.papers[0]?.id);
         if (targetId) {
           await openPaper(targetId);
+          if (controller.signal.aborted || loadPapersSeqRef.current !== seq) return;
         } else {
           setActivePaper(null);
           setCreatingMode(true);
         }
       } catch {
-        // ignore
+        if (controller.signal.aborted || loadPapersSeqRef.current !== seq) return;
       } finally {
-        setLoadingPapers(false);
+        if (!controller.signal.aborted && loadPapersSeqRef.current === seq) {
+          setLoadingPapers(false);
+        }
       }
     },
     [projectId, activePaper?.id, openPaper],
@@ -534,6 +578,13 @@ export const PaperStudio: React.FC<Props> = ({
 
   useEffect(() => {
     void loadPapers();
+    return () => {
+      loadPapersAbortRef.current?.abort();
+      loadPapersSeqRef.current += 1;
+      openPaperAbortRef.current?.abort();
+      openPaperSeqRef.current += 1;
+      setLoadingPapers(false);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
@@ -728,6 +779,15 @@ export const PaperStudio: React.FC<Props> = ({
         subfigures: figDraft.subfigures.filter((s) => s.panel.trim() || s.title.trim() || s.finding.trim()),
       });
       setActivePaper(res.paper);
+      setFigDraft({
+        label: res.figure.label,
+        title: res.figure.title,
+        layout_span: res.figure.layout_span,
+        width_spec: res.figure.width_spec,
+        caption: res.figure.caption,
+        key_findings_text: (res.figure.key_findings || []).join('\n'),
+        subfigures: (res.figure.subfigures || []).map((s) => ({ ...s })),
+      });
       onShowToast(`Fig. ${res.figure.order_index} 元数据与 LaTeX 标注已保存`);
     } catch (err: any) {
       onShowToast(err.message || '保存图件失败');
@@ -1094,10 +1154,33 @@ export const PaperStudio: React.FC<Props> = ({
   const texDirty = Boolean(
     activePaper && (texDraft !== (activePaper.manuscript_tex || '') || bibDraft !== (activePaper.references_bib || '')),
   );
+  const metaDirty = Boolean(
+    activePaper &&
+      !creatingMode &&
+      (metaTitle !== (activePaper.title || '') ||
+        metaAuthors !== (activePaper.authors || 'Anonymous Submission') ||
+        metaNotes !== (activePaper.abstract_notes || '') ||
+        metaTwoCol !== Boolean(activePaper.two_column)),
+  );
+  const figDirty = Boolean(
+    activePaper &&
+      !creatingMode &&
+      selectedFigure &&
+      figDraft &&
+      (figDraft.label !== selectedFigure.label ||
+        figDraft.title !== selectedFigure.title ||
+        figDraft.layout_span !== selectedFigure.layout_span ||
+        figDraft.width_spec !== selectedFigure.width_spec ||
+        figDraft.caption !== selectedFigure.caption ||
+        figDraft.key_findings_text !== (selectedFigure.key_findings || []).join('\n') ||
+        JSON.stringify(figDraft.subfigures) !==
+          JSON.stringify((selectedFigure.subfigures || []).map((s) => ({ ...s })))),
+  );
+  const paperDirty = texDirty || metaDirty || figDirty;
 
   useEffect(() => {
-    onDirtyChange?.(texDirty);
-  }, [texDirty, onDirtyChange]);
+    onDirtyChange?.(paperDirty);
+  }, [paperDirty, onDirtyChange]);
 
   useEffect(() => {
     return () => {
@@ -1106,8 +1189,18 @@ export const PaperStudio: React.FC<Props> = ({
   }, [onDirtyChange]);
 
   useEffect(() => {
-    if (!texDirty && tabSaveError) setTabSaveError('');
-  }, [texDirty, tabSaveError]);
+    if (!paperDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [paperDirty]);
+
+  useEffect(() => {
+    if (!paperDirty && tabSaveError) setTabSaveError('');
+  }, [paperDirty, tabSaveError]);
 
   const executePaperSwitch = useCallback(
     (target: string) => {
@@ -1127,14 +1220,14 @@ export const PaperStudio: React.FC<Props> = ({
 
   const requestPaperSwitch = useCallback(
     (target: string) => {
-      if (!activePaper || target === activePaper.id || !texDirty) {
+      if (!activePaper || target === activePaper.id || !paperDirty) {
         executePaperSwitch(target);
         return;
       }
       setTabSaveError('');
       setPendingPaperSwitch(target);
     },
-    [activePaper, texDirty, executePaperSwitch],
+    [activePaper, paperDirty, executePaperSwitch],
   );
 
   const handleSaveAndSwitchPaper = async () => {
@@ -1142,11 +1235,47 @@ export const PaperStudio: React.FC<Props> = ({
     setSwitchingPaperSave(true);
     setTabSaveError('');
     try {
-      const res = await api.updatePaper(activePaper.id, {
-        manuscript_tex: texDraft,
-        references_bib: bibDraft,
-      });
-      setActivePaper(res.paper);
+      let latestPaper = activePaper;
+      if (texDirty || metaDirty) {
+        const res = await api.updatePaper(activePaper.id, {
+          ...(metaDirty
+            ? {
+                title: metaTitle.trim() || activePaper.title,
+                authors: metaAuthors.trim() || 'Anonymous Submission',
+                abstract_notes: metaNotes,
+                two_column: metaTwoCol,
+              }
+            : {}),
+          ...(texDirty
+            ? {
+                manuscript_tex: texDraft,
+                references_bib: bibDraft,
+              }
+            : {}),
+        });
+        latestPaper = res.paper;
+      }
+      if (figDirty && selectedFigure && figDraft) {
+        const findings = figDraft.key_findings_text
+          .split('\n')
+          .map((x) => x.trim())
+          .filter(Boolean);
+        const figRes = await api.updatePaperFigure(activePaper.id, selectedFigure.id, {
+          label: figDraft.label.trim(),
+          title: figDraft.title.trim(),
+          layout_span: figDraft.layout_span,
+          width_spec:
+            figDraft.width_spec.trim() ||
+            (figDraft.layout_span === 'double' ? '0.92\\textwidth' : '0.96\\linewidth'),
+          caption: figDraft.caption,
+          key_findings: findings,
+          subfigures: figDraft.subfigures.filter(
+            (s) => s.panel.trim() || s.title.trim() || s.finding.trim(),
+          ),
+        });
+        latestPaper = figRes.paper;
+      }
+      setActivePaper(latestPaper);
       onShowToast('已保存当前草稿并切换论文');
       executePaperSwitch(pendingPaperSwitch);
     } catch (err: any) {
@@ -1159,19 +1288,24 @@ export const PaperStudio: React.FC<Props> = ({
   };
 
   // Ctrl+S / Cmd+S keyboard save shortcut inside Paper Studio
+  const saveShortcutRef = useRef<((e: KeyboardEvent) => void) | null>(null);
+  saveShortcutRef.current = (e: KeyboardEvent) => {
+    if (!activePaper || creatingMode) return;
+    e.preventDefault();
+    if (tab === 'write') void handleSaveTexAndBib();
+    else if (tab === 'figures' && selectedFigure && figDraft) void handleSaveFigure();
+    else if (tab === 'setup') void handleSaveMeta();
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        if (!activePaper || creatingMode) return;
-        e.preventDefault();
-        if (tab === 'write') void handleSaveTexAndBib();
-        else if (tab === 'figures' && selectedFigure && figDraft) void handleSaveFigure();
-        else if (tab === 'setup') void handleSaveMeta();
+        saveShortcutRef.current?.(e);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, []);
 
   const switchTabSafe = async (next: StudioTab) => {
     if (next === tab) return;
@@ -1285,9 +1419,15 @@ export const PaperStudio: React.FC<Props> = ({
   }, [bibDraft]);
 
   const isCreating = creatingMode || !activePaper;
+  const isCompactTopbar = isNarrow || (studioWidth > 0 && studioWidth < 960);
 
   return (
-    <div data-testid="paper-studio" className="h-full flex flex-col overflow-hidden min-w-0" style={{ background: 'var(--dl-bg)' }}>
+    <div
+      ref={studioRootRef}
+      data-testid="paper-studio"
+      className="h-full flex flex-col overflow-hidden min-w-0"
+      style={{ background: 'var(--dl-bg)' }}
+    >
       {/* Unified Global 42px Top Bar Slot (eliminates 3 stacked headers) */}
       <WorkspaceHeaderSlot
         leading={<BookOpen className="h-4 w-4" style={{ color: 'var(--dl-text-secondary)' }} />}
@@ -1299,7 +1439,7 @@ export const PaperStudio: React.FC<Props> = ({
               onChange={(e) => {
                 requestPaperSwitch(e.target.value);
               }}
-              className="dl-interactive rounded-md px-1.5 py-0.5 text-[13.5px] font-medium bg-transparent hover:bg-[var(--dl-hover)] outline-none cursor-pointer max-w-[165px] sm:max-w-[230px] truncate"
+              className="dl-interactive rounded-md px-1.5 py-0.5 text-[13.5px] font-medium bg-transparent hover:bg-[var(--dl-hover)] outline-none cursor-pointer max-w-[150px] sm:max-w-[210px] xl:max-w-[230px] truncate"
               style={{ color: 'var(--dl-text)' }}
             >
               {papers.map((p) => {
@@ -1319,14 +1459,16 @@ export const PaperStudio: React.FC<Props> = ({
           )
         }
         badge={
-          <span
-            className={`hidden lg:inline-flex text-[11.5px] font-medium px-2 py-0.5 rounded-[5px] border shrink-0 ${privacyBadge.cls}`}
-          >
-            {privacyBadge.label}
-          </span>
+          !isCompactTopbar ? (
+            <span
+              className={`hidden xl:inline-flex text-[11.5px] font-medium px-2 py-0.5 rounded-[5px] border shrink-0 ${privacyBadge.cls}`}
+            >
+              {privacyBadge.label}
+            </span>
+          ) : undefined
         }
         center={
-          !isCreating && activePaper ? (
+          !isCompactTopbar && !isCreating && activePaper ? (
             <SegmentedControl<StudioTab>
               size="sm"
               ariaLabel="论文工坊流程步骤"
@@ -1346,12 +1488,7 @@ export const PaperStudio: React.FC<Props> = ({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => {
-                  setCreatingMode(true);
-                  setNewTitle('');
-                  setNewNotes('');
-                  setTab('setup');
-                }}
+                onClick={() => requestPaperSwitch('__new__')}
                 className={`dl-btn dl-btn-sm shrink-0 ${isCreating ? 'dl-btn-outline' : 'dl-btn-primary'}`}
                 title="新建论文项目"
               >
@@ -1363,8 +1500,8 @@ export const PaperStudio: React.FC<Props> = ({
         }
       />
 
-      {/* Narrow-Screen Compact Wrapping Toolbar (< 768px) */}
-      {isNarrow && (
+      {/* Narrow & Compact Topbar Secondary Sub-Row (< 960px container width or drawer open) */}
+      {isCompactTopbar && (isNarrow || (!isCreating && activePaper)) && (
         <div
           className="px-3.5 py-2 border-b space-y-2 shrink-0"
           style={{ borderColor: 'var(--dl-border-soft)', backgroundColor: 'var(--dl-bg)' }}
@@ -1385,18 +1522,20 @@ export const PaperStudio: React.FC<Props> = ({
               />
             </div>
           )}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                requestPaperSwitch('__new__');
-              }}
-              className={`dl-btn dl-btn-sm ${isCreating ? 'dl-btn-outline' : 'dl-btn-primary'}`}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>新建论文</span>
-            </button>
-          </div>
+          {isNarrow && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  requestPaperSwitch('__new__');
+                }}
+                className={`dl-btn dl-btn-sm ${isCreating ? 'dl-btn-outline' : 'dl-btn-primary'}`}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>新建论文</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -1426,7 +1565,7 @@ export const PaperStudio: React.FC<Props> = ({
           }}
         >
           <span>
-            当前稿件《{activePaper.title}》存在未保存的 TeX / BibTeX 改动。切换前请选择：
+            当前稿件《{activePaper.title}》存在未保存的修改（正文、立项配置或图件标注）。切换前请选择：
           </span>
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <button

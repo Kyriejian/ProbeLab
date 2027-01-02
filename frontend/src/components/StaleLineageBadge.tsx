@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Check, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
 import { ackLineageEdge, listStaleLineage } from '../apiR8Integrity';
 import type { StaleLineageEdge } from '../types/r8Integrity';
@@ -35,10 +35,19 @@ export const StaleLineageBadge: React.FC<StaleLineageBadgeProps> = ({
   const [expanded, setExpanded] = useState(false);
   const [ackingId, setAckingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const seqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
 
   const loadStale = useCallback(async () => {
     if (!projectId) return;
-    const res = await listStaleLineage(projectId);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++seqRef.current;
+    const res = await listStaleLineage(projectId, { signal: controller.signal });
+    if (controller.signal.aborted || seqRef.current !== seq) return;
     setAvailable(res.available);
     setEdges(res.edges);
   }, [projectId]);
@@ -47,13 +56,19 @@ export const StaleLineageBadge: React.FC<StaleLineageBadgeProps> = ({
     setExpanded(false);
     setErrorMsg('');
     void loadStale();
+    return () => {
+      abortRef.current?.abort();
+      seqRef.current += 1;
+    };
   }, [loadStale]);
 
   const handleAck = async (edgeId: string) => {
+    const targetPid = projectId;
     setErrorMsg('');
     setAckingId(edgeId);
     try {
-      const res = await ackLineageEdge(projectId, edgeId);
+      const res = await ackLineageEdge(targetPid, edgeId);
+      if (projectIdRef.current !== targetPid) return;
       if (res.ok) {
         setEdges((prev) => prev.filter((e) => e.id !== edgeId));
         onAcked?.(edgeId);
@@ -61,7 +76,9 @@ export const StaleLineageBadge: React.FC<StaleLineageBadgeProps> = ({
         setErrorMsg(res.error || '复核确认未成功');
       }
     } finally {
-      setAckingId(null);
+      if (projectIdRef.current === targetPid) {
+        setAckingId(null);
+      }
     }
   };
 

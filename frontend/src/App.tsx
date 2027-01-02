@@ -548,6 +548,8 @@ export default function App() {
   const [evidencePeekLoading, setEvidencePeekLoading] = useState(false);
   const [evidencePeekNotice, setEvidencePeekNotice] = useState('');
   const paperDirtyRef = useRef(false);
+  const evidencePeekTargetRef = useRef<PlatformEvidencePeekTarget | null>(evidencePeekTarget);
+  evidencePeekTargetRef.current = evidencePeekTarget;
   const modKeyPrefix = useMemo(() => {
     const isMac =
       typeof navigator !== 'undefined' &&
@@ -556,6 +558,8 @@ export default function App() {
   }, []);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [view, setView] = useState<AppView>('focused');
+  const viewRef = useRef<AppView>(view);
+  viewRef.current = view;
   const [commandOpen, setCommandOpen] = useState(false);
   const [watchModalOpen, setWatchModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1377,7 +1381,11 @@ export default function App() {
           });
           if (incoming.type === 'artifact' && incoming.path) {
             setFileRefreshSignal((n) => n + 1);
-            if (!/^(literature|analysis|runs|workers)\//.test(incoming.path)) {
+            if (
+              (viewRef.current === 'focused' || viewRef.current === 'auto_discovery') &&
+              !evidencePeekTargetRef.current &&
+              !/^(literature|analysis|runs|workers)\//.test(incoming.path)
+            ) {
               openSplitWorkbench('preview', incoming.path);
             }
           }
@@ -1540,12 +1548,16 @@ export default function App() {
   }, [activeConv?.id, scheduleFollowBottom]);
 
   const startNewTask = useCallback(
-    async (targetView: AppView = 'focused', modeId: CanonicalModeId | string = 'auto', projectIdOverride?: string) => {
+    async (
+      targetView: AppView = 'focused',
+      modeId: CanonicalModeId | string = 'auto',
+      projectIdOverride?: string,
+    ): Promise<boolean> => {
       if (!labsEnabled && ADVANCED_VIEWS.has(targetView)) {
         showToast('该功能属于实验室高级编排，可在 设置 › 外观与偏好 中开启「实验室 / 高级编排功能」');
-        return;
+        return false;
       }
-      if (!(await confirmLeaveDirtyPaper(targetView))) return;
+      if (!(await confirmLeaveDirtyPaper(targetView))) return false;
       setEvidencePeekTarget(null);
       session.current++;
       const targetPid = normalizeProjectId(projectIdOverride ?? activeProjectId);
@@ -1581,15 +1593,17 @@ export default function App() {
       if (typeof window !== 'undefined' && window.innerWidth < SIDEBAR_NARROW_BREAKPOINT) {
         setSidebarOpen(false);
       }
+      return true;
     },
     [activeProjectId, switchDraftContext, pushNavHistory, labsEnabled, showToast, confirmLeaveDirtyPaper],
   );
 
   const selectProject = useCallback(
-    (rawPid: string) => {
+    async (rawPid: string): Promise<boolean> => {
       const curPid = normalizeProjectId(activeProjectId);
       const nextPid = normalizeProjectId(rawPid);
-      if (curPid === nextPid) return;
+      if (curPid === nextPid) return true;
+      if (view === 'paper' && !(await confirmLeaveDirtyPaper())) return false;
       let nextConv = activeConv;
       if (activeConv && normalizeProjectId(activeConv.project_id) !== nextPid) {
         session.current++;
@@ -1615,18 +1629,19 @@ export default function App() {
       const chatMode: AppView = view === 'auto_discovery' ? 'auto_discovery' : lastChatViewRef.current;
       const nextKey = getDraftKey(nextPid, nextConv, chatMode);
       switchDraftContext(nextKey);
+      return true;
     },
-    [activeProjectId, activeConv, view, switchDraftContext],
+    [activeProjectId, activeConv, view, switchDraftContext, confirmLeaveDirtyPaper],
   );
 
   const switchWorkspace = useCallback(
-    async (next: AppView) => {
+    async (next: AppView): Promise<boolean> => {
       setOpenPopover(null);
       if (!labsEnabled && ADVANCED_VIEWS.has(next)) {
         showToast('该功能属于实验室高级编排，可在 设置 › 外观与偏好 中开启「实验室 / 高级编排功能」');
-        return;
+        return false;
       }
-      if (!(await confirmLeaveDirtyPaper(next))) return;
+      if (!(await confirmLeaveDirtyPaper(next))) return false;
       setEvidencePeekTarget(null);
       if (next !== 'focused' && next !== 'auto_discovery') {
         setSideChatOpen(false);
@@ -1636,7 +1651,7 @@ export default function App() {
         lastChatViewRef.current = next;
         if (activeConv && (activeConv.workspace_mode === 'auto_discovery') !== (next === 'auto_discovery')) {
           startNewTask(next);
-          return;
+          return true;
         }
         const nextKey = getDraftKey(activeProjectId, activeConv, next);
         switchDraftContext(nextKey);
@@ -1653,6 +1668,7 @@ export default function App() {
         convId: next === 'focused' || next === 'auto_discovery' ? activeConv?.id || null : null,
       });
       setView(next);
+      return true;
     },
     [activeConv, activeProjectId, startNewTask, switchDraftContext, pushNavHistory, labsEnabled, showToast, confirmLeaveDirtyPaper],
   );
@@ -2163,10 +2179,11 @@ export default function App() {
       setProjects((p) => [...p, res.project]);
       setExpandedProjects((e) => ({ ...e, [res.project.id]: true }));
       if (!stayInView) {
-        setActiveProjectId(res.project.id);
-        startNewTask('focused', 'auto', res.project.id);
+        if (await startNewTask('focused', 'auto', res.project.id)) {
+          setActiveProjectId(res.project.id);
+        }
       } else {
-        selectProject(res.project.id);
+        void selectProject(res.project.id);
       }
       showToast(`已创建项目「${res.project.name}」`);
     } catch (err: any) {
@@ -4176,8 +4193,11 @@ export default function App() {
                         <div key={proj.id} className="space-y-0.5">
                           <div
                             onClick={() => {
-                              selectProject(proj.id);
-                              setExpandedProjects((prev) => ({ ...prev, [proj.id]: !isExpanded }));
+                              void selectProject(proj.id).then((ok) => {
+                                if (ok) {
+                                  setExpandedProjects((prev) => ({ ...prev, [proj.id]: !isExpanded }));
+                                }
+                              });
                             }}
                             className="group w-full h-[28px] flex items-center gap-1.5 px-1.5 rounded-[7px] text-[13px] cursor-pointer transition hover:bg-[var(--dl-hover)]"
                             style={{ color: 'var(--dl-text)' }}
@@ -4796,7 +4816,7 @@ export default function App() {
                   activeProjectId={activeProjectId}
                   venues={allVenues}
                   config={config}
-                  onSelectProject={(pid) => selectProject(pid)}
+                  onSelectProject={(pid) => void selectProject(pid)}
                   onRefreshProjects={(pid) => void refreshProjects(pid)}
                   onCreateProject={() => void handleCreateProject(true)}
                   onNavigateView={(nextView) => switchWorkspace(nextView)}
@@ -5105,7 +5125,7 @@ export default function App() {
                                     key={p.id}
                                     type="button"
                                     onClick={() => {
-                                      selectProject(p.id);
+                                      void selectProject(p.id);
                                       setOpenPopover(null);
                                     }}
                                     className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-[13px] hover:bg-[var(--dl-hover)] transition"
@@ -5296,8 +5316,8 @@ export default function App() {
                             onOpenDemoProject={(demoPid) => {
                               void (async () => {
                                 await refreshProjects(demoPid);
-                                selectProject(demoPid);
-                                switchWorkspace('projects');
+                                if (!(await selectProject(demoPid))) return;
+                                await switchWorkspace('projects');
                                 showToast('已打开示例科研项目');
                               })();
                             }}
@@ -5621,23 +5641,25 @@ export default function App() {
           </section>
         </>
       )}
-      </div>
-
       {/* Global Evidence Peek Drawer (mutually exclusive with right-side drawers) */}
       {evidencePeekTarget && (
-        <LazyBoundary label="原文溯源阅读器" compact>
-          <EvidencePeekDrawer
-            projectId={activeProjectId === 'all' ? 'default' : activeProjectId}
-            target={evidencePeekTarget}
-            fallbackChunks={evidencePeekChunks}
-            fallbackLoading={evidencePeekLoading}
-            fallbackNotice={evidencePeekNotice}
-            variant="overlay"
-            onClose={() => setEvidencePeekTarget(null)}
-            onShowToast={showToast}
-          />
-        </LazyBoundary>
+        <>
+          <div className="hidden md:block w-[6px] shrink-0" />
+          <LazyBoundary label="原文溯源阅读器" compact>
+            <EvidencePeekDrawer
+              projectId={activeProjectId === 'all' ? 'default' : activeProjectId}
+              target={evidencePeekTarget}
+              fallbackChunks={evidencePeekChunks}
+              fallbackLoading={evidencePeekLoading}
+              fallbackNotice={evidencePeekNotice}
+              variant="split"
+              onClose={() => setEvidencePeekTarget(null)}
+              onShowToast={showToast}
+            />
+          </LazyBoundary>
+        </>
       )}
+      </div>
 
       {/* Global Command Palette (Ctrl+K) */}
       {commandOpen && (
@@ -5853,16 +5875,20 @@ export default function App() {
               setCrystalInitialQuery('');
               setCrystalInitialId(null);
             }}
-            onInsert={(text, crystal) => {
+            onInsert={async (text, crystal) => {
+              if (view !== 'focused') {
+                const switched = await switchWorkspace('focused');
+                if (!switched) return false;
+              }
               const mention = crystal ? `@[${crystal.title}](probelab://crystal/${crystal.id})` : text;
               setInputText((old) => (old ? `${old}\n${mention}` : mention));
               setCrystalDrawerOpen(false);
               setCrystalSeedContent('');
               setCrystalInitialQuery('');
               setCrystalInitialId(null);
-              if (view !== 'focused') switchWorkspace('focused');
               window.setTimeout(() => textareaRef.current?.focus(), 60);
               showToast('已将科研结晶插入对话输入框');
+              return true;
             }}
           />
         </LazyBoundary>

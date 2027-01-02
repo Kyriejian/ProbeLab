@@ -448,6 +448,10 @@ export const LiteratureLibrary: React.FC<Props> = ({
 
   const [source, setSource] = useState<ProvenanceTarget | null>(null);
   const [sourceChunks, setSourceChunks] = useState<LibraryChunk[]>([]);
+  const reloadPapersSeqRef = useRef(0);
+  const reloadPapersAbortRef = useRef<AbortController | null>(null);
+  const querySeqRef = useRef(0);
+  const queryAbortRef = useRef<AbortController | null>(null);
   const [sourceLoading, setSourceLoading] = useState(false);
   const [sourceNotice, setSourceNotice] = useState('');
   const [pdfView, setPdfView] = useState(false);
@@ -524,15 +528,21 @@ export const LiteratureLibrary: React.FC<Props> = ({
       setApiUnavailable(true);
       return;
     }
+    reloadPapersAbortRef.current?.abort();
+    const controller = new AbortController();
+    reloadPapersAbortRef.current = controller;
+    const seq = ++reloadPapersSeqRef.current;
     setListLoading(true);
     try {
-      const res = await api.listLibraryPapers(projectId);
+      const res = await api.listLibraryPapers(projectId, controller.signal);
+      if (controller.signal.aborted || reloadPapersSeqRef.current !== seq) return;
       const list = Array.isArray(res?.papers) ? res.papers : [];
       setPapers(list);
       setStats(res?.stats || null);
       setApiUnavailable(false);
       setSelectedPaperIds((prev) => prev.filter((id) => list.some((p) => p.id === id)));
     } catch (err) {
+      if (controller.signal.aborted || reloadPapersSeqRef.current !== seq) return;
       if (isMissingEndpoint(err)) {
         setApiUnavailable(true);
         setPapers([]);
@@ -541,7 +551,9 @@ export const LiteratureLibrary: React.FC<Props> = ({
         setNotice({ tone: 'warn', text: `文献库读取失败：${messageOf(err)}` });
       }
     } finally {
-      setListLoading(false);
+      if (!controller.signal.aborted && reloadPapersSeqRef.current === seq) {
+        setListLoading(false);
+      }
     }
   }, [projectId, libraryReady]);
 
@@ -552,6 +564,7 @@ export const LiteratureLibrary: React.FC<Props> = ({
     setMatrix(null);
     setMatrixNotice('');
     setQueryResult(null);
+    setQueryNotice('');
     setSource(null);
     setActiveCellKey(null);
     setNotice(null);
@@ -584,6 +597,12 @@ export const LiteratureLibrary: React.FC<Props> = ({
     }
     return () => {
       disposed = true;
+      reloadPapersAbortRef.current?.abort();
+      reloadPapersSeqRef.current += 1;
+      queryAbortRef.current?.abort();
+      querySeqRef.current += 1;
+      setListLoading(false);
+      setQueryLoading(false);
     };
   }, [projectId, reloadPapers, libraryReady]);
 
@@ -1274,15 +1293,25 @@ export const LiteratureLibrary: React.FC<Props> = ({
   const handleQuery = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = question.trim();
-    if (!q || queryLoading) return;
+    if (!q) return;
     if (apiUnavailable) {
       setQueryNotice('当前运行的后端尚未提供全文问答检索接口。');
       return;
     }
+    queryAbortRef.current?.abort();
+    const controller = new AbortController();
+    queryAbortRef.current = controller;
+    const seq = ++querySeqRef.current;
+    const targetProjectId = projectId;
     setQueryLoading(true);
     setQueryNotice('');
     try {
-      const res = await api.queryLibrary(projectId, { question: q, top_k: 8, use_rcs: true });
+      const res = await api.queryLibrary(
+        targetProjectId,
+        { question: q, top_k: 8, use_rcs: true },
+        controller.signal,
+      );
+      if (controller.signal.aborted || querySeqRef.current !== seq) return;
       setQueryResult({
         mode: res?.mode || 'bm25_only',
         warning: res?.warning,
@@ -1291,13 +1320,16 @@ export const LiteratureLibrary: React.FC<Props> = ({
         citations: Array.isArray(res?.citations) ? res.citations : [],
       });
     } catch (err) {
+      if (controller.signal.aborted || querySeqRef.current !== seq) return;
       if (isMissingEndpoint(err)) {
         setQueryNotice('当前运行的后端尚未提供全文问答检索接口。');
       } else {
         setQueryNotice(`检索失败：${messageOf(err)}`);
       }
     } finally {
-      setQueryLoading(false);
+      if (!controller.signal.aborted && querySeqRef.current === seq) {
+        setQueryLoading(false);
+      }
     }
   };
 

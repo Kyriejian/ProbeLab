@@ -626,13 +626,13 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
       await loadKnowledgeCards();
       if (res.stats.distilled_mode === 'llm_hybrid') {
         onShowToast(
-          `智能提炼完成${res.stats.model ? `（${res.stats.model}）` : ''}：新增 ${res.stats.new_syntheses || 0} 条高阶综合结论，归档 ${(res.stats.superseded_ids || []).length} 条冗余卡片`,
+          `多卡综合完成${res.stats.model ? `（${res.stats.model}）` : ''}：新增 ${res.stats.new_syntheses || 0} 条高阶综合结论，归档 ${(res.stats.superseded_ids || []).length} 条冗余卡片`,
         );
       } else {
         onShowToast(res.stats.note || `已完成确定性资产汇总（新增 ${res.stats.created} 张）`);
       }
     } catch (err: any) {
-      onShowToast(err.message || '智能提炼失败');
+      onShowToast(err.message || '多卡综合失败');
     } finally {
       setDistilling(false);
     }
@@ -1124,7 +1124,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                 title="结合隐私护盾调用大模型对跨会话卡片做高阶综合与冗余归档"
               >
                 {distilling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FlaskConical className="h-3.5 w-3.5" />}
-                <span>智能提炼</span>
+                <span>多卡综合</span>
               </button>
               {renderProjectMoreMenu()}
             </div>
@@ -1155,7 +1155,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
               className="dl-btn dl-btn-primary dl-btn-sm"
             >
               {distilling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FlaskConical className="h-3.5 w-3.5" />}
-              <span>智能提炼</span>
+              <span>多卡综合</span>
             </button>
             {renderProjectMoreMenu()}
           </div>
@@ -2097,7 +2097,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                 }
                 description={
                   knowledgeFilter === 'candidate'
-                    ? '运行脚本计算、图件解析、头脑风暴或智能提炼后，新抽取的候选结论会出现在这里等待人工确认或驳回。'
+                    ? '运行脚本计算、图件解析、头脑风暴或多卡综合后，新抽取的候选结论会出现在这里等待人工确认或驳回。'
                     : knowledgeFilter === 'rejected'
                       ? '被人工驳回的候选结论会留存审计记录，不会再被自动重新采集复活或注入下一轮提示词。'
                       : '可通过「更多 → 汇总项目资产」汇集记录，或在核验后手动记录知识卡片。'

@@ -1179,20 +1179,36 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
   const [savedRunsLoading, setSavedRunsLoading] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [selectedRunId, setSelectedRunId] = useState('');
+  const savedRunsSeqRef = useRef(0);
+  const savedRunsAbortRef = useRef<AbortController | null>(null);
+  const loadRunSeqRef = useRef(0);
+  const loadRunAbortRef = useRef<AbortController | null>(null);
 
   const refreshSavedRuns = useCallback(async () => {
+    savedRunsAbortRef.current?.abort();
+    const controller = new AbortController();
+    savedRunsAbortRef.current = controller;
+    const seq = ++savedRunsSeqRef.current;
     setSavedRunsLoading(true);
     try {
-      const res = await listAnalysisRuns(projectId, { limit: 30 });
+      const res = await listAnalysisRuns(projectId, { limit: 30, signal: controller.signal });
+      if (controller.signal.aborted || savedRunsSeqRef.current !== seq) return;
       setSavedRunsAvailable(res.available);
       setSavedRuns(res.runs);
     } finally {
-      setSavedRunsLoading(false);
+      if (!controller.signal.aborted && savedRunsSeqRef.current === seq) {
+        setSavedRunsLoading(false);
+      }
     }
   }, [projectId]);
 
   useEffect(() => {
     void refreshSavedRuns();
+    return () => {
+      savedRunsAbortRef.current?.abort();
+      savedRunsSeqRef.current += 1;
+      setSavedRunsLoading(false);
+    };
   }, [refreshSavedRuns]);
 
   const handleCopy = useCallback(async (key: string, value: string) => {
@@ -1641,7 +1657,30 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
   const [saveSuccess, setSaveSuccess] = useState<{ paperId: string; label: string; latex?: string; path?: string } | null>(null);
 
   useEffect(() => {
-    if (!targetPaperId && papers.length > 0) {
+    loadRunAbortRef.current?.abort();
+    loadRunSeqRef.current += 1;
+    setLastAnalysisRunId(null);
+    setSelectedRunId('');
+    setStatResult(null);
+    setLastStatParsed(null);
+    setStatError(null);
+    setFitResult(null);
+    setLastFitInput(null);
+    setFitError(null);
+    setFigResult(null);
+    setFigError(null);
+    setSaveSuccess(null);
+    setSavedRuns([]);
+    setSavedRunsAvailable(false);
+    setTargetPaperId('');
+  }, [projectId]);
+
+  useEffect(() => {
+    if (papers.length === 0) {
+      if (targetPaperId) setTargetPaperId('');
+      return;
+    }
+    if (!targetPaperId || !papers.some((p) => p.id === targetPaperId)) {
       setTargetPaperId(papers[0].id);
     }
   }, [papers, targetPaperId]);
@@ -1727,10 +1766,19 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
 
   const handleLoadSavedRun = useCallback(
     async (runId: string) => {
+      loadRunAbortRef.current?.abort();
       setSelectedRunId(runId);
-      if (!runId) return;
+      if (!runId) {
+        loadRunSeqRef.current += 1;
+        return;
+      }
+      const controller = new AbortController();
+      loadRunAbortRef.current = controller;
+      const seq = ++loadRunSeqRef.current;
+      const targetProjectId = projectId;
       const local = savedRuns.find((r) => r.id === runId) || null;
-      const fetched = await getAnalysisRun(projectId, runId);
+      const fetched = await getAnalysisRun(targetProjectId, runId, { signal: controller.signal });
+      if (controller.signal.aborted || loadRunSeqRef.current !== seq) return;
       const record = fetched.run || local;
       if (!record) {
         onNotify?.('未找到对应的已保存分析记录');
@@ -1741,6 +1789,11 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
 
       const inputData = record.data || record.inputs || {};
       const opts = record.options || {};
+      const rawGroupNames = Array.isArray(opts.group_names)
+        ? opts.group_names.map((n) => String(n || '').trim())
+        : Array.isArray(inputData.group_names)
+          ? inputData.group_names.map((n) => String(n || '').trim())
+          : [];
       const resultObj = record.result ? { ...record.result } : null;
       if (resultObj && record.reproduce_python && !resultObj.reproduce_python) {
         resultObj.reproduce_python = record.reproduce_python;
@@ -1785,9 +1838,16 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
         if (Array.isArray(inputData.b)) {
           const bVals = inputData.b.map(Number).filter(Number.isFinite);
           setGroupBInput(bVals.join(', '));
+          const isPaired = nextTest === 'ttest_paired' || nextTest === 'wilcoxon_signed_rank';
+          const defaultLabelA = isPaired ? 'Before' : 'Group A';
+          const defaultLabelB = isPaired ? 'After' : 'Group B';
+          const labelA = rawGroupNames[0] || defaultLabelA;
+          const labelB = rawGroupNames[1] || defaultLabelB;
+          setGroupALabel(labelA);
+          setGroupBLabel(labelB);
           nextParsed.groups = [
-            { label: groupALabel || 'Group A', values: aVals },
-            { label: groupBLabel || 'Group B', values: bVals },
+            { label: labelA, values: aVals },
+            { label: labelB, values: bVals },
           ];
         } else {
           const mu = typeof inputData.mu === 'number' ? inputData.mu : typeof opts.mu === 'number' ? opts.mu : Number(oneSampleMu);
@@ -1795,13 +1855,16 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
             setOneSampleMu(String(mu));
             nextParsed.mu = mu;
           }
-          nextParsed.groups = [{ label: groupALabel || 'Sample', values: aVals }];
+          const labelA = rawGroupNames[0] || 'Sample';
+          setGroupALabel(labelA);
+          setGroupBLabel('Group B');
+          nextParsed.groups = [{ label: labelA, values: aVals }];
         }
       } else if (Array.isArray(inputData.groups)) {
         const rawGroups = inputData.groups as unknown[];
         const built = rawGroups.map((g, idx) => {
           const vals = Array.isArray(g) ? g.map(Number).filter(Number.isFinite) : [];
-          return { label: `G${idx + 1}`, values: vals };
+          return { label: rawGroupNames[idx] || `G${idx + 1}`, values: vals };
         });
         setMultiGroups(built.map((g) => ({ label: g.label, values: g.values.join(', ') })));
         nextParsed.groups = built;
@@ -1823,6 +1886,8 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
       } else if (Array.isArray(inputData.x) && Array.isArray(inputData.y)) {
         const xs = inputData.x.map(Number);
         const ys = inputData.y.map(Number);
+        setGroupALabel(rawGroupNames[0] || 'X');
+        setGroupBLabel(rawGroupNames[1] || 'Y');
         setGroupAInput(xs.join(', '));
         setGroupBInput(ys.join(', '));
         nextParsed.x = xs;
@@ -1839,7 +1904,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
       setActiveTab('stats');
       onNotify?.(`已载入统计记录：${record.dataset_label || matchedOpt?.label || rawTest}`);
     },
-    [savedRuns, projectId, onNotify, spectrumKind, testType, groupALabel, groupBLabel, oneSampleMu],
+    [savedRuns, projectId, onNotify, spectrumKind, testType, oneSampleMu],
   );
 
   // Seamless cross-tab handoff: Statistics -> Figure Studio (STRICTLY NO demo fallback!)
@@ -2229,7 +2294,9 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
       aria-label="统计检验、表征拟合与期刊出图工作台"
     >
       {/* Top Instrument Bar */}
-      <header
+      <div
+        role="region"
+        aria-label="统计分析与期刊出图工作台导航"
         className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b"
         style={{
           backgroundColor: 'var(--dl-sidebar-card)',
@@ -2268,7 +2335,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
             { value: 'figure', label: '期刊矢量出图', icon: <ImageIcon className="h-3.5 w-3.5" /> },
           ]}
         />
-      </header>
+      </div>
 
       {/* Compact Saved Analysis Runs Strip (gracefully degrades when backend endpoint is not yet enabled) */}
       <div
@@ -2352,7 +2419,11 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
               当前项目暂无已保存的统计/拟合记录；运行检验或拟合后会自动归档。
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto">
+            <div
+              className={`grid grid-cols-1 gap-1.5 max-h-40 overflow-y-auto ${
+                savedRuns.length <= 4 ? 'sm:grid-cols-2' : 'md:grid-cols-2 lg:grid-cols-3'
+              }`}
+            >
               {savedRuns.map((run) => (
                 <button
                   key={run.id}
@@ -3787,7 +3858,7 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
                       }}
                     />
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 gap-2">
                     <div className="space-y-1">
                       <label htmlFor="sf-xlabel" className="block text-[12px]" style={{ color: 'var(--dl-text-secondary)' }}>
                         X 轴标签

@@ -39,6 +39,27 @@ export interface StaleLineageEdge {
 
 export type QualityGateStatus = 'pass' | 'warn' | 'block' | 'info';
 
+export interface QualityGateIssueItem {
+  bib_key?: string;
+  ref?: string;
+  crystal_id?: string;
+  title?: string;
+  status?: string;
+  reason?: string;
+  field?: string;
+  leak_type?: string;
+  preview?: string;
+  missing_fields?: string[];
+  completeness?: string;
+  source_label?: string;
+  target_label?: string;
+  edge_id?: string;
+  line_no?: number;
+  lines?: number[];
+  verification_invalidated?: boolean;
+  verification_invalidated_reason?: string;
+}
+
 export interface QualityGateCheckItem {
   id: string;
   category?: string;
@@ -48,6 +69,7 @@ export interface QualityGateCheckItem {
   suggestion?: string;
   count?: number;
   line_numbers?: number[];
+  items?: QualityGateIssueItem[];
   blocking?: boolean;
 }
 

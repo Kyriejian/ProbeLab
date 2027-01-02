@@ -102,7 +102,7 @@ function matchBlockText(blockText: string, quote?: string): BlockMatchResult {
     };
   }
 
-  // 2) Case-insensitive / whitespace-normalized match
+  // 2) Case-insensitive / whitespace-normalized match (including cross-block spans)
   const normText = normalizeForMatch(text);
   const normNeedle = normalizeForMatch(needle);
   if (normNeedle.length >= 6 && normText.includes(normNeedle)) {
@@ -118,6 +118,9 @@ function matchBlockText(blockText: string, quote?: string): BlockMatchResult {
         ],
       };
     }
+    return { mode: 'normalized', segments: [{ text, hit: true }] };
+  }
+  if (normText.length >= 16 && normNeedle.includes(normText)) {
     return { mode: 'normalized', segments: [{ text, hit: true }] };
   }
 
@@ -186,6 +189,10 @@ export const EvidencePeekDrawer: React.FC<EvidencePeekDrawerProps> = ({
   };
 
   useEffect(() => {
+    setTotalPages(undefined);
+  }, [target.paperId]);
+
+  useEffect(() => {
     setCurrentPage(target.pageNumber && target.pageNumber > 0 ? Math.floor(target.pageNumber) : 1);
     setSavedBlockIds({});
   }, [target.paperId, target.pageNumber]);
@@ -220,6 +227,11 @@ export const EvidencePeekDrawer: React.FC<EvidencePeekDrawerProps> = ({
     void getPdfPageLayout(projectId, target.paperId, currentPage)
       .then((res) => {
         if (disposed) return;
+        if (res.available) {
+          setTotalPages(res.total_pages);
+        } else {
+          setTotalPages(undefined);
+        }
         if (res.available && res.blocks.length > 0) {
           const sorted = [...res.blocks].sort((a, b) => {
             const colDiff = (a.column ?? 0) - (b.column ?? 0);
@@ -227,7 +239,6 @@ export const EvidencePeekDrawer: React.FC<EvidencePeekDrawerProps> = ({
             return (a.order ?? 0) - (b.order ?? 0);
           });
           setLayoutBlocks(sorted);
-          setTotalPages(res.total_pages);
           setLayoutSource('layout_engine');
         } else {
           setLayoutBlocks([]);
@@ -337,7 +348,7 @@ export const EvidencePeekDrawer: React.FC<EvidencePeekDrawerProps> = ({
   const asideClass =
     variant === 'overlay'
       ? 'dl-floating-pane fixed inset-y-0 right-0 z-50 w-full max-w-[min(460px,96vw)] h-full shrink-0 flex flex-col border-l overflow-hidden dl-slide-right'
-      : 'dl-floating-pane fixed inset-y-0 right-0 z-40 w-full max-w-[92vw] md:static md:inset-auto md:z-auto md:max-w-none h-full shrink-0 flex flex-col border-l overflow-hidden dl-slide-right';
+      : 'dl-floating-pane fixed inset-y-0 right-0 z-40 w-full max-w-[92vw] md:static md:inset-auto md:z-auto md:w-[min(420px,36vw)] md:max-w-none h-full shrink-0 flex flex-col border-l overflow-hidden dl-slide-right';
 
   return (
     <>
@@ -350,7 +361,6 @@ export const EvidencePeekDrawer: React.FC<EvidencePeekDrawerProps> = ({
         data-testid="library-source-drawer"
         aria-label="原文页码溯源阅读器"
         className={asideClass}
-        style={variant === 'split' ? { width: 'min(420px, 36vw)' } : undefined}
       >
         {/* Top bar (avoids landmark heading element to preserve single-header rule) */}
         <div

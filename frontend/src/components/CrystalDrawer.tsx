@@ -158,7 +158,7 @@ export interface CrystalDrawerProps {
   initialQuery?: string;
   initialCrystalId?: string | null;
   onClose?: () => void;
-  onInsert?: (text: string, crystal?: ResearchCrystal) => void;
+  onInsert?: (text: string, crystal?: ResearchCrystal) => void | boolean | Promise<void | boolean>;
 }
 
 export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
@@ -517,10 +517,11 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
     }
   };
 
-  const handleInsert = (item: ResearchCrystal) => {
+  const handleInsert = async (item: ResearchCrystal) => {
     const mention = formatCrystalMention(item);
     if (onInsert) {
-      onInsert(mention, item);
+      const inserted = await onInsert(mention, item);
+      if (inserted === false) return;
     } else {
       window.dispatchEvent(
         new CustomEvent('probelab:insert-crystal', { detail: { text: mention, crystal: item } }),
@@ -566,7 +567,9 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
         }}
       >
         {/* Header */}
-        <header
+        <div
+          role="region"
+          aria-label="结晶区抽屉顶栏"
           className="flex items-center justify-between gap-3 border-b px-5 py-3.5 shrink-0"
           style={{ borderColor: 'var(--dl-border)', backgroundColor: 'var(--dl-card)' }}
         >
@@ -613,7 +616,7 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
               onClick={handleClose}
             />
           </div>
-        </header>
+        </div>
 
         {/* Filters */}
         <div
@@ -1190,7 +1193,7 @@ export const CrystalDrawer: React.FC<CrystalDrawerProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => handleInsert(item)}
+                      onClick={() => void handleInsert(item)}
                       className="dl-btn dl-btn-sm dl-btn-outline"
                     >
                       插入对话
