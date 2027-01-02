@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import time
@@ -10,6 +11,9 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Awaitable, Callable
 
 import httpx
+
+logger = logging.getLogger(__name__)
+_NO_STREAM_OPTIONS_URLS: set[str] = set()
 
 from ..config import ChatModelConfig, PrivacyConfig, load_config, normalize_base_url
 from .privacy import (
@@ -38,6 +42,7 @@ class LLMResponse:
     usage: dict[str, Any] = field(default_factory=dict)
     finish_reason: str = "stop"
     privacy_report: dict[str, Any] = field(default_factory=dict)
+    usage_log_error: str = ""
 
 
 class ProviderBusy(ValueError):
@@ -329,6 +334,7 @@ async def complete_chat(
     usage_purpose: str = "chat",
     usage_conversation_id: str = "",
     usage_project_id: str = "default",
+    usage_job_id: str = "",
     response_format: dict[str, Any] | None = None,
 ) -> LLMResponse:
     t0 = time.monotonic()
@@ -337,6 +343,17 @@ async def complete_chat(
         raise ValueError("尚未配置外部模型 API Key，请点击侧边栏「设置 → 对话大模型 / 多模型池」填写后重试。")
     privacy = privacy_override or load_config().privacy
     check_endpoint_allowed(cfg.base_url, privacy, cfg.model)
+    try:
+        from . import infra
+
+        budget_info = infra.check_project_budget(usage_project_id)
+    except Exception as exc:
+        logger.warning("Failed to inspect project LLM budget before request: %s", exc)
+        budget_info = {"hard_exceeded": False}
+    if budget_info.get("hard_exceeded"):
+        raise infra.BudgetExceededError(
+            f"项目 {usage_project_id} 估算模型开销（${budget_info['spent_usd']:.4f}）已超过硬预算上限（${budget_info['hard_usd']:.4f}）。"
+        )
     safe_messages, p_session = sanitize_messages(messages, privacy, cfg.base_url, cfg.model)
     p_headers = extra_privacy_headers(privacy)
 
@@ -412,10 +429,45 @@ async def complete_chat(
             latency_ms=int((time.monotonic() - t0) * 1000),
             masked_count=p_session.total_masked,
             is_local=local,
+            job_id=usage_job_id,
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to record LLM usage ledger: %s", exc, exc_info=True)
+        res.usage_log_error = f"{type(exc).__name__}: {exc}"
     return res
+
+
+def _normalize_openai_usage(usage: dict[str, Any] | None) -> dict[str, Any]:
+    out = dict(usage or {})
+    pt_details = out.get("prompt_tokens_details")
+    if isinstance(pt_details, dict) and out.get("cached_tokens") is None:
+        if pt_details.get("cached_tokens") is not None:
+            out["cached_tokens"] = int(pt_details.get("cached_tokens") or 0)
+    if out.get("cached_tokens") is None and out.get("prompt_cache_hit_tokens") is not None:
+        out["cached_tokens"] = int(out.get("prompt_cache_hit_tokens") or 0)
+    ct_details = out.get("completion_tokens_details")
+    if isinstance(ct_details, dict) and out.get("reasoning_tokens") is None:
+        if ct_details.get("reasoning_tokens") is not None:
+            out["reasoning_tokens"] = int(ct_details.get("reasoning_tokens") or 0)
+    return out
+
+
+def _is_stream_options_unsupported(status: int, err_body: str) -> bool:
+    if status not in {400, 422}:
+        return False
+    low = (err_body or "").lower()
+    if "stream_options" in low or "include_usage" in low:
+        return True
+    return any(
+        marker in low
+        for marker in (
+            "extra inputs are not permitted",
+            "unknown field",
+            "unknown parameter",
+            "unrecognized request argument",
+            "additional properties are not allowed",
+        )
+    )
 
 
 async def _complete_openai(
@@ -431,6 +483,7 @@ async def _complete_openai(
     response_format: dict[str, Any] | None = None,
 ) -> LLMResponse:
     url = _openai_endpoint(cfg.base_url, "/v1/chat/completions")
+    norm_base = normalize_base_url(cfg.base_url).casefold()
     headers = {
         "Content-Type": "application/json",
     }
@@ -449,7 +502,7 @@ async def _complete_openai(
     }
     if no_store:
         body["store"] = False
-    if stream and is_local_url(cfg.base_url):
+    if stream and norm_base not in _NO_STREAM_OPTIONS_URLS:
         body["stream_options"] = {"include_usage": True}
     if response_format:
         body["response_format"] = response_format
@@ -464,99 +517,114 @@ async def _complete_openai(
     usage: dict[str, Any] = {}
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(240.0, connect=30.0), follow_redirects=True) as client:
-        async with client.stream("POST", url, headers=headers, json=body) as resp:
-            retry_after = resp.headers.get("retry-after", "")
-            if resp.status_code >= 400:
-                err_body = (await resp.aread()).decode("utf-8", errors="replace")
-                _check_status(resp.status_code, err_body, cfg.api_key, retry_after)
-            content_type = resp.headers.get("content-type", "")
-            if "text/event-stream" not in content_type.lower():
-                raw = json.loads((await resp.aread()).decode("utf-8", errors="replace"))
-                choice = _openai_choice(raw, retry_after)
-                msg = choice.get("message") or choice.get("delta") or {}
-                raw_text = msg.get("content") or ""
-                raw_reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
-                cleaned, inline_think = _extract_think_tags(raw_text)
-                full_reasoning = "\n\n".join(x for x in (raw_reasoning, inline_think) if x)
-                if full_reasoning and on_reasoning_delta:
-                    await on_reasoning_delta(full_reasoning)
-                if cleaned and on_text_delta:
-                    await on_text_delta(cleaned)
-                calls: list[ToolCallItem] = []
-                for tc in msg.get("tool_calls") or []:
-                    fn = tc.get("function") or {}
+        for attempt in range(2):
+            async with client.stream("POST", url, headers=headers, json=body) as resp:
+                retry_after = resp.headers.get("retry-after", "")
+                if resp.status_code >= 400:
+                    err_body = (await resp.aread()).decode("utf-8", errors="replace")
+                    if (
+                        attempt == 0
+                        and "stream_options" in body
+                        and _is_stream_options_unsupported(resp.status_code, err_body)
+                    ):
+                        _NO_STREAM_OPTIONS_URLS.add(norm_base)
+                        body.pop("stream_options", None)
+                        logger.warning(
+                            "Endpoint %s rejected stream_options (HTTP %s); cached fallback and retrying without stream_options.",
+                            norm_base,
+                            resp.status_code,
+                        )
+                        continue
+                    _check_status(resp.status_code, err_body, cfg.api_key, retry_after)
+                content_type = resp.headers.get("content-type", "")
+                if "text/event-stream" not in content_type.lower():
+                    raw = json.loads((await resp.aread()).decode("utf-8", errors="replace"))
+                    choice = _openai_choice(raw, retry_after)
+                    msg = choice.get("message") or choice.get("delta") or {}
+                    raw_text = msg.get("content") or ""
+                    raw_reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
+                    cleaned, inline_think = _extract_think_tags(raw_text)
+                    full_reasoning = "\n\n".join(x for x in (raw_reasoning, inline_think) if x)
+                    if full_reasoning and on_reasoning_delta:
+                        await on_reasoning_delta(full_reasoning)
+                    if cleaned and on_text_delta:
+                        await on_text_delta(cleaned)
+                    calls: list[ToolCallItem] = []
+                    for tc in msg.get("tool_calls") or []:
+                        fn = tc.get("function") or {}
+                        try:
+                            args = json.loads(fn.get("arguments") or "{}")
+                        except Exception:
+                            args = {"raw": fn.get("arguments") or ""}
+                        calls.append(ToolCallItem(id=str(tc.get("id") or ""), name=str(fn.get("name") or ""), arguments=args))
+                    if not calls and tools:
+                        cleaned, calls = _extract_inline_tool_calls(cleaned, tools)
+                    return LLMResponse(
+                        text=cleaned,
+                        reasoning=full_reasoning,
+                        tool_calls=calls,
+                        usage=_normalize_openai_usage(raw.get("usage")),
+                        finish_reason=str(choice.get("finish_reason") or "stop"),
+                    )
+
+                think_parser = StreamingThinkParser()
+                async for line in resp.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
                     try:
-                        args = json.loads(fn.get("arguments") or "{}")
+                        chunk = json.loads(data_str)
                     except Exception:
-                        args = {"raw": fn.get("arguments") or ""}
-                    calls.append(ToolCallItem(id=str(tc.get("id") or ""), name=str(fn.get("name") or ""), arguments=args))
-                if not calls and tools:
-                    cleaned, calls = _extract_inline_tool_calls(cleaned, tools)
-                return LLMResponse(
-                    text=cleaned,
-                    reasoning=full_reasoning,
-                    tool_calls=calls,
-                    usage=raw.get("usage") or {},
-                    finish_reason=str(choice.get("finish_reason") or "stop"),
-                )
-
-            think_parser = StreamingThinkParser()
-            async for line in resp.aiter_lines():
-                if not line or not line.startswith("data:"):
-                    continue
-                data_str = line[5:].strip()
-                if data_str == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(data_str)
-                except Exception:
-                    continue
-                c0 = _openai_choice(chunk, retry_after)
-                if isinstance(chunk.get("usage"), dict):
-                    usage = chunk["usage"]
-                if not c0:
-                    continue
-                if c0.get("finish_reason"):
-                    finish_reason = str(c0["finish_reason"])
-                delta = c0.get("delta") or {}
-                if not delta and not text_chunks and not tool_map:
-                    delta = c0.get("message") or {}
-                r_delta = delta.get("reasoning_content") or delta.get("reasoning") or ""
-                if r_delta:
-                    reasoning_chunks.append(str(r_delta))
-                    if on_reasoning_delta:
-                        await on_reasoning_delta(str(r_delta))
-                t_delta = delta.get("content") or ""
-                if t_delta:
-                    clean_t, inline_r = think_parser.feed(str(t_delta))
-                    if inline_r:
-                        reasoning_chunks.append(inline_r)
+                        continue
+                    c0 = _openai_choice(chunk, retry_after)
+                    if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
+                        usage = _normalize_openai_usage(chunk["usage"])
+                    if not c0:
+                        continue
+                    if c0.get("finish_reason"):
+                        finish_reason = str(c0["finish_reason"])
+                    delta = c0.get("delta") or {}
+                    if not delta and not text_chunks and not tool_map:
+                        delta = c0.get("message") or {}
+                    r_delta = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                    if r_delta:
+                        reasoning_chunks.append(str(r_delta))
                         if on_reasoning_delta:
-                            await on_reasoning_delta(inline_r)
-                    if clean_t:
-                        text_chunks.append(clean_t)
-                        if on_text_delta:
-                            await on_text_delta(clean_t)
-                for position, tc in enumerate(delta.get("tool_calls") or []):
-                    idx = int(tc.get("index", position))
-                    entry = tool_map.setdefault(idx, {"id": "", "name": "", "arguments": ""})
-                    if tc.get("id"):
-                        entry["id"] = str(tc["id"])
-                    fn = tc.get("function") or {}
-                    if fn.get("name"):
-                        entry["name"] += str(fn["name"])
-                    if fn.get("arguments"):
-                        entry["arguments"] += str(fn["arguments"])
+                            await on_reasoning_delta(str(r_delta))
+                    t_delta = delta.get("content") or ""
+                    if t_delta:
+                        clean_t, inline_r = think_parser.feed(str(t_delta))
+                        if inline_r:
+                            reasoning_chunks.append(inline_r)
+                            if on_reasoning_delta:
+                                await on_reasoning_delta(inline_r)
+                        if clean_t:
+                            text_chunks.append(clean_t)
+                            if on_text_delta:
+                                await on_text_delta(clean_t)
+                    for position, tc in enumerate(delta.get("tool_calls") or []):
+                        idx = int(tc.get("index", position))
+                        entry = tool_map.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                        if tc.get("id"):
+                            entry["id"] = str(tc["id"])
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            entry["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            entry["arguments"] += str(fn["arguments"])
 
-            tail_t, tail_r = think_parser.flush()
-            if tail_r:
-                reasoning_chunks.append(tail_r)
-                if on_reasoning_delta:
-                    await on_reasoning_delta(tail_r)
-            if tail_t:
-                text_chunks.append(tail_t)
-                if on_text_delta:
-                    await on_text_delta(tail_t)
+                tail_t, tail_r = think_parser.flush()
+                if tail_r:
+                    reasoning_chunks.append(tail_r)
+                    if on_reasoning_delta:
+                        await on_reasoning_delta(tail_r)
+                if tail_t:
+                    text_chunks.append(tail_t)
+                    if on_text_delta:
+                        await on_text_delta(tail_t)
+                break
 
     cleaned_text = "".join(text_chunks).strip()
     full_reasoning = "".join(reasoning_chunks).strip()
@@ -589,11 +657,19 @@ async def _complete_openai(
 
 def _normalize_anthropic_usage(usage: dict[str, Any]) -> dict[str, Any]:
     out = dict(usage or {})
-    if "prompt_tokens" not in out and isinstance(out.get("input_tokens"), int):
-        out["prompt_tokens"] = out["input_tokens"]
-    if "completion_tokens" not in out and isinstance(out.get("output_tokens"), int):
-        out["completion_tokens"] = out["output_tokens"]
-    if "total_tokens" not in out and isinstance(out.get("prompt_tokens"), int) and isinstance(out.get("completion_tokens"), int):
+    if out.get("prompt_tokens") is None and out.get("input_tokens") is not None:
+        out["prompt_tokens"] = int(out["input_tokens"])
+    if out.get("completion_tokens") is None and out.get("output_tokens") is not None:
+        out["completion_tokens"] = int(out["output_tokens"])
+    cache_read = int(out.get("cache_read_input_tokens") or 0)
+    cache_create = int(out.get("cache_creation_input_tokens") or 0)
+    if out.get("cached_tokens") is None and (cache_read or cache_create):
+        out["cached_tokens"] = cache_read + cache_create
+    if (
+        out.get("total_tokens") is None
+        and isinstance(out.get("prompt_tokens"), int)
+        and isinstance(out.get("completion_tokens"), int)
+    ):
         out["total_tokens"] = out["prompt_tokens"] + out["completion_tokens"]
     return out
 
@@ -802,7 +878,9 @@ async def _complete_anthropic(
                 if etype == "message_start":
                     msg_obj = payload.get("message")
                     if isinstance(msg_obj, dict) and isinstance(msg_obj.get("usage"), dict):
-                        usage.update(msg_obj["usage"])
+                        for uk, uv in msg_obj["usage"].items():
+                            if uv is not None and (uk not in usage or uv):
+                                usage[uk] = uv
                 elif etype == "content_block_start":
                     idx = int(payload.get("index", len(stream_blocks)))
                     cb = payload.get("content_block") if isinstance(payload.get("content_block"), dict) else {}
@@ -863,7 +941,9 @@ async def _complete_anthropic(
                     if delta.get("stop_reason"):
                         stop_reason = str(delta["stop_reason"])
                     if isinstance(payload.get("usage"), dict):
-                        usage.update(payload["usage"])
+                        for uk, uv in payload["usage"].items():
+                            if uv is not None and (uk not in usage or uv):
+                                usage[uk] = uv
                 elif etype == "message_stop":
                     break
 

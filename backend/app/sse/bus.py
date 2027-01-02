@@ -113,10 +113,28 @@ class EventBus:
             return False
         if not state.cancel_event.is_set():
             state.cancel_event.set()
-            if state.task:
-                # Give a newly created task its first turn to install its cleanup handler.
-                asyncio.get_running_loop().call_soon(state.task.cancel)
+            if state.task and not state.task.done():
+                try:
+                    task_loop = state.task.get_loop()
+                    try:
+                        running_loop = asyncio.get_running_loop()
+                    except RuntimeError:
+                        running_loop = None
+                    if running_loop is task_loop:
+                        running_loop.call_soon(state.task.cancel)
+                    elif not task_loop.is_closed():
+                        task_loop.call_soon_threadsafe(state.task.cancel)
+                except Exception:
+                    pass
         return True
+
+    def cancel_all_runs(self) -> int:
+        """Signal cooperative cancellation on every active SSE run; returns count signalled."""
+        cancelled = 0
+        for cid in list(self._runs.keys()):
+            if self.cancel_run(cid):
+                cancelled += 1
+        return cancelled
 
     def upsert_part(self, conversation_id: str, part: dict[str, Any]) -> None:
         state = self._runs.get(conversation_id)

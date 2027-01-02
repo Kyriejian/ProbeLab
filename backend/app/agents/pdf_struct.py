@@ -1035,8 +1035,91 @@ def _extract_quantitative_claims(page_number: int, text: str) -> list[dict[str, 
     return claims
 
 
+def _clamp01(value: float) -> float:
+    """Clamp a coordinate ratio strictly into [0.0, 1.0]."""
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(num):
+        return 0.0
+    return round(max(0.0, min(1.0, num)), 4)
+
+
+def _build_page_blocks(
+    page_number: int,
+    annotated_lines: list[dict[str, Any]],
+    page_width: float,
+    page_height: float,
+    median_fs: float,
+) -> list[dict[str, Any]]:
+    """Group reading-order lines into layout blocks with normalized top-left bboxes [0, 1]."""
+    if not annotated_lines:
+        return []
+    safe_pw = max(1.0, float(page_width or 612.0))
+    safe_ph = max(1.0, float(page_height or 792.0))
+    groups: list[list[dict[str, Any]]] = []
+    cur: list[dict[str, Any]] = []
+    cur_chars = 0
+
+    for item in annotated_lines:
+        ln = item["line"]
+        txt = str(ln.get("text") or "").strip()
+        if not txt:
+            continue
+        if not cur:
+            cur = [item]
+            cur_chars = len(txt)
+            continue
+        prev_item = cur[-1]
+        prev_ln = prev_item["line"]
+        same_col = ln.get("column") == prev_ln.get("column")
+        same_sec = item["section"] == prev_item["section"]
+        neither_heading = (not item["is_heading"]) and (not prev_item["is_heading"])
+        fs_ref = max(4.0, float(ln.get("font_size") or median_fs), float(prev_ln.get("font_size") or median_fs))
+        dy = float(ln["y_top"]) - float(prev_ln["y_top"])
+        same_para_gap = -2.0 <= dy <= max(22.0, 2.3 * fs_ref)
+        under_budget = len(cur) < 12 and (cur_chars + len(txt)) <= 900
+        if same_col and same_sec and neither_heading and same_para_gap and under_budget:
+            cur.append(item)
+            cur_chars += len(txt) + 1
+        else:
+            groups.append(cur)
+            cur = [item]
+            cur_chars = len(txt)
+    if cur:
+        groups.append(cur)
+
+    blocks: list[dict[str, Any]] = []
+    for grp in groups:
+        grp_lines = [g["line"] for g in grp]
+        block_text = _compose_lines_text(grp_lines).strip()
+        if not block_text:
+            continue
+        x0_pt = min(float(g["x0"]) for g in grp_lines)
+        x1_pt = max(float(g["x1"]) for g in grp_lines)
+        y0_pt = min(float(g["y_top"]) - 0.85 * max(4.0, float(g.get("font_size") or median_fs)) for g in grp_lines)
+        y1_pt = max(float(g["y_top"]) + 0.25 * max(4.0, float(g.get("font_size") or median_fs)) for g in grp_lines)
+        nx0 = _clamp01(x0_pt / safe_pw)
+        ny0 = _clamp01(y0_pt / safe_ph)
+        nx1 = max(nx0, _clamp01(x1_pt / safe_pw))
+        ny1 = max(ny0, _clamp01(y1_pt / safe_ph))
+        blocks.append(
+            {
+                "block_id": f"p{page_number}_b{len(blocks) + 1}",
+                "page_number": page_number,
+                "column": str(grp_lines[0].get("column") or "single"),
+                "section": str(grp[0]["section"] or ""),
+                "text": block_text,
+                "bbox": [nx0, ny0, nx1, ny1],
+            }
+        )
+    return blocks
+
+
 def parse_pdf_structured(
     pdf_path_or_bytes: str | Path | bytes | bytearray | io.BytesIO,
+    include_blocks: bool = True,
 ) -> dict[str, Any]:
     """Parse a PDF into layout-aware reading order, sections, tables, figures, and quantitative claims.
 
@@ -1096,6 +1179,7 @@ def parse_pdf_structured(
         # Build sections incrementally across pages in reading order
         page_first_section = current_section["title"] if current_section else ""
         page_has_new_section = False
+        annotated_lines: list[dict[str, Any]] = []
         for ln in ordered_lines:
             heading = _match_section_heading(ln, median_fs)
             if heading is not None:
@@ -1113,6 +1197,7 @@ def parse_pdf_structured(
                 if not page_has_new_section:
                     page_first_section = title
                     page_has_new_section = True
+                annotated_lines.append({"line": ln, "section": title, "is_heading": True})
             else:
                 line_text = str(ln["text"]).strip()
                 if not line_text:
@@ -1134,20 +1219,32 @@ def parse_pdf_structured(
                         if current_section["text"]
                         else line_text
                     )
+                annotated_lines.append(
+                    {
+                        "line": ln,
+                        "section": current_section["title"] if current_section else "",
+                        "is_heading": False,
+                    }
+                )
 
         page_text = _compose_lines_text(ordered_lines)
         p_claims = _extract_quantitative_claims(p_idx, page_text)
         quant_claims_out.extend(p_claims)
 
-        pages_out.append(
-            {
-                "page_number": p_idx,
-                "text": page_text,
-                "is_two_column": is_two_col,
-                "section": page_first_section,
-                "char_count": len(page_text),
-            }
-        )
+        safe_pw = round(max(1.0, float(pw or 612.0)), 2)
+        safe_ph = round(max(1.0, float(ph or 792.0)), 2)
+        page_entry: dict[str, Any] = {
+            "page_number": p_idx,
+            "text": page_text,
+            "is_two_column": is_two_col,
+            "section": page_first_section,
+            "char_count": len(page_text),
+            "page_width": safe_pw,
+            "page_height": safe_ph,
+        }
+        if include_blocks:
+            page_entry["blocks"] = _build_page_blocks(p_idx, annotated_lines, safe_pw, safe_ph, median_fs)
+        pages_out.append(page_entry)
 
     if current_section is not None:
         current_section["text"] = current_section["text"].strip()

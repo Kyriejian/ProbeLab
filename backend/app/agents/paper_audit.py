@@ -14,6 +14,7 @@ from urllib.parse import quote
 import httpx
 
 from ..config import load_config, resolve_model_profile
+from . import citation_io
 from .llm_client import complete_chat
 from .privacy import is_local_url
 
@@ -206,98 +207,8 @@ def _number_matches_ground_truth(raw_tok: str, gt_tokens: set[str], gt_floats: s
 
 
 def parse_bibtex_entries(bib_text: str) -> list[dict[str, Any]]:
-    """Brace-balanced BibTeX parser returning key, type, raw block, and normalized fields."""
-    text = (bib_text or "").strip()
-    if not text:
-        return []
-    entries: list[dict[str, Any]] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        at = text.find("@", i)
-        if at == -1:
-            break
-        m = re.match(r"@([A-Za-z]+)\s*([{(])", text[at:])
-        if not m:
-            i = at + 1
-            continue
-        entry_type = m.group(1).lower()
-        open_ch = m.group(2)
-        close_ch = "}" if open_ch == "{" else ")"
-        start_body = at + m.end()
-        depth = 1
-        j = start_body
-        while j < n and depth > 0:
-            ch = text[j]
-            if ch == open_ch:
-                depth += 1
-            elif ch == close_ch:
-                depth -= 1
-            j += 1
-        raw_block = text[at:j].strip()
-        body = text[start_body : j - 1].strip()
-        i = j
-        if entry_type in {"comment", "preamble", "string"}:
-            continue
-        comma = body.find(",")
-        if comma == -1:
-            continue
-        cite_key = body[:comma].strip()
-        fields_str = body[comma + 1 :]
-        fields: dict[str, str] = {}
-        pos = 0
-        flen = len(fields_str)
-        while pos < flen:
-            fm = re.search(r"([A-Za-z0-9_\-]+)\s*=\s*", fields_str[pos:])
-            if not fm:
-                break
-            fname = fm.group(1).lower()
-            vstart = pos + fm.end()
-            if vstart >= flen:
-                break
-            ch = fields_str[vstart]
-            if ch == "{":
-                d = 1
-                k = vstart + 1
-                while k < flen and d > 0:
-                    if fields_str[k] == "{":
-                        d += 1
-                    elif fields_str[k] == "}":
-                        d -= 1
-                    k += 1
-                val = fields_str[vstart + 1 : k - 1]
-                pos = k
-            elif ch == '"':
-                k = vstart + 1
-                while k < flen:
-                    if fields_str[k] == '"' and fields_str[k - 1] != "\\":
-                        break
-                    k += 1
-                val = fields_str[vstart + 1 : k]
-                pos = k + 1
-            else:
-                k = vstart
-                while k < flen and fields_str[k] not in ",\r\n":
-                    k += 1
-                val = fields_str[vstart:k]
-                pos = k + 1
-            cleaned = re.sub(r"\s+", " ", val.replace("{", "").replace("}", "")).strip()
-            fields[fname] = cleaned
-        entries.append(
-            {
-                "key": cite_key,
-                "entry_type": entry_type,
-                "title": fields.get("title", ""),
-                "author": fields.get("author", ""),
-                "year": fields.get("year", ""),
-                "doi": re.sub(r"^https?://(?:dx\.)?doi\.org/", "", fields.get("doi", "").strip(), flags=re.I),
-                "venue": fields.get("journal") or fields.get("booktitle") or fields.get("publisher") or "",
-                "eprint": fields.get("eprint", ""),
-                "fields": fields,
-                "raw": raw_block,
-            }
-        )
-    return entries
+    """Brace-balanced BibTeX parser delegating to unified ``citation_io``."""
+    return citation_io.parse_bibtex_entries(bib_text)
 
 
 def _title_similarity(a: str, b: str) -> float:
@@ -312,26 +223,7 @@ def _title_similarity(a: str, b: str) -> float:
 
 
 def _format_fixed_bibtex(key: str, entry_type: str, meta: dict[str, Any]) -> str:
-    authors = " and ".join(meta.get("authors") or []) or meta.get("author") or "Unknown"
-    title = meta.get("title") or ""
-    year = str(meta.get("year") or "")
-    venue = meta.get("venue") or ""
-    doi = meta.get("doi") or ""
-    etype = entry_type or ("inproceedings" if "conference" in venue.lower() or "proceedings" in venue.lower() else "article")
-    venue_field = "booktitle" if etype == "inproceedings" else "journal"
-    lines = [
-        f"@{etype}{{{key},",
-        f"  title = {{{{{title}}}}},",
-        f"  author = {{{authors}}},",
-    ]
-    if venue:
-        lines.append(f"  {venue_field} = {{{venue}}},")
-    if year:
-        lines.append(f"  year = {{{year}}},")
-    if doi:
-        lines.append(f"  doi = {{{doi}}},")
-    lines.append("}")
-    return "\n".join(lines)
+    return citation_io.format_fixed_bibtex(key, entry_type, meta)
 
 
 async def _lookup_crossref(
