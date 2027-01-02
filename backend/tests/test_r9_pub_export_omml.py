@@ -630,24 +630,25 @@ def test_08_large_520_paper_archive_roundtrip_consistency_and_500_cap_exposure(r
     assert len(storage.search_paper_chunks(new_pid, "chunk 0001")) >= 1
     assert len(storage.search_paper_chunks(new_pid, "chunk 0520")) >= 1
 
-    # 4) Explicitly expose & verify legacy limit=500 truncation points for Track 9D
-    legacy_capped_1000 = storage.list_project_papers(new_pid, limit=1000)
+    # 4) Verify Track 9D lifted the legacy limit=500 truncation and eliminated quality_gate false warnings
+    full_1000 = storage.list_project_papers(new_pid, limit=1000)
     legacy_default = storage.list_project_papers(new_pid)
-    assert len(legacy_capped_1000) == 500
+    assert len(full_1000) == total_papers
     assert len(legacy_default) == 100
-    capped_keys = {p["bibtex_key"] for p in legacy_capped_1000}
-    assert newest_key in capped_keys
-    assert oldest_key not in capped_keys  # Oldest 20 papers truncated by storage.list_project_papers(limit=500)!
+    assert storage.count_project_papers(new_pid) == total_papers
+    all_keys = {p["bibtex_key"] for p in full_1000}
+    assert newest_key in all_keys
+    assert oldest_key in all_keys
 
     new_papers = storage.list_paper_projects(new_pid)
     assert len(new_papers) == 1
     new_paper_id = new_papers[0]["id"]
 
-    # quality_gate calls storage.list_project_papers(..., limit=500), causing false unmapped warning on oldest_key
+    # quality_gate loads full project library without 500-row cap -> zero false unmapped warning on oldest_key
     qg = quality_gate.run_paper_quality_gate(new_paper_id, project_id=new_pid)
     dangling_chk = next(c for c in qg["checks"] if c["code"] == "dangling_citations")
-    assert dangling_chk["severity"] == "warn"
-    assert any(
+    assert dangling_chk["severity"] == "pass"
+    assert not any(
         it["bib_key"] == oldest_key and it["reason"] == "unmapped_in_project_papers"
         for it in dangling_chk["items"]
     )
@@ -659,5 +660,5 @@ def test_08_large_520_paper_archive_roundtrip_consistency_and_500_cap_exposure(r
     print(
         f"[ARCHIVE-520] zip_bytes={len(zip_bytes)} export_s={export_secs:.3f} "
         f"import_s={import_secs:.3f} db_count={db_count} "
-        f"storage_capped={len(legacy_capped_1000)} manifest_lib_count={gate_res['export_audit_manifest']['library_paper_count']}"
+        f"storage_listed={len(full_1000)} manifest_lib_count={gate_res['export_audit_manifest']['library_paper_count']}"
     )

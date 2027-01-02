@@ -228,6 +228,11 @@ def api_figures_export_png(req: FigureExportPngReq) -> Response:
         dpi = pub_figure._validate_dpi(req.dpi)
         pub_figure._validate_figure_spec(req.spec)
         png_bytes = pub_figure.render_png_preview_bytes(req.spec, dpi=dpi)
+    except (OverflowError, FloatingPointError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"PNG 导出失败：输入数值溢出或超出可渲染浮点范围（{exc}）。",
+        ) from exc
     except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError) as exc:
         raise HTTPException(status_code=400, detail=f"PNG 导出失败：{exc}") from exc
     raw_name = (req.filename or str(req.spec.get("figure_type") or "figure")).strip()

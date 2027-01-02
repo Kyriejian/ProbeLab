@@ -1,20 +1,29 @@
 """SQLite persistence for projects, conversations, messages, image jobs, and custom venues."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import math
+import random
 import re
 import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator, TypeVar
 
 from .config import RUNTIME_DIR, WORKSPACES_DIR, ensure_directories, load_config
 
+logger = logging.getLogger(__name__)
+T = TypeVar("T")
+
 DB_PATH = RUNTIME_DIR / "deeplab.sqlite3"
+SCHEMA_VERSION = "9.0"
+MAX_PROJECT_PAPERS_LIMIT = 10000
+SQLITE_BUSY_TIMEOUT_MS = 15000
 
 
 class SprintCommitConflictError(ValueError):
@@ -45,16 +54,46 @@ def _now() -> float:
     return time.time()
 
 
+def run_with_busy_retry(
+    fn: Callable[[], T],
+    max_retries: int = 8,
+    *,
+    base_delay: float = 0.015,
+    max_delay: float = 0.25,
+) -> T:
+    """Execute ``fn`` with jittered exponential backoff on transient SQLite lock/busy errors."""
+    retries = max(0, int(max_retries))
+    for attempt in range(retries + 1):
+        try:
+            return fn()
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            if ("locked" in msg or "busy" in msg) and attempt < retries:
+                delay = min(max_delay, base_delay * (2 ** attempt))
+                jitter = random.uniform(0.0, delay * 0.35)
+                time.sleep(delay + jitter)
+                continue
+            raise
+    raise RuntimeError("Unreachable SQLite busy-retry loop exit")
+
+
 @contextmanager
 def get_conn() -> Iterator[sqlite3.Connection]:
     ensure_directories()
     conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA foreign_keys=ON;")
     try:
+        conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS};")
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
         yield conn
         conn.commit()
+    except BaseException:
+        try:
+            conn.rollback()
+        except sqlite3.Error as rb_exc:
+            logger.debug("SQLite rollback skipped after connection error: %s", rb_exc)
+        raise
     finally:
         conn.close()
 
@@ -645,6 +684,12 @@ def init_db() -> None:
                 ON precedent_checks(project_id, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_precedent_checks_hypothesis
                 ON precedent_checks(project_id, hypothesis_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS schema_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT,
+                updated_at TEXT
+            );
             """
         )
         _ensure_literature_fts(conn)
@@ -691,6 +736,26 @@ def init_db() -> None:
         from .db import analysis_lineage, pdf_citations_jobs
         analysis_lineage.init_analysis_lineage_tables(conn)
         pdf_citations_jobs.ensure_r8_schema(conn)
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        conn.execute(
+            """
+            INSERT INTO schema_meta (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            """,
+            ("schema_version", SCHEMA_VERSION, now_iso),
+        )
+
+
+def get_schema_meta(key: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT key, value, updated_at FROM schema_meta WHERE key = ?",
+            (str(key),),
+        ).fetchone()
+        return dict(row) if row else None
 
 
 # ---- Projects ----
@@ -913,25 +978,32 @@ def add_message(
 ) -> dict[str, Any]:
     mid = message_id or uuid.uuid4().hex
     now = _now()
-    with get_conn() as conn:
-        conn.execute(
-            """
-            INSERT INTO messages (id, conversation_id, role, content, parts_json, metadata_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                mid,
-                conversation_id,
-                role,
-                content,
-                json.dumps(parts or [], ensure_ascii=False),
-                json.dumps(metadata or {}, ensure_ascii=False),
-                now,
-            ),
-        )
-        conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, conversation_id))
-        row = conn.execute("SELECT * FROM messages WHERE id = ?", (mid,)).fetchone()
-        return _msg_dict(row)
+    parts_json = json.dumps(parts or [], ensure_ascii=False)
+    meta_json = json.dumps(metadata or {}, ensure_ascii=False)
+
+    def _op() -> dict[str, Any]:
+        with get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                INSERT INTO messages (id, conversation_id, role, content, parts_json, metadata_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    mid,
+                    conversation_id,
+                    role,
+                    content,
+                    parts_json,
+                    meta_json,
+                    now,
+                ),
+            )
+            conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, conversation_id))
+            row = conn.execute("SELECT * FROM messages WHERE id = ?", (mid,)).fetchone()
+            return _msg_dict(row)
+
+    return run_with_busy_retry(_op)
 
 
 def update_message(
@@ -4172,8 +4244,10 @@ def _attach_fulltext_pages(conn: sqlite3.Connection, papers: list[dict[str, Any]
         return papers
     paper_ids = list(dict.fromkeys(str(p.get("id") or "") for p in papers if p.get("id")))
     counts: dict[tuple[str, str], int] = {}
-    if paper_ids:
-        placeholders = ",".join("?" for _ in paper_ids)
+    batch_size = 500
+    for start in range(0, len(paper_ids), batch_size):
+        batch = paper_ids[start : start + batch_size]
+        placeholders = ",".join("?" for _ in batch)
         rows = conn.execute(
             f"""
             SELECT project_id, paper_id, COUNT(DISTINCT page_number) AS fulltext_pages
@@ -4181,7 +4255,7 @@ def _attach_fulltext_pages(conn: sqlite3.Connection, papers: list[dict[str, Any]
             WHERE source_scope = 'fulltext' AND page_number > 0 AND paper_id IN ({placeholders})
             GROUP BY project_id, paper_id
             """,
-            paper_ids,
+            batch,
         ).fetchall()
         for row in rows:
             counts[(str(row["project_id"]), str(row["paper_id"]))] = int(row["fulltext_pages"] or 0)
@@ -4250,95 +4324,100 @@ def upsert_project_paper(project_id: str, paper: dict[str, Any]) -> dict[str, An
     if status not in _LITERATURE_FULLTEXT_STATUSES:
         status = "none"
     now = _now()
-    with get_conn() as conn:
-        _ensure_literature_fts(conn)
-        candidates = conn.execute(
-            "SELECT * FROM project_papers WHERE project_id = ?", (project_id,)
-        ).fetchall()
-        existing = None
-        requested_id = str(paper.get("id") or "").strip()
-        for candidate in candidates:
-            candidate_title = _literature_title_key(candidate["title"])
-            if requested_id and candidate["id"] == requested_id:
-                existing = candidate
-                break
-            if doi and _literature_identifier(candidate["doi"]) == doi:
-                existing = candidate
-                break
-            if arxiv_id and str(candidate["arxiv_id"] or "").casefold() == arxiv_id:
-                existing = candidate
-                break
-            if title_key and candidate_title == title_key and (
-                not paper.get("year") or not candidate["year"] or int(paper["year"]) == int(candidate["year"])
-            ):
-                existing = candidate
-                break
-        paper_id = existing["id"] if existing else (requested_id or uuid.uuid4().hex[:16])
-        authors = paper.get("authors", paper.get("authors_json", []))
-        if not authors and existing:
-            authors = _decode_json(existing["authors_json"], [])
-        tags = paper.get("tags", paper.get("tags_json", []))
-        if not tags and existing:
-            tags = _decode_json(existing["tags_json"], [])
-        values = {
-            "project_id": project_id,
-            "title": title or (existing["title"] if existing else "未命名文献"),
-            "authors_json": _json_list(authors),
-            "year": int(paper["year"]) if paper.get("year") else (existing["year"] if existing else None),
-            "journal": str(paper.get("journal") or paper.get("venue") or (existing["journal"] if existing else ""))[:500],
-            "doi": doi or (existing["doi"] if existing else ""),
-            "arxiv_id": arxiv_id or (existing["arxiv_id"] if existing else ""),
-            "pmid": pmid or (existing["pmid"] if existing else ""),
-            "openalex_id": str(paper.get("openalex_id") or (existing["openalex_id"] if existing else "")),
-            "abstract": str(paper.get("abstract") or (existing["abstract"] if existing else ""))[:10000],
-            "cited_by_count": paper.get("cited_by_count", paper.get("citations", existing["cited_by_count"] if existing else None)),
-            "oa_pdf_url": str(paper.get("oa_pdf_url") or paper.get("pdf_url") or (existing["oa_pdf_url"] if existing else "")),
-            "local_pdf_path": str(paper.get("local_pdf_path") or (existing["local_pdf_path"] if existing else "")),
-            "source_type": source_type if not existing or paper.get("source_type") else existing["source_type"],
-            "fulltext_status": status if paper.get("fulltext_status") else (existing["fulltext_status"] if existing else status),
-            "page_count": int(paper.get("page_count") or (existing["page_count"] if existing else 0)),
-            "chunk_count": int(paper.get("chunk_count") or (existing["chunk_count"] if existing else 0)),
-            "bibtex_key": str(paper.get("bibtex_key") or (existing["bibtex_key"] if existing else "")),
-            "tags_json": _json_list(tags),
-            "updated_at": now,
-        }
-        if existing:
-            conn.execute(
-                """
-                UPDATE project_papers SET title=?, authors_json=?, year=?, journal=?, doi=?, arxiv_id=?, pmid=?,
-                    openalex_id=?, abstract=?, cited_by_count=?, oa_pdf_url=?, local_pdf_path=?, source_type=?,
-                    fulltext_status=?, page_count=?, chunk_count=?, bibtex_key=?, tags_json=?, updated_at=?
-                WHERE id=? AND project_id=?
-                """,
-                (
-                    values["title"], values["authors_json"], values["year"], values["journal"], values["doi"],
-                    values["arxiv_id"], values["pmid"], values["openalex_id"], values["abstract"],
-                    values["cited_by_count"], values["oa_pdf_url"], values["local_pdf_path"], values["source_type"],
-                    values["fulltext_status"], values["page_count"], values["chunk_count"], values["bibtex_key"],
-                    values["tags_json"], values["updated_at"], paper_id, project_id,
-                ),
-            )
-        else:
-            conn.execute(
-                """
-                INSERT INTO project_papers
-                (id, project_id, title, authors_json, year, journal, doi, arxiv_id, pmid, openalex_id, abstract,
-                 cited_by_count, oa_pdf_url, local_pdf_path, source_type, fulltext_status, page_count, chunk_count,
-                 bibtex_key, tags_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    paper_id, values["project_id"], values["title"], values["authors_json"], values["year"],
-                    values["journal"], values["doi"], values["arxiv_id"], values["pmid"], values["openalex_id"],
-                    values["abstract"], values["cited_by_count"], values["oa_pdf_url"], values["local_pdf_path"],
-                    values["source_type"], values["fulltext_status"], values["page_count"], values["chunk_count"],
-                    values["bibtex_key"], values["tags_json"], now, values["updated_at"],
-                ),
-            )
-        paper_row = _literature_paper_dict(conn.execute("SELECT * FROM project_papers WHERE id = ?", (paper_id,)).fetchone())
-        if paper_row:
-            _attach_fulltext_pages(conn, [paper_row])
-        return paper_row
+    def _op() -> dict[str, Any]:
+        with get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            _ensure_literature_fts(conn)
+            candidates = conn.execute(
+                "SELECT * FROM project_papers WHERE project_id = ?", (project_id,)
+            ).fetchall()
+            existing = None
+            requested_id = str(paper.get("id") or "").strip()
+            for candidate in candidates:
+                candidate_title = _literature_title_key(candidate["title"])
+                if requested_id and candidate["id"] == requested_id:
+                    existing = candidate
+                    break
+                if doi and _literature_identifier(candidate["doi"]) == doi:
+                    existing = candidate
+                    break
+                if arxiv_id and str(candidate["arxiv_id"] or "").casefold() == arxiv_id:
+                    existing = candidate
+                    break
+                if title_key and candidate_title == title_key and (
+                    not paper.get("year") or not candidate["year"] or int(paper["year"]) == int(candidate["year"])
+                ):
+                    existing = candidate
+                    break
+            paper_id = existing["id"] if existing else (requested_id or uuid.uuid4().hex[:16])
+            authors = paper.get("authors", paper.get("authors_json", []))
+            if not authors and existing:
+                authors = _decode_json(existing["authors_json"], [])
+            tags = paper.get("tags", paper.get("tags_json", []))
+            if not tags and existing:
+                tags = _decode_json(existing["tags_json"], [])
+            values = {
+                "project_id": project_id,
+                "title": title or (existing["title"] if existing else "未命名文献"),
+                "authors_json": _json_list(authors),
+                "year": int(paper["year"]) if paper.get("year") else (existing["year"] if existing else None),
+                "journal": str(paper.get("journal") or paper.get("venue") or (existing["journal"] if existing else ""))[:500],
+                "doi": doi or (existing["doi"] if existing else ""),
+                "arxiv_id": arxiv_id or (existing["arxiv_id"] if existing else ""),
+                "pmid": pmid or (existing["pmid"] if existing else ""),
+                "openalex_id": str(paper.get("openalex_id") or (existing["openalex_id"] if existing else "")),
+                "abstract": str(paper.get("abstract") or (existing["abstract"] if existing else ""))[:10000],
+                "cited_by_count": paper.get("cited_by_count", paper.get("citations", existing["cited_by_count"] if existing else None)),
+                "oa_pdf_url": str(paper.get("oa_pdf_url") or paper.get("pdf_url") or (existing["oa_pdf_url"] if existing else "")),
+                "local_pdf_path": str(paper.get("local_pdf_path") or (existing["local_pdf_path"] if existing else "")),
+                "source_type": source_type if not existing or paper.get("source_type") else existing["source_type"],
+                "fulltext_status": status if paper.get("fulltext_status") else (existing["fulltext_status"] if existing else status),
+                "page_count": int(paper.get("page_count") or (existing["page_count"] if existing else 0)),
+                "chunk_count": int(paper.get("chunk_count") or (existing["chunk_count"] if existing else 0)),
+                "bibtex_key": str(paper.get("bibtex_key") or (existing["bibtex_key"] if existing else "")),
+                "tags_json": _json_list(tags),
+                "updated_at": now,
+            }
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE project_papers SET title=?, authors_json=?, year=?, journal=?, doi=?, arxiv_id=?, pmid=?,
+                        openalex_id=?, abstract=?, cited_by_count=?, oa_pdf_url=?, local_pdf_path=?, source_type=?,
+                        fulltext_status=?, page_count=?, chunk_count=?, bibtex_key=?, tags_json=?, updated_at=?
+                    WHERE id=? AND project_id=?
+                    """,
+                    (
+                        values["title"], values["authors_json"], values["year"], values["journal"], values["doi"],
+                        values["arxiv_id"], values["pmid"], values["openalex_id"], values["abstract"],
+                        values["cited_by_count"], values["oa_pdf_url"], values["local_pdf_path"], values["source_type"],
+                        values["fulltext_status"], values["page_count"], values["chunk_count"], values["bibtex_key"],
+                        values["tags_json"], values["updated_at"], paper_id, project_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO project_papers
+                    (id, project_id, title, authors_json, year, journal, doi, arxiv_id, pmid, openalex_id, abstract,
+                     cited_by_count, oa_pdf_url, local_pdf_path, source_type, fulltext_status, page_count, chunk_count,
+                     bibtex_key, tags_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        paper_id, values["project_id"], values["title"], values["authors_json"], values["year"],
+                        values["journal"], values["doi"], values["arxiv_id"], values["pmid"], values["openalex_id"],
+                        values["abstract"], values["cited_by_count"], values["oa_pdf_url"], values["local_pdf_path"],
+                        values["source_type"], values["fulltext_status"], values["page_count"], values["chunk_count"],
+                        values["bibtex_key"], values["tags_json"], now, values["updated_at"],
+                    ),
+                )
+            paper_row = _literature_paper_dict(conn.execute("SELECT * FROM project_papers WHERE id = ?", (paper_id,)).fetchone())
+            if paper_row:
+                _attach_fulltext_pages(conn, [paper_row])
+            assert paper_row is not None
+            return paper_row
+
+    return run_with_busy_retry(_op)
 
 
 def get_project_paper(project_id: str, paper_id: str) -> dict[str, Any] | None:
@@ -4361,8 +4440,33 @@ def get_project_paper_by_id(paper_id: str) -> dict[str, Any] | None:
         return paper
 
 
-def list_project_papers(project_id: str, query: str = "", limit: int = 100) -> list[dict[str, Any]]:
-    safe_limit = max(1, min(500, int(limit)))
+def count_project_papers(project_id: str, query: str = "") -> int:
+    needle = f"%{str(query or '').strip()}%"
+    with get_conn() as conn:
+        if query and query.strip():
+            row = conn.execute(
+                """
+                SELECT COUNT(*) FROM project_papers
+                WHERE project_id = ? AND (title LIKE ? OR doi LIKE ? OR abstract LIKE ? OR journal LIKE ?)
+                """,
+                (project_id, needle, needle, needle, needle),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM project_papers WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+
+def list_project_papers(
+    project_id: str,
+    query: str = "",
+    limit: int = 100,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    safe_limit = max(1, min(MAX_PROJECT_PAPERS_LIMIT, int(limit)))
+    safe_offset = max(0, int(offset))
     needle = f"%{str(query or '').strip()}%"
     with get_conn() as conn:
         if query and query.strip():
@@ -4370,14 +4474,18 @@ def list_project_papers(project_id: str, query: str = "", limit: int = 100) -> l
                 """
                 SELECT * FROM project_papers
                 WHERE project_id = ? AND (title LIKE ? OR doi LIKE ? OR abstract LIKE ? OR journal LIKE ?)
-                ORDER BY updated_at DESC LIMIT ?
+                ORDER BY updated_at DESC, created_at DESC, id DESC LIMIT ? OFFSET ?
                 """,
-                (project_id, needle, needle, needle, needle, safe_limit),
+                (project_id, needle, needle, needle, needle, safe_limit, safe_offset),
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT * FROM project_papers WHERE project_id = ? ORDER BY updated_at DESC LIMIT ?",
-                (project_id, safe_limit),
+                """
+                SELECT * FROM project_papers
+                WHERE project_id = ?
+                ORDER BY updated_at DESC, created_at DESC, id DESC LIMIT ? OFFSET ?
+                """,
+                (project_id, safe_limit, safe_offset),
             ).fetchall()
         papers = [p for p in (_literature_paper_dict(row) for row in rows) if p is not None]
         return _attach_fulltext_pages(conn, papers)
@@ -4401,88 +4509,100 @@ def update_project_paper(project_id: str, paper_id: str, **fields: Any) -> dict[
         raise ValueError("不支持的全文索引状态。")
     updates["updated_at"] = _now()
     assignments = ", ".join(f"{key} = ?" for key in updates)
-    with get_conn() as conn:
-        conn.execute(
-            f"UPDATE project_papers SET {assignments} WHERE project_id = ? AND id = ?",
-            (*updates.values(), project_id, paper_id),
-        )
-        paper = _literature_paper_dict(conn.execute(
-            "SELECT * FROM project_papers WHERE project_id = ? AND id = ?", (project_id, paper_id)
-        ).fetchone())
-        if paper:
-            _attach_fulltext_pages(conn, [paper])
-        return paper
+    def _op() -> dict[str, Any] | None:
+        with get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                f"UPDATE project_papers SET {assignments} WHERE project_id = ? AND id = ?",
+                (*updates.values(), project_id, paper_id),
+            )
+            paper = _literature_paper_dict(conn.execute(
+                "SELECT * FROM project_papers WHERE project_id = ? AND id = ?", (project_id, paper_id)
+            ).fetchone())
+            if paper:
+                _attach_fulltext_pages(conn, [paper])
+            return paper
+
+    return run_with_busy_retry(_op)
 
 
 def delete_project_paper(project_id: str, paper_id: str) -> bool:
-    with get_conn() as conn:
-        exists = conn.execute(
-            "SELECT 1 FROM project_papers WHERE project_id = ? AND id = ?", (project_id, paper_id)
-        ).fetchone()
-        if not exists:
-            return False
-        _ensure_literature_fts(conn)
-        conn.execute("DELETE FROM paper_chunks_fts WHERE project_id = ? AND paper_id = ?", (project_id, paper_id))
-        conn.execute("DELETE FROM paper_chunks WHERE project_id = ? AND paper_id = ?", (project_id, paper_id))
-        conn.execute("DELETE FROM project_papers WHERE project_id = ? AND id = ?", (project_id, paper_id))
-        return True
+    def _op() -> bool:
+        with get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            exists = conn.execute(
+                "SELECT 1 FROM project_papers WHERE project_id = ? AND id = ?", (project_id, paper_id)
+            ).fetchone()
+            if not exists:
+                return False
+            _ensure_literature_fts(conn)
+            conn.execute("DELETE FROM paper_chunks_fts WHERE project_id = ? AND paper_id = ?", (project_id, paper_id))
+            conn.execute("DELETE FROM paper_chunks WHERE project_id = ? AND paper_id = ?", (project_id, paper_id))
+            conn.execute("DELETE FROM project_papers WHERE project_id = ? AND id = ?", (project_id, paper_id))
+            return True
+
+    return run_with_busy_retry(_op)
 
 
 def replace_paper_chunks(project_id: str, paper_id: str, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    with get_conn() as conn:
-        paper = conn.execute(
-            "SELECT 1 FROM project_papers WHERE project_id = ? AND id = ?", (project_id, paper_id)
-        ).fetchone()
-        if not paper:
-            raise ValueError("找不到该项目文献。")
-        _ensure_literature_fts(conn)
-        conn.execute("DELETE FROM paper_chunks_fts WHERE project_id = ? AND paper_id = ?", (project_id, paper_id))
-        conn.execute("DELETE FROM paper_chunks WHERE project_id = ? AND paper_id = ?", (project_id, paper_id))
-        inserted: list[dict[str, Any]] = []
-        for chunk in chunks:
-            text = str(chunk.get("text") or "").strip()
-            if not text:
-                continue
-            source_scope = str(chunk.get("source_scope") or "fulltext")
-            if source_scope not in {"fulltext", "abstract"}:
-                source_scope = "fulltext"
-            chunk_id = str(chunk.get("id") or uuid.uuid4().hex[:16])
-            item = {
-                "id": chunk_id,
-                "paper_id": paper_id,
-                "project_id": project_id,
-                "page_number": int(chunk.get("page_number") or 0),
-                "chunk_index": int(chunk.get("chunk_index") or 0),
-                "section": str(chunk.get("section") or "")[:120],
-                "source_scope": source_scope,
-                "text": text,
-                "char_start": int(chunk.get("char_start") or 0),
-                "char_end": int(chunk.get("char_end") or len(text)),
-                "created_at": _now(),
-            }
+    def _op() -> list[dict[str, Any]]:
+        with get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            paper = conn.execute(
+                "SELECT 1 FROM project_papers WHERE project_id = ? AND id = ?", (project_id, paper_id)
+            ).fetchone()
+            if not paper:
+                raise ValueError("找不到该项目文献。")
+            _ensure_literature_fts(conn)
+            conn.execute("DELETE FROM paper_chunks_fts WHERE project_id = ? AND paper_id = ?", (project_id, paper_id))
+            conn.execute("DELETE FROM paper_chunks WHERE project_id = ? AND paper_id = ?", (project_id, paper_id))
+            inserted: list[dict[str, Any]] = []
+            for chunk in chunks:
+                text = str(chunk.get("text") or "").strip()
+                if not text:
+                    continue
+                source_scope = str(chunk.get("source_scope") or "fulltext")
+                if source_scope not in {"fulltext", "abstract"}:
+                    source_scope = "fulltext"
+                chunk_id = str(chunk.get("id") or uuid.uuid4().hex[:16])
+                item = {
+                    "id": chunk_id,
+                    "paper_id": paper_id,
+                    "project_id": project_id,
+                    "page_number": int(chunk.get("page_number") or 0),
+                    "chunk_index": int(chunk.get("chunk_index") or 0),
+                    "section": str(chunk.get("section") or "")[:120],
+                    "source_scope": source_scope,
+                    "text": text,
+                    "char_start": int(chunk.get("char_start") or 0),
+                    "char_end": int(chunk.get("char_end") or len(text)),
+                    "created_at": _now(),
+                }
+                conn.execute(
+                    """
+                    INSERT INTO paper_chunks
+                    (id, paper_id, project_id, page_number, chunk_index, section, source_scope, text, char_start, char_end, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    tuple(item.values()),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO paper_chunks_fts
+                    (text, chunk_id, paper_id, project_id, page_number, section, source_scope)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (item["text"], item["id"], item["paper_id"], item["project_id"], item["page_number"], item["section"], item["source_scope"]),
+                )
+                inserted.append(item)
+            page_count = len({item["page_number"] for item in inserted if item["source_scope"] == "fulltext" and item["page_number"] > 0})
             conn.execute(
-                """
-                INSERT INTO paper_chunks
-                (id, paper_id, project_id, page_number, chunk_index, section, source_scope, text, char_start, char_end, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                tuple(item.values()),
+                "UPDATE project_papers SET page_count = ?, chunk_count = ?, fulltext_status = ?, updated_at = ? WHERE id = ? AND project_id = ?",
+                (page_count, len(inserted), "indexed" if any(item["source_scope"] == "fulltext" for item in inserted) else "abstract_only", _now(), paper_id, project_id),
             )
-            conn.execute(
-                """
-                INSERT INTO paper_chunks_fts
-                (text, chunk_id, paper_id, project_id, page_number, section, source_scope)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (item["text"], item["id"], item["paper_id"], item["project_id"], item["page_number"], item["section"], item["source_scope"]),
-            )
-            inserted.append(item)
-        page_count = len({item["page_number"] for item in inserted if item["source_scope"] == "fulltext" and item["page_number"] > 0})
-        conn.execute(
-            "UPDATE project_papers SET page_count = ?, chunk_count = ?, fulltext_status = ?, updated_at = ? WHERE id = ? AND project_id = ?",
-            (page_count, len(inserted), "indexed" if any(item["source_scope"] == "fulltext" for item in inserted) else "abstract_only", _now(), paper_id, project_id),
-        )
-        return inserted
+            return inserted
+
+    return run_with_busy_retry(_op)
 
 
 def list_paper_chunks(project_id: str, paper_id: str, source_scope: str | None = None) -> list[dict[str, Any]]:

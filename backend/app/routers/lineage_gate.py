@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Query
 from pydantic import BaseModel
 
 from .. import storage
-from ..agents import quality_gate
+from ..agents import pub_export_gate, quality_gate
 from ..db import analysis_lineage
 
 router = APIRouter(tags=["lineage_and_quality_gate"])
@@ -59,6 +59,37 @@ def api_paper_quality_gate(
         return quality_gate.run_paper_quality_gate(
             paper_id,
             project_id=opts.project_id,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/api/papers/{paper_id}/export-readiness")
+def api_paper_export_readiness(
+    paper_id: str,
+    project_id: str | None = Query(default=None),
+    export_format: str = Query(default="docx"),
+    min_dpi: int = Query(default=pub_export_gate.DEFAULT_MIN_DPI, ge=72, le=1200),
+    strict_dpi: bool = Query(default=False),
+    strict_lineage: bool = Query(default=False),
+    block_on_paper_stale: bool = Query(default=True),
+) -> dict[str, Any]:
+    pid_filter = str(project_id or "").strip()
+    if pid_filter and pid_filter not in {"default", "all"} and not storage.get_project(pid_filter):
+        raise HTTPException(status_code=404, detail=f"找不到科研项目：{pid_filter}")
+    try:
+        return pub_export_gate.evaluate_export_readiness(
+            paper_id,
+            project_id=pid_filter or None,
+            export_format=export_format,
+            min_dpi=min_dpi,
+            strict_dpi=strict_dpi,
+            strict_lineage=strict_lineage,
+            block_on_paper_stale=block_on_paper_stale,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc

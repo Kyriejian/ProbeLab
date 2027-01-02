@@ -16,7 +16,7 @@ from typing import Any
 
 from .. import crystals as crystals_mod
 from .. import storage
-from ..db import analysis_lineage
+from ..db import analysis_lineage, pdf_citations_jobs
 from . import claim_entailment
 
 _FIG_REF_RE = re.compile(
@@ -534,7 +534,7 @@ def run_paper_quality_gate(
 
     bib_text = str(paper.get("references_bib") or "")
     bib_entries = claim_entailment.parse_bibtex_entries(bib_text)
-    project_papers = storage.list_project_papers(paper_project_id, limit=500)
+    project_papers = pdf_citations_jobs.list_all_project_papers(paper_project_id)
     paper_figures = list(paper.get("figures") or [])
 
     # 1. Dangling \cite{}

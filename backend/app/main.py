@@ -25,6 +25,7 @@ from .routers import (
     lineage_gate as lineage_gate_router,
     matrix as matrix_router,
     r8_platform as r8_platform_router,
+    sci_platform as sci_platform_router,
 )
 from .agents.llm_client import list_models, test_connection
 from .agents.paper_studio import DISCIPLINES, list_venues
@@ -217,6 +218,11 @@ def api_meta() -> dict[str, Any]:
             "background_jobs": True,
             "usage_ledger": True,
             "project_budget": True,
+            "r9_advanced_stats": True,
+            "r9_repro_bundle": True,
+            "r9_omml_docx": True,
+            "r9_export_gate": True,
+            "r9_library_pagination": True,
         },
         "workflow_modes": WORKFLOW_MODES,
         "case_gallery": CASE_GALLERY,
@@ -689,30 +695,14 @@ def _library_project_or_404(project_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/projects/{project_id}/library/papers")
-def api_library_papers(project_id: str, q: str = "", limit: int = 100) -> dict[str, Any]:
+def api_library_papers(
+    project_id: str,
+    q: str = "",
+    limit: int = 100,
+    offset: int = 0,
+) -> dict[str, Any]:
     _library_project_or_404(project_id)
-    papers = storage.list_project_papers(project_id, query=q, limit=limit)
-    with_abstract = sum(1 for paper in papers if str(paper.get("abstract") or "").strip())
-    with_fulltext = sum(
-        1
-        for paper in papers
-        if str(paper.get("fulltext_status") or "") == "indexed"
-        or int(paper.get("fulltext_pages") or 0) > 0
-        or int(paper.get("page_count") or 0) > 0
-    )
-    chunk_count = sum(int(paper.get("chunk_count") or 0) for paper in papers)
-    fulltext_pages = sum(int(paper.get("fulltext_pages") or 0) for paper in papers)
-    return {
-        "papers": papers,
-        "total": len(papers),
-        "stats": {
-            "total": len(papers),
-            "with_abstract": with_abstract,
-            "with_fulltext": with_fulltext,
-            "fulltext_pages": fulltext_pages,
-            "chunk_count": chunk_count,
-        },
-    }
+    return lit_library.list_library_papers(project_id, query=q, limit=limit, offset=offset)
 
 
 @app.post("/api/projects/{project_id}/library/collect")
@@ -3877,7 +3867,7 @@ async def api_audit_paper_citations(
             bib_text = bib_path.read_text(encoding="utf-8", errors="replace")
 
     project_id = str(paper.get("project_id") or "default")
-    project_papers = storage.list_project_papers(project_id, limit=500)
+    project_papers = lit_library.list_all_library_papers(project_id)
     paper_chunks_by_id = {
         str(p["id"]): storage.list_paper_chunks(project_id, str(p["id"]))
         for p in project_papers
@@ -3917,6 +3907,10 @@ app.include_router(figures_stats_router.router)
 
 app.include_router(lineage_gate_router.router)
 app.include_router(r8_platform_router.router)
+
+# ---- Round 9 Scientific Platform Routers ----
+
+app.include_router(sci_platform_router.router)
 
 
 # ---- Serve built frontend when available (Production / Electron mode) ----

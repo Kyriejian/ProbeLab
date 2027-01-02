@@ -559,13 +559,137 @@ async def _download_pdf(url_or_doi: str) -> bytes:
     return raw
 
 
+def list_all_library_papers(
+    project_id: str,
+    query: str = "",
+    *,
+    batch_size: int = 1000,
+) -> list[dict[str, Any]]:
+    """Traverse all papers in a project without any 500-row truncation."""
+    step = max(1, min(storage.MAX_PROJECT_PAPERS_LIMIT, int(batch_size)))
+    all_papers: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        batch = storage.list_project_papers(project_id, query=query, limit=step, offset=offset)
+        if not batch:
+            break
+        all_papers.extend(batch)
+        if len(batch) < step:
+            break
+        offset += len(batch)
+    return all_papers
+
+
+def _compute_library_stats(
+    project_id: str,
+    query: str,
+    page_papers: list[dict[str, Any]],
+    total_count: int,
+    offset: int,
+) -> dict[str, int]:
+    if offset == 0 and len(page_papers) == total_count:
+        with_abstract = sum(1 for paper in page_papers if str(paper.get("abstract") or "").strip())
+        with_fulltext = sum(
+            1
+            for paper in page_papers
+            if str(paper.get("fulltext_status") or "") == "indexed"
+            or int(paper.get("fulltext_pages") or 0) > 0
+            or int(paper.get("page_count") or 0) > 0
+        )
+        chunk_count = sum(int(paper.get("chunk_count") or 0) for paper in page_papers)
+        fulltext_pages = sum(int(paper.get("fulltext_pages") or 0) for paper in page_papers)
+        return {
+            "total": total_count,
+            "with_abstract": with_abstract,
+            "with_fulltext": with_fulltext,
+            "fulltext_pages": fulltext_pages,
+            "chunk_count": chunk_count,
+        }
+
+    q_clean = str(query or "").strip()
+    where_sql = "project_id = ?"
+    where_p_sql = "p.project_id = ?"
+    params: list[Any] = [project_id]
+    if q_clean:
+        needle = f"%{q_clean}%"
+        where_sql += " AND (title LIKE ? OR doi LIKE ? OR abstract LIKE ? OR journal LIKE ?)"
+        where_p_sql += " AND (p.title LIKE ? OR p.doi LIKE ? OR p.abstract LIKE ? OR p.journal LIKE ?)"
+        params.extend([needle, needle, needle, needle])
+
+    with storage.get_conn() as conn:
+        agg = conn.execute(
+            f"""
+            SELECT
+                COALESCE(SUM(CASE WHEN TRIM(COALESCE(abstract, '')) != '' THEN 1 ELSE 0 END), 0) AS with_abstract,
+                COALESCE(SUM(chunk_count), 0) AS chunk_count,
+                COALESCE(SUM(CASE
+                    WHEN fulltext_status = 'indexed' OR page_count > 0 OR EXISTS (
+                        SELECT 1 FROM paper_chunks c
+                        WHERE c.project_id = project_papers.project_id
+                          AND c.paper_id = project_papers.id
+                          AND c.source_scope = 'fulltext'
+                          AND c.page_number > 0
+                    ) THEN 1 ELSE 0 END), 0) AS with_fulltext
+            FROM project_papers
+            WHERE {where_sql}
+            """,
+            params,
+        ).fetchone()
+        ft_row = conn.execute(
+            f"""
+            SELECT COALESCE(SUM(paper_pages), 0) AS fulltext_pages
+            FROM (
+                SELECT c.paper_id, COUNT(DISTINCT c.page_number) AS paper_pages
+                FROM paper_chunks c
+                INNER JOIN project_papers p
+                    ON p.id = c.paper_id AND p.project_id = c.project_id
+                WHERE c.source_scope = 'fulltext'
+                  AND c.page_number > 0
+                  AND {where_p_sql}
+                GROUP BY c.paper_id
+            )
+            """,
+            params,
+        ).fetchone()
+        return {
+            "total": total_count,
+            "with_abstract": int(agg["with_abstract"] or 0) if agg else 0,
+            "with_fulltext": int(agg["with_fulltext"] or 0) if agg else 0,
+            "fulltext_pages": int(ft_row["fulltext_pages"] or 0) if ft_row else 0,
+            "chunk_count": int(agg["chunk_count"] or 0) if agg else 0,
+        }
+
+
+def list_library_papers(
+    project_id: str,
+    query: str = "",
+    limit: int = 100,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """List project papers with offset/limit pagination and full library total_count."""
+    safe_limit = max(1, min(storage.MAX_PROJECT_PAPERS_LIMIT, int(limit)))
+    safe_offset = max(0, int(offset))
+    papers = storage.list_project_papers(project_id, query=query, limit=safe_limit, offset=safe_offset)
+    total_count = storage.count_project_papers(project_id, query=query)
+    stats = _compute_library_stats(project_id, query, papers, total_count, safe_offset)
+    return {
+        "papers": papers,
+        "total": total_count,
+        "total_count": total_count,
+        "limit": safe_limit,
+        "offset": safe_offset,
+        "has_more": (safe_offset + len(papers)) < total_count,
+        "stats": stats,
+    }
+
+
 async def ingest_local_pdf(project_id: str, raw: bytes, filename: str = "paper.pdf", metadata: dict[str, Any] | None = None) -> dict[str, Any]:
     if not raw.startswith(b"%PDF-"):
         raise ValueError("上传文件不是合法 PDF（缺少 %PDF- 文件头）。")
     if len(raw) > MAX_PDF_BYTES:
         raise ValueError("PDF 超过 64 MB 大小限制。")
     pdf_citations_jobs.ensure_r8_schema()
-    pages, pdf_metadata = _extract_pdf_pages(raw)
+    pages, pdf_metadata = await asyncio.to_thread(_extract_pdf_pages, raw)
     paper_metadata = _derive_pdf_metadata(pages, pdf_metadata, metadata)
     paper_metadata.update({"source_type": str((metadata or {}).get("source_type") or "upload")})
     paper = storage.upsert_project_paper(project_id, paper_metadata)
@@ -576,7 +700,7 @@ async def ingest_local_pdf(project_id: str, raw: bytes, filename: str = "paper.p
     if not safe_name.casefold().endswith(".pdf"):
         safe_name += ".pdf"
     target = pdf_dir / f"{paper['id']}_{safe_name[:120]}"
-    target.write_bytes(raw)
+    await asyncio.to_thread(target.write_bytes, raw)
     storage.update_project_paper(
         project_id,
         paper["id"],
@@ -584,10 +708,15 @@ async def ingest_local_pdf(project_id: str, raw: bytes, filename: str = "paper.p
         page_count=len(pages),
         fulltext_status="indexed",
     )
-    chunks = _build_chunks(pages, paper_metadata.get("abstract", ""))
-    stored_chunks = storage.replace_paper_chunks(project_id, paper["id"], chunks)
-    pdf_citations_jobs.save_paper_layout_and_chunk_bboxes(
-        project_id, paper["id"], pages, stored_chunks, chunks
+    chunks = await asyncio.to_thread(_build_chunks, pages, paper_metadata.get("abstract", ""))
+    stored_chunks = await asyncio.to_thread(storage.replace_paper_chunks, project_id, paper["id"], chunks)
+    await asyncio.to_thread(
+        pdf_citations_jobs.save_paper_layout_and_chunk_bboxes,
+        project_id,
+        paper["id"],
+        pages,
+        stored_chunks,
+        chunks,
     )
     stored_chunks = storage.list_paper_chunks(project_id, paper["id"])
     final_paper = storage.get_project_paper(project_id, paper["id"])
@@ -608,7 +737,8 @@ async def fetch_fulltext(project_id: str, paper_id: str) -> dict[str, Any]:
         raise ValueError("找不到该项目文献。")
     local_path = Path(str(paper.get("local_pdf_path") or ""))
     if local_path.is_file():
-        return await ingest_local_pdf(project_id, local_path.read_bytes(), local_path.name, paper)
+        local_bytes = await asyncio.to_thread(local_path.read_bytes)
+        return await ingest_local_pdf(project_id, local_bytes, local_path.name, paper)
     candidates: list[str] = []
     for raw_cand in (paper.get("oa_pdf_url"), paper.get("arxiv_id"), paper.get("doi")):
         cand = str(raw_cand or "").strip()
@@ -644,6 +774,7 @@ async def collect_to_library(project_id: str, executor: Any, request: dict[str, 
     config = load_config()
     if config.privacy.mode == "local_only":
         warning_text = "纯本地隐私模式已拦截外部文献检索；可上传本地 PDF 到项目文献库。"
+        total_count = storage.count_project_papers(project_id)
         return {
             "ok": False,
             "query": query,
@@ -653,7 +784,8 @@ async def collect_to_library(project_id: str, executor: Any, request: dict[str, 
             "added": 0,
             "updated": 0,
             "pdfs_indexed": 0,
-            "library_count": len(storage.list_project_papers(project_id, limit=500)),
+            "library_count": total_count,
+            "total_count": total_count,
             "counts": {},
             "errors": {},
             "privacy_blocked": True,
@@ -666,7 +798,7 @@ async def collect_to_library(project_id: str, executor: Any, request: dict[str, 
         "limit": request.get("limit") or 8,
         "from_year": request.get("from_year"),
     })
-    existing_ids = {paper["id"] for paper in storage.list_project_papers(project_id, limit=500)}
+    existing_ids = {paper["id"] for paper in list_all_library_papers(project_id)}
     stored: list[dict[str, Any]] = []
     added = 0
     updated = 0
@@ -719,6 +851,7 @@ async def collect_to_library(project_id: str, executor: Any, request: dict[str, 
             if entry and entry not in warnings:
                 warnings.append(entry)
     privacy_blocked = bool(result.get("privacy_blocked"))
+    total_count = storage.count_project_papers(project_id)
     return {
         **result,
         "ok": not privacy_blocked,
@@ -730,7 +863,8 @@ async def collect_to_library(project_id: str, executor: Any, request: dict[str, 
         "updated": updated,
         "fetched": fetched,
         "pdfs_indexed": pdfs_indexed,
-        "library_count": len(storage.list_project_papers(project_id, limit=500)),
+        "library_count": total_count,
+        "total_count": total_count,
     }
 
 
@@ -1228,7 +1362,7 @@ async def query_library(project_id: str, query: str, limit: int = 20, paper_ids:
             chunk["rcs_summary"] = ""
     chunks.sort(key=lambda item: (item.get("rcs_score", 0.0), item.get("score", 0.0)), reverse=True)
     # Include all project papers in sanitization map in case the model mentions another known paper ID
-    all_proj_papers = {p["id"]: p for p in storage.list_project_papers(project_id, limit=500)}
+    all_proj_papers = {p["id"]: p for p in list_all_library_papers(project_id)}
     all_proj_papers.update(papers_by_id)
     if answer:
         answer = _sanitize_answer_paper_ids(answer, all_proj_papers, chunks)
@@ -1337,11 +1471,20 @@ def _extract_cells_from_map_response(parsed: Any, paper_id: str, columns: list[s
     return {}
 
 
-async def generate_matrix(project_id: str, paper_ids: list[str] | None = None, title: str = "文献对比矩阵", columns: list[str] | None = None, llm_fn: Callable[[str], Any] | None = None) -> dict[str, Any]:
+async def generate_matrix(
+    project_id: str,
+    paper_ids: list[str] | None = None,
+    title: str = "文献对比矩阵",
+    columns: list[str] | None = None,
+    llm_fn: Callable[[str], Any] | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> dict[str, Any]:
     selected = [storage.get_project_paper(project_id, paper_id) for paper_id in paper_ids or []]
     papers = [paper for paper in selected if paper]
     if not papers:
-        papers = storage.list_project_papers(project_id, limit=100)
+        papers = storage.list_project_papers(project_id, limit=limit, offset=offset)
+    total_count = storage.count_project_papers(project_id)
     papers_by_id = {paper["id"]: paper for paper in papers}
     matrix_columns = [str(column).strip() for column in (columns or DEFAULT_MATRIX_COLUMNS) if str(column).strip()][:12] or list(DEFAULT_MATRIX_COLUMNS)
     active_llm = llm_fn
@@ -1355,6 +1498,7 @@ async def generate_matrix(project_id: str, paper_ids: list[str] | None = None, t
             "ok": True,
             "matrix": matrix,
             "papers": [],
+            "total_count": total_count,
             "extraction_mode": "rcs_verified",
             "requires_model": False,
             "verification_summary": {"total": 0, "verified": 0, "unverified": 0, "fulltext": 0, "abstract": 0},
@@ -1384,6 +1528,7 @@ async def generate_matrix(project_id: str, paper_ids: list[str] | None = None, t
             "ok": False,
             "matrix": matrix,
             "papers": papers,
+            "total_count": total_count,
             "extraction_mode": "requires_model",
             "requires_model": True,
             "model_error": MODEL_REQUIRED_MSG,
@@ -1425,6 +1570,7 @@ async def generate_matrix(project_id: str, paper_ids: list[str] | None = None, t
         "ok": True,
         "matrix": matrix,
         "papers": papers,
+        "total_count": total_count,
         "extraction_mode": "rcs_verified",
         "requires_model": False,
         "verification_summary": summary,
