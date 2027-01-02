@@ -662,3 +662,38 @@ def test_08_large_520_paper_archive_roundtrip_consistency_and_500_cap_exposure(r
         f"import_s={import_secs:.3f} db_count={db_count} "
         f"storage_listed={len(full_1000)} manifest_lib_count={gate_res['export_audit_manifest']['library_paper_count']}"
     )
+
+
+def test_09_omml_linear_scan_no_redos_on_50k_unclosed_inputs() -> None:
+    """Malicious 50k+ char unclosed verbatim/verb/backtick/math inputs must finish in < 0.2s."""
+    # Exact 50,000+ character payloads targeting former quadratic backtracking hotspots
+    payloads: list[tuple[str, str]] = [
+        ("unclosed_verbatim_repeat", (r"\begin{verbatim}" * 3125)),
+        ("unclosed_lstlisting_repeat", (r"\begin{lstlisting}" * 2800)),
+        ("unclosed_mixed_envs", (r"\begin{verbatim}x" + r"\begin{minted}y") * 1600),
+        ("unclosed_verb_inline", "".join(rf"\verb{chr(33 + (i % 15))}" for i in range(8500))),
+        ("unclosed_increasing_backticks", "".join(("`" * i) + "a" for i in range(1, 320))),
+        ("unclosed_display_bracket", (r"\[" * 25000)),
+        ("unclosed_inline_paren", (r"\(" * 25000)),
+        ("unclosed_ddollar_and_dollar", "$" + ("$$" * 25000)),
+        ("many_closed_inline_code", ("`a` " * 12500)),
+    ]
+
+    for label, text in payloads:
+        assert len(text) >= 50000, f"{label} length={len(text)}"
+        t0 = time.perf_counter()
+        segs = omml_math.extract_math_segments(text)
+        elapsed = time.perf_counter() - t0
+        assert elapsed < 0.2, f"{label} took {elapsed:.3f}s (expected < 0.2s)"
+        assert "".join(s["raw"] for s in segs) == text, f"{label} lost characters during scan"
+
+    # Valid verbatim/math spans after earlier unclosed constructs are still handled accurately
+    mixed = (
+        r"\begin{verbatim}unclosed"
+        + "\n\n"
+        + r"Real math $x^2 + 1$ and \begin{minted}code $y^2$\end{minted} done."
+    )
+    segs = omml_math.extract_math_segments(mixed)
+    math_contents = [s["content"] for s in segs if s["kind"] != "text"]
+    assert math_contents == ["x^2 + 1"]
+    assert "".join(s["raw"] for s in segs) == mixed

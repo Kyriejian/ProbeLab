@@ -490,7 +490,7 @@ export const SubmissionGatePanel: React.FC<SubmissionGatePanelProps> = ({
                                   {fig.effective_dpi}
                                   {fig.metadata_dpi != null && (
                                     <span className="block text-[11.5px]" style={{ color: 'var(--dl-text-muted)' }}>
-                                      头 {fig.metadata_dpi} DPI
+                                      图像头 {fig.metadata_dpi} DPI
                                     </span>
                                   )}
                                 </span>

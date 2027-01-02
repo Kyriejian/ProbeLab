@@ -99,23 +99,29 @@ function redactSensitive(raw) {
   return text;
 }
 
+function stripWinLongPathPrefix(rawPath) {
+  return String(rawPath)
+    .replace(/^\\\\\?\\UNC\\/i, '\\\\')
+    .replace(/^\\\\\?\\([A-Za-z]:)/, '$1');
+}
+
 function formatSafeLogPath(rawPath, options = {}) {
   if (!rawPath || typeof rawPath !== 'string') return '';
   const dataDir = options.dataDir !== undefined ? options.dataDir : DATA_DIR;
   const homeDir = options.homeDir !== undefined ? options.homeDir : os.homedir();
   const isWin = (options.platform || process.platform) === 'win32';
   const norm = (s) => (isWin ? s.toLowerCase() : s);
-  const resolved = path.resolve(rawPath);
+  const resolved = path.resolve(isWin ? stripWinLongPathPrefix(rawPath) : rawPath);
 
   if (dataDir) {
-    const resolvedData = path.resolve(dataDir);
+    const resolvedData = path.resolve(isWin ? stripWinLongPathPrefix(dataDir) : dataDir);
     if (norm(resolved) === norm(resolvedData)) return '<DATA_DIR>';
     if (isPathWithinDir(resolved, resolvedData, { platform: options.platform })) {
       return path.join('<DATA_DIR>', path.relative(resolvedData, resolved));
     }
   }
   if (homeDir) {
-    const resolvedHome = path.resolve(homeDir);
+    const resolvedHome = path.resolve(isWin ? stripWinLongPathPrefix(homeDir) : homeDir);
     if (norm(resolved) === norm(resolvedHome)) return '<USER_HOME>';
     if (isPathWithinDir(resolved, resolvedHome, { platform: options.platform })) {
       return path.join('<USER_HOME>', path.relative(resolvedHome, resolved));
@@ -136,8 +142,10 @@ function isPathWithinDir(targetPath, baseDir, options = {}) {
     return false;
   }
   const isWin = (options.platform || process.platform) === 'win32';
-  const resolvedBase = path.resolve(baseDir);
-  const resolvedTarget = path.resolve(targetPath);
+  const cleanBase = isWin ? stripWinLongPathPrefix(baseDir) : baseDir;
+  const cleanTarget = isWin ? stripWinLongPathPrefix(targetPath) : targetPath;
+  const resolvedBase = path.resolve(cleanBase);
+  const resolvedTarget = path.resolve(cleanTarget);
   const cmpBase = isWin ? resolvedBase.toLowerCase() : resolvedBase;
   const cmpTarget = isWin ? resolvedTarget.toLowerCase() : resolvedTarget;
   const rel = path.relative(cmpBase, cmpTarget);
@@ -1026,6 +1034,18 @@ function stopProcessTreeGracefully(proc, options = {}) {
   };
 
   const forceKillWindows = () => new Promise((resolve) => {
+    const tryNodeKill = () => {
+      try {
+        killFn(pid, 'SIGKILL');
+      } catch {
+        // ignore if already exited or unavailable
+      }
+      try {
+        return !isAliveFn(pid);
+      } catch {
+        return false;
+      }
+    };
     try {
       const killer = spawnFn('taskkill', ['/PID', String(pid), '/T', '/F'], {
         windowsHide: true,
@@ -1039,18 +1059,29 @@ function stopProcessTreeGracefully(proc, options = {}) {
         if (killer && typeof killer.unref === 'function') {
           try { killer.unref(); } catch { /* ignore */ }
         }
-        resolve(stopped);
+        resolve(Boolean(stopped));
       };
       const timer = setTimeout(() => {
-        try {
-          killFn(pid, 'SIGKILL');
-        } catch {
-          // ignore
-        }
-        finish(true);
+        finish(tryNodeKill());
       }, Math.max(250, graceTimeoutMs));
       if (killer && typeof killer.once === 'function') {
-        killer.once('exit', () => finish(true));
+        killer.once('exit', (code) => {
+          if (code === 0) {
+            finish(true);
+            return;
+          }
+          let alive = false;
+          try {
+            alive = Boolean(isAliveFn(pid));
+          } catch {
+            alive = true;
+          }
+          if (!alive) {
+            finish(true);
+            return;
+          }
+          finish(tryNodeKill());
+        });
         killer.once('error', () => {
           try {
             spawnSyncFn('taskkill', ['/PID', String(pid), '/T', '/F'], {
@@ -1060,13 +1091,13 @@ function stopProcessTreeGracefully(proc, options = {}) {
           } catch {
             // ignore
           }
-          finish(true);
+          finish(tryNodeKill());
         });
       } else {
-        finish(true);
+        finish(tryNodeKill());
       }
     } catch {
-      resolve(false);
+      resolve(tryNodeKill());
     }
   });
 

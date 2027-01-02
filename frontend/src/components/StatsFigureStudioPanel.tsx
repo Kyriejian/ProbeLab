@@ -958,11 +958,12 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-async function postJson<T>(url: string, body: Record<string, unknown>): Promise<T> {
+async function postJson<T>(url: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   const resp = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    signal,
   });
   const text = await resp.text();
   if (!resp.ok) {
@@ -1330,12 +1331,22 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
   const [selectedRunId, setSelectedRunId] = useState('');
   const [r9Caps, setR9Caps] = useState<R9Capabilities | null>(null);
   const [exportingZipKey, setExportingZipKey] = useState<string | null>(null);
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
   const savedRunsSeqRef = useRef(0);
   const savedRunsAbortRef = useRef<AbortController | null>(null);
   const loadRunSeqRef = useRef(0);
   const loadRunAbortRef = useRef<AbortController | null>(null);
   const statSeqRef = useRef(0);
   const statAbortRef = useRef<AbortController | null>(null);
+  const fitSeqRef = useRef(0);
+  const fitAbortRef = useRef<AbortController | null>(null);
+  const figSeqRef = useRef(0);
+  const figAbortRef = useRef<AbortController | null>(null);
+  const exportPngSeqRef = useRef(0);
+  const exportPngAbortRef = useRef<AbortController | null>(null);
+  const savePaperSeqRef = useRef(0);
+  const savePaperAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -1996,16 +2007,28 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
       }
     }
 
+    fitAbortRef.current?.abort();
+    const controller = new AbortController();
+    fitAbortRef.current = controller;
+    const seq = ++fitSeqRef.current;
+    const reqProjectId = projectId;
     setFitLoading(true);
     try {
-      const resp = await postJson<FitModelResult & { result?: FitModelResult }>('/api/stats/fit', {
-        project_id: projectId,
-        dataset_label: datasetLabel.trim() || undefined,
-        model_type: fitModel,
-        x,
-        y,
-        options,
-      });
+      const resp = await postJson<FitModelResult & { result?: FitModelResult }>(
+        '/api/stats/fit',
+        {
+          project_id: reqProjectId,
+          dataset_label: datasetLabel.trim() || undefined,
+          model_type: fitModel,
+          x,
+          y,
+          options,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted || fitSeqRef.current !== seq || projectIdRef.current !== reqProjectId) {
+        return;
+      }
       const unwrapped = (resp && typeof resp === 'object' && resp.result ? resp.result : resp) as FitModelResult;
       const runId = resp.analysis_run_id || resp.run_id || unwrapped.analysis_run_id || unwrapped.run_id || null;
       setFitResult(unwrapped);
@@ -2013,9 +2036,14 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
       setLastAnalysisRunId(runId);
       if (runId || savedRunsAvailable) void refreshSavedRuns();
     } catch (err) {
+      if (controller.signal.aborted || fitSeqRef.current !== seq || projectIdRef.current !== reqProjectId) {
+        return;
+      }
       setFitError(`模型拟合失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      setFitLoading(false);
+      if (!controller.signal.aborted && fitSeqRef.current === seq && projectIdRef.current === reqProjectId) {
+        setFitLoading(false);
+      }
     }
   }, [fitXyInput, fitModel, langmuirC0, tempUnit, spectrumKind, peakShape, baselineMode, prominenceInput, nPeaksInput, wavelengthNm, scherrerK, projectId, datasetLabel, savedRunsAvailable, refreshSavedRuns]);
 
@@ -2046,10 +2074,19 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
   const [saveSuccess, setSaveSuccess] = useState<{ paperId: string; label: string; latex?: string; path?: string } | null>(null);
 
   useEffect(() => {
+    projectIdRef.current = projectId;
     loadRunAbortRef.current?.abort();
     loadRunSeqRef.current += 1;
     statAbortRef.current?.abort();
     statSeqRef.current += 1;
+    fitAbortRef.current?.abort();
+    fitSeqRef.current += 1;
+    figAbortRef.current?.abort();
+    figSeqRef.current += 1;
+    exportPngAbortRef.current?.abort();
+    exportPngSeqRef.current += 1;
+    savePaperAbortRef.current?.abort();
+    savePaperSeqRef.current += 1;
     setLastAnalysisRunId(null);
     setSelectedRunId('');
     setStatResult(null);
@@ -2062,8 +2099,12 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
     setFitResult(null);
     setLastFitInput(null);
     setFitError(null);
+    setFitLoading(false);
     setFigResult(null);
     setFigError(null);
+    setFigLoading(false);
+    setFigExportingPng(false);
+    setSavingToPaper(false);
     setSaveSuccess(null);
     setSavedRuns([]);
     setSavedRunsAvailable(false);
@@ -2073,6 +2114,14 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
       statSeqRef.current += 1;
       loadRunAbortRef.current?.abort();
       loadRunSeqRef.current += 1;
+      fitAbortRef.current?.abort();
+      fitSeqRef.current += 1;
+      figAbortRef.current?.abort();
+      figSeqRef.current += 1;
+      exportPngAbortRef.current?.abort();
+      exportPngSeqRef.current += 1;
+      savePaperAbortRef.current?.abort();
+      savePaperSeqRef.current += 1;
     };
   }, [projectId]);
 
@@ -2119,21 +2168,38 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
         return;
       }
 
+      figAbortRef.current?.abort();
+      const controller = new AbortController();
+      figAbortRef.current = controller;
+      const seq = ++figSeqRef.current;
+      const reqProjectId = projectId;
       setFigLoading(true);
       try {
-        const resp = await postJson<PubFigureRenderResult & { result?: PubFigureRenderResult }>('/api/figures/render', {
-          project_id: projectId,
-          spec,
-        });
+        const resp = await postJson<PubFigureRenderResult & { result?: PubFigureRenderResult }>(
+          '/api/figures/render',
+          {
+            project_id: reqProjectId,
+            spec,
+          },
+          controller.signal,
+        );
+        if (controller.signal.aborted || figSeqRef.current !== seq || projectIdRef.current !== reqProjectId) {
+          return;
+        }
         const unwrapped = (resp && typeof resp === 'object' && resp.result ? resp.result : resp) as PubFigureRenderResult;
         if (unwrapped.ok === false) {
           throw new Error(unwrapped.error || '图表渲染失败');
         }
         setFigResult(unwrapped);
       } catch (err) {
+        if (controller.signal.aborted || figSeqRef.current !== seq || projectIdRef.current !== reqProjectId) {
+          return;
+        }
         setFigError(`渲染失败：${err instanceof Error ? err.message : String(err)}`);
       } finally {
-        setFigLoading(false);
+        if (!controller.signal.aborted && figSeqRef.current === seq && projectIdRef.current === reqProjectId) {
+          setFigLoading(false);
+        }
       }
     },
     [assembleFigureSpec, projectId],
@@ -2821,15 +2887,27 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
       return;
     }
 
+    exportPngAbortRef.current?.abort();
+    const controller = new AbortController();
+    exportPngAbortRef.current = controller;
+    const seq = ++exportPngSeqRef.current;
+    const reqProjectId = projectId;
     setFigExportingPng(true);
     try {
       const resp = await fetch('/api/figures/export-png', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: projectId, spec, dpi: 300 }),
+        body: JSON.stringify({ project_id: reqProjectId, spec, dpi: 300 }),
+        signal: controller.signal,
       });
+      if (controller.signal.aborted || exportPngSeqRef.current !== seq || projectIdRef.current !== reqProjectId) {
+        return;
+      }
       if (!resp.ok) {
         const errText = await resp.text();
+        if (controller.signal.aborted || exportPngSeqRef.current !== seq || projectIdRef.current !== reqProjectId) {
+          return;
+        }
         let detail = `HTTP ${resp.status}`;
         try {
           const parsed = JSON.parse(errText) as { detail?: string; error?: string };
@@ -2842,21 +2920,32 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
       const contentType = resp.headers.get('content-type') || '';
       if (contentType.includes('image/png') || contentType.includes('octet-stream')) {
         const blob = await resp.blob();
+        if (controller.signal.aborted || exportPngSeqRef.current !== seq || projectIdRef.current !== reqProjectId) {
+          return;
+        }
         downloadBlob(blob, `probelab-${figType}-${figPreset}-300dpi.png`);
       } else {
         const json = (await resp.json()) as { png_base64?: string; data_url?: string };
+        if (controller.signal.aborted || exportPngSeqRef.current !== seq || projectIdRef.current !== reqProjectId) {
+          return;
+        }
         const b64 = json.png_base64 || (json.data_url ? json.data_url.split(',')[1] : '');
         if (!b64) throw new Error('未返回 PNG 图像数据');
         downloadBlob(base64ToBlob(b64, 'image/png'), `probelab-${figType}-${figPreset}-300dpi.png`);
       }
     } catch (err) {
+      if (controller.signal.aborted || exportPngSeqRef.current !== seq || projectIdRef.current !== reqProjectId) {
+        return;
+      }
       if (figResult?.png_base64) {
         setFigError(`300 DPI 导出接口异常（${err instanceof Error ? err.message : String(err)}），可点击右侧按钮保存当前预览 PNG。`);
       } else {
         setFigError(`导出 300 DPI PNG 失败：${err instanceof Error ? err.message : String(err)}`);
       }
     } finally {
-      setFigExportingPng(false);
+      if (!controller.signal.aborted && exportPngSeqRef.current === seq && projectIdRef.current === reqProjectId) {
+        setFigExportingPng(false);
+      }
     }
   }, [assembleFigureSpec, projectId, figType, figPreset, figResult]);
 
@@ -2876,31 +2965,49 @@ export const StatsFigureStudioPanel: React.FC<StatsFigureStudioPanelProps> = ({
     }
 
     const label = paperFigureLabel.trim() || `fig:${figType}`;
+    savePaperAbortRef.current?.abort();
+    const controller = new AbortController();
+    savePaperAbortRef.current = controller;
+    const seq = ++savePaperSeqRef.current;
+    const reqProjectId = projectId;
+    const reqPaperId = targetPaperId;
     setSavingToPaper(true);
     try {
-      const resp = await postJson<SaveToPaperResult>('/api/figures/save-to-paper', {
-        project_id: projectId,
-        paper_id: targetPaperId,
-        spec,
-        label,
-        ...(lastAnalysisRunId ? { analysis_run_id: lastAnalysisRunId } : {}),
-        ...(datasetLabel.trim() ? { dataset_label: datasetLabel.trim() } : {}),
-      });
+      const resp = await postJson<SaveToPaperResult>(
+        '/api/figures/save-to-paper',
+        {
+          project_id: reqProjectId,
+          paper_id: reqPaperId,
+          spec,
+          label,
+          ...(lastAnalysisRunId ? { analysis_run_id: lastAnalysisRunId } : {}),
+          ...(datasetLabel.trim() ? { dataset_label: datasetLabel.trim() } : {}),
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted || savePaperSeqRef.current !== seq || projectIdRef.current !== reqProjectId) {
+        return;
+      }
       if (resp.ok === false) {
         throw new Error(resp.error || '写入论文工坊失败');
       }
       const savedLabel = resp.label || label;
       setSaveSuccess({
-        paperId: resp.paper_id || targetPaperId,
+        paperId: resp.paper_id || reqPaperId,
         label: savedLabel,
         latex: resp.latex_snippet,
         path: resp.file_path,
       });
-      onSavedToPaper?.(resp.paper_id || targetPaperId, savedLabel);
+      onSavedToPaper?.(resp.paper_id || reqPaperId, savedLabel);
     } catch (err) {
+      if (controller.signal.aborted || savePaperSeqRef.current !== seq || projectIdRef.current !== reqProjectId) {
+        return;
+      }
       setFigError(`插入论文工坊失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      setSavingToPaper(false);
+      if (!controller.signal.aborted && savePaperSeqRef.current === seq && projectIdRef.current === reqProjectId) {
+        setSavingToPaper(false);
+      }
     }
   }, [targetPaperId, assembleFigureSpec, paperFigureLabel, figType, projectId, onSavedToPaper, lastAnalysisRunId, datasetLabel]);
 

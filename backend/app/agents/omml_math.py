@@ -14,6 +14,7 @@ Zero external binary dependencies (no pandoc, no TeX Live/MiKTeX):
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 import logging
 import re
@@ -1479,27 +1480,79 @@ def _is_escaped(text: str, pos: int) -> bool:
 
 
 def _find_code_spans(text: str) -> list[tuple[int, int]]:
-    """Locate markdown fenced/inline code and LaTeX verbatim/verb spans to ignore."""
+    """Locate markdown fenced/inline code and LaTeX verbatim/verb spans in linear/near-linear time."""
     spans: list[tuple[int, int]] = []
     n = len(text)
     i = 0
 
-    # LaTeX verbatim environments
-    verb_env_re = re.compile(
-        r"\\begin\{(verbatim|lstlisting|minted|Verbatim)\*?\}[\s\S]*?\\end\{\1\*?\}"
-    )
-    for m in verb_env_re.finditer(text):
-        spans.append((m.start(), m.end()))
-
-    # LaTeX \verb|...|
-    verb_inline_re = re.compile(r"\\verb\*?(.)")
-    for m in verb_inline_re.finditer(text):
+    # LaTeX verbatim environments (avoid regex [\s\S]*? backtracking on unclosed environments)
+    verb_open_re = re.compile(r"\\begin\{((?:verbatim|lstlisting|minted|Verbatim)\*?)\}")
+    unclosed_envs: set[str] = set()
+    cursor = 0
+    while cursor < n:
+        m = verb_open_re.search(text, cursor)
+        if not m:
+            break
         if _is_escaped(text, m.start()):
+            cursor = m.start() + 1
+            continue
+        env_tag = m.group(1)
+        if env_tag in unclosed_envs:
+            cursor = m.end()
+            continue
+        close_marker = f"\\end{{{env_tag}}}"
+        close_idx = text.find(close_marker, m.end())
+        if close_idx == -1:
+            unclosed_envs.add(env_tag)
+            cursor = m.end()
+            continue
+        end_pos = close_idx + len(close_marker)
+        spans.append((m.start(), end_pos))
+        cursor = end_pos
+
+    # LaTeX \verb|...| (track unclosed delimiters to avoid repeated full scans)
+    verb_inline_re = re.compile(r"\\verb\*?(.)")
+    unclosed_verb_delims: set[str] = set()
+    cursor = 0
+    while cursor < n:
+        m = verb_inline_re.search(text, cursor)
+        if not m:
+            break
+        if _is_escaped(text, m.start()):
+            cursor = m.start() + 1
             continue
         delim = m.group(1)
+        if delim in unclosed_verb_delims:
+            cursor = m.end()
+            continue
         end = text.find(delim, m.end())
-        if end != -1:
-            spans.append((m.start(), end + 1))
+        if end == -1:
+            unclosed_verb_delims.add(delim)
+            cursor = m.end()
+            continue
+        spans.append((m.start(), end + 1))
+        cursor = end + 1
+
+    # Lazy index of exact-length backtick runs so unmatched inline code stays O(n log n)
+    tick_runs_by_len: dict[int, list[int]] | None = None
+
+    def _get_tick_runs() -> dict[int, list[int]]:
+        nonlocal tick_runs_by_len
+        if tick_runs_by_len is not None:
+            return tick_runs_by_len
+        runs: dict[int, list[int]] = {}
+        p = 0
+        while p < n:
+            if text[p] == "`":
+                q = p
+                while q < n and text[q] == "`":
+                    q += 1
+                runs.setdefault(q - p, []).append(p)
+                p = q
+            else:
+                p += 1
+        tick_runs_by_len = runs
+        return runs
 
     # Markdown fenced blocks & inline backticks
     while i < n:
@@ -1525,26 +1578,16 @@ def _find_code_spans(text: str) -> list[tuple[int, int]]:
             while j < n and text[j] == "`":
                 j += 1
             tick_len = j - i
-            close_seq = "`" * tick_len
-            k = j
-            found_close = -1
-            while k < n:
-                idx = text.find(close_seq, k)
-                if idx == -1:
-                    break
-                # Ensure exact backtick count
-                after = idx + tick_len
-                if after < n and text[after] == "`":
-                    k = after
-                    while k < n and text[k] == "`":
-                        k += 1
+            starts = _get_tick_runs().get(tick_len)
+            if starts:
+                pos_idx = bisect_right(starts, j - 1)
+                if pos_idx < len(starts):
+                    found_close = starts[pos_idx] + tick_len
+                    spans.append((i, found_close))
+                    i = found_close
                     continue
-                found_close = after
-                break
-            if found_close != -1:
-                spans.append((i, found_close))
-                i = found_close
-                continue
+            i = j
+            continue
         i += 1
 
     if not spans:
@@ -1559,12 +1602,19 @@ def _find_code_spans(text: str) -> list[tuple[int, int]]:
     return merged
 
 
-def _pos_in_spans(pos: int, spans: list[tuple[int, int]]) -> tuple[bool, int]:
-    for s, e in spans:
+def _pos_in_spans(
+    pos: int,
+    spans: list[tuple[int, int]],
+    span_starts: list[int] | None = None,
+) -> tuple[bool, int]:
+    if not spans:
+        return False, pos
+    starts = span_starts if span_starts is not None else [s for s, _ in spans]
+    idx = bisect_right(starts, pos) - 1
+    if idx >= 0:
+        s, e = spans[idx]
         if s <= pos < e:
             return True, e
-        if pos < s:
-            break
     return False, pos
 
 
@@ -1580,10 +1630,20 @@ def extract_math_segments(text: str) -> list[dict[str, Any]]:
         return []
 
     code_spans = _find_code_spans(src)
+    code_span_starts = [s for s, _ in code_spans]
+    n_spans = len(code_spans)
+    span_idx = 0
     raw_segments: list[dict[str, Any]] = []
     n = len(src)
     i = 0
     text_start = 0
+
+    # Monotonic dead-zone boundaries eliminate quadratic rescans on unclosed delimiters
+    dead_bracket_until = -1
+    dead_paren_until = -1
+    dead_ddollar_until = -1
+    dead_dollar_until = -1
+    next_para_pos = -2  # -2 = uninitialized, -1 = none remaining
 
     def _flush_text(end_pos: int) -> None:
         if end_pos > text_start:
@@ -1605,20 +1665,23 @@ def extract_math_segments(text: str) -> list[dict[str, Any]]:
                 )
 
     while i < n:
-        in_code, code_end = _pos_in_spans(i, code_spans)
-        if in_code:
-            i = code_end
+        while span_idx < n_spans and code_spans[span_idx][1] <= i:
+            span_idx += 1
+        if span_idx < n_spans and code_spans[span_idx][0] <= i < code_spans[span_idx][1]:
+            i = code_spans[span_idx][1]
             continue
 
         # 1. \[ ... \] display math
-        if src.startswith(r"\[", i) and not _is_escaped(src, i):
+        if i >= dead_bracket_until and src.startswith(r"\[", i) and not _is_escaped(src, i):
             k = i + 2
             close_pos = -1
             while k < n:
                 idx = src.find(r"\]", k)
                 if idx == -1:
+                    dead_bracket_until = n
                     break
-                if _pos_in_spans(idx, code_spans)[0]:
+                if _pos_in_spans(idx, code_spans, code_span_starts)[0]:
+                    dead_bracket_until = idx
                     break
                 if not _is_escaped(src, idx):
                     close_pos = idx
@@ -1642,14 +1705,16 @@ def extract_math_segments(text: str) -> list[dict[str, Any]]:
                 continue
 
         # 2. \( ... \) inline math
-        if src.startswith(r"\(", i) and not _is_escaped(src, i):
+        if i >= dead_paren_until and src.startswith(r"\(", i) and not _is_escaped(src, i):
             k = i + 2
             close_pos = -1
             while k < n:
                 idx = src.find(r"\)", k)
                 if idx == -1:
+                    dead_paren_until = n
                     break
-                if _pos_in_spans(idx, code_spans)[0]:
+                if _pos_in_spans(idx, code_spans, code_span_starts)[0]:
+                    dead_paren_until = idx
                     break
                 if not _is_escaped(src, idx):
                     close_pos = idx
@@ -1673,14 +1738,16 @@ def extract_math_segments(text: str) -> list[dict[str, Any]]:
                 continue
 
         # 3. $$ ... $$ display math
-        if src.startswith("$$", i) and not _is_escaped(src, i):
+        if i >= dead_ddollar_until and src.startswith("$$", i) and not _is_escaped(src, i):
             k = i + 2
             close_pos = -1
             while k < n:
                 idx = src.find("$$", k)
                 if idx == -1:
+                    dead_ddollar_until = n
                     break
-                if _pos_in_spans(idx, code_spans)[0]:
+                if _pos_in_spans(idx, code_spans, code_span_starts)[0]:
+                    dead_ddollar_until = idx
                     break
                 if not _is_escaped(src, idx):
                     close_pos = idx
@@ -1704,36 +1771,44 @@ def extract_math_segments(text: str) -> list[dict[str, Any]]:
                 continue
 
         # 4. $ ... $ inline math
-        if src[i] == "$" and not _is_escaped(src, i):
+        if i >= dead_dollar_until and src[i] == "$" and not _is_escaped(src, i):
             after_open = src[i + 1] if i + 1 < n else ""
+            if next_para_pos == -2 or (next_para_pos != -1 and next_para_pos < i + 1):
+                next_para_pos = src.find("\n\n", i + 1)
+            next_code_start = code_spans[span_idx][0] if span_idx < n_spans else n
+            limit = min(n, next_para_pos if next_para_pos != -1 else n, next_code_start)
             k = i + 1
             close_pos = -1
-            while k < n:
-                if _pos_in_spans(k, code_spans)[0]:
+            while k < limit:
+                idx = src.find("$", k, limit)
+                if idx == -1:
+                    dead_dollar_until = limit
                     break
-                if src[k] == "\n" and k + 1 < n and src[k + 1] == "\n":
+                if _is_escaped(src, idx):
+                    k = idx + 1
+                    continue
+                if idx + 1 < n and src[idx + 1] == "$":
+                    # Do not pair single $ with $$
+                    k = idx + 2
+                    continue
+                inner = src[i + 1 : idx]
+                # Guard against currency ranges like "$5 and $10" or "$5-$10"
+                next_after_close = src[idx + 1] if idx + 1 < n else ""
+                starts_currency = after_open.isdigit() and inner.endswith((" ", "\t"))
+                ends_currency_digit = next_after_close.isdigit()
+                plain_spaced = (
+                    inner.startswith((" ", "\t"))
+                    and inner.endswith((" ", "\t"))
+                    and not re.search(r"[\\^_=+\-*/<>]", inner)
+                )
+                if not inner.strip() or ends_currency_digit or starts_currency or plain_spaced:
+                    close_pos = -1
                     break
-                if src[k] == "$" and not _is_escaped(src, k):
-                    if k + 1 < n and src[k + 1] == "$":
-                        # Do not pair single $ with $$
-                        k += 2
-                        continue
-                    inner = src[i + 1 : k]
-                    # Guard against currency ranges like "$5 and $10" or "$5-$10"
-                    next_after_close = src[k + 1] if k + 1 < n else ""
-                    starts_currency = after_open.isdigit() and inner.endswith((" ", "\t"))
-                    ends_currency_digit = next_after_close.isdigit()
-                    plain_spaced = (
-                        inner.startswith((" ", "\t"))
-                        and inner.endswith((" ", "\t"))
-                        and not re.search(r"[\\^_=+\-*/<>]", inner)
-                    )
-                    if not inner.strip() or ends_currency_digit or starts_currency or plain_spaced:
-                        close_pos = -1
-                        break
-                    close_pos = k
-                    break
-                k += 1
+                close_pos = idx
+                break
+            else:
+                if k >= limit and close_pos == -1:
+                    dead_dollar_until = limit
             if close_pos != -1:
                 _flush_text(i)
                 end_pos = close_pos + 1

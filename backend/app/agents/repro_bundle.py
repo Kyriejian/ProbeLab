@@ -45,7 +45,8 @@ BUNDLE_FILES = (
     "manifest.json",
 )
 
-_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+_PLAIN_NEG_NUMBER_RE = re.compile(r"^-(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
 _ABS_PATH_RE = re.compile(
     r"(?:[A-Za-z]:\\(?:Users|Documents and Settings|Windows|Program Files|[^\s\"',;<>|]+)\\[^\s\"',;<>|]*)"
     r"|(?:[A-Za-z]:/(?:Users|[^\s\"',;<>|]+)/[^\s\"',;<>|]*)"
@@ -72,8 +73,18 @@ def sanitize_csv_cell(value: Any, *, enabled: bool = True) -> str:
             return ""
         return repr(fv)
     text = str(value)
-    if enabled and text and (text[0] in _CSV_FORMULA_PREFIXES or text.lstrip(" \t")[:1] in ("=", "+", "@")):
-        return "'" + text
+    if enabled and text:
+        stripped = text.lstrip(" \t\r\n\v\f")
+        is_plain_neg = (
+            text[0] == "-"
+            and bool(_PLAIN_NEG_NUMBER_RE.fullmatch(text))
+            and math.isfinite(float(text))
+        )
+        if not is_plain_neg and (
+            text[0] in _CSV_FORMULA_PREFIXES
+            or stripped[:1] in ("=", "+", "-", "@")
+        ):
+            return "'" + text
     return text
 
 
@@ -602,8 +613,9 @@ def build_r_script(
             ])
 
     # Honest fallback reading data.csv without inventing unsupported model formulas
+    safe_method = re.sub(r"[\r\n\x00]+", " ", str(method or "analysis")).strip() or "analysis"
     return "\n".join([
-        f"# Reproducible R starter script for method: {method}",
+        f"# Reproducible R starter script for method: {safe_method}",
         "# Inspect data.csv and result.json for raw inputs and computed outputs.",
         "raw <- read.csv('data.csv', stringsAsFactors = FALSE, check.names = FALSE)",
         "print(str(raw))",

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { getPrismaSummary } from '../../apiR8Platform';
 import type { PrismaSummaryResponse } from '../../types/r8Platform';
@@ -16,20 +16,46 @@ export const PrismaScreeningStrip: React.FC<PrismaScreeningStripProps> = ({
 }) => {
   const [summary, setSummary] = useState<PrismaSummaryResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const reqSeqRef = useRef(0);
 
   const load = async (force = false) => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     try {
       const res = await getPrismaSummary(projectId, { force });
-      setSummary(res);
+      if (reqSeqRef.current === seq) {
+        setSummary(res);
+      }
     } finally {
-      setLoading(false);
+      if (reqSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    void load(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setSummary(null);
+  }, [projectId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const seq = ++reqSeqRef.current;
+    setLoading(true);
+    void getPrismaSummary(projectId, { force: false })
+      .then((res) => {
+        if (!cancelled && reqSeqRef.current === seq) {
+          setSummary(res);
+        }
+      })
+      .finally(() => {
+        if (!cancelled && reqSeqRef.current === seq) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+      reqSeqRef.current += 1;
+    };
   }, [projectId, refreshToken]);
 
   const available = Boolean(summary?.available);

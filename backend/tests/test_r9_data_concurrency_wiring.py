@@ -703,3 +703,37 @@ def test_06_main_app_e2e_meta_stats_repro_export_readiness_and_overflow_400(
         fp_resp = client.post("/api/figures/export-png", json={"spec": valid_spec, "dpi": 300})
         assert fp_resp.status_code == 400, fp_resp.text
         assert "溢出" in fp_resp.json()["detail"]
+
+
+def test_07_ingest_local_pdf_timeout_raises_clear_value_error(
+    r9d_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hanging PDF extraction must time out cleanly via PDF_PARSE_TIMEOUT_SEC with ValueError."""
+    proj = _make_project(r9d_env["tmp_path"], "PDF Timeout Guard")
+    pid = proj["id"]
+    release = threading.Event()
+    started = threading.Event()
+
+    def _hanging_extract(_raw: bytes):
+        started.set()
+        release.wait(timeout=2.0)
+        return [{"page_number": 1, "text": "never reached"}], {"title": "Stuck"}
+
+    monkeypatch.setattr(lit_library, "PDF_PARSE_TIMEOUT_SEC", 0.05)
+    monkeypatch.setattr(lit_library, "_extract_pdf_pages", _hanging_extract)
+
+    try:
+        with pytest.raises(ValueError, match="PDF 解析超时，请检查文件是否损坏或页流异常。"):
+            asyncio.run(
+                lit_library.ingest_local_pdf(
+                    pid,
+                    b"%PDF-1.7\n% synthetic hanging pdf\n%%EOF\n",
+                    filename="hanging.pdf",
+                )
+            )
+    finally:
+        release.set()
+
+    assert started.is_set()
+    assert storage.count_project_papers(pid) == 0

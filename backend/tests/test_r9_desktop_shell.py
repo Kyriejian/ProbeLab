@@ -754,3 +754,162 @@ def test_desktop_static_hygiene_and_preload_unchanged_contract() -> None:
     assert "nodeIntegration: true" not in combined
     assert "contextIsolation: false" not in combined
     assert "sandbox: false" not in combined
+
+
+def test_force_kill_windows_fallback_all_branches() -> None:
+    """forceKillWindows must invoke killFn('SIGKILL') and report real liveness across all failure branches."""
+    script = f"""
+const EventEmitter = require('node:events');
+const m = require({json.dumps(str(MAIN_CJS))});
+
+function makeProc(pid) {{
+  const p = new EventEmitter();
+  p.pid = pid;
+  p.exitCode = null;
+  p.signalCode = null;
+  p.unref = () => {{}};
+  return p;
+}}
+
+async function runCase(mode, killStops) {{
+  const proc = makeProc(90001);
+  let alive = true;
+  const sigs = [];
+  const syncCalls = [];
+  const res = await m.stopProcessTreeGracefully(proc, {{
+    platform: 'win32',
+    graceTimeoutMs: 120,
+    pollMs: 10,
+    isAliveFn: () => alive,
+    killFn: (pid, sig) => {{
+      sigs.push({{ pid, sig }});
+      if (killStops) alive = false;
+    }},
+    spawnSyncFn: (cmd, args) => {{
+      syncCalls.push({{ cmd, args }});
+      if (mode === 'error_sync_kills') alive = false;
+    }},
+    spawnFn: (_cmd, args) => {{
+      const isForce = args.includes('/F');
+      if (!isForce) {{
+        const soft = new EventEmitter();
+        soft.unref = () => {{}};
+        setTimeout(() => soft.emit('exit', 128), 5);
+        return soft;
+      }}
+      if (mode === 'throw') {{
+        throw new Error('spawn EACCES');
+      }}
+      if (mode === 'no_emitter') {{
+        return {{}};
+      }}
+      const force = new EventEmitter();
+      force.unref = () => {{}};
+      setTimeout(() => {{
+        if (mode === 'error_still_alive' || mode === 'error_sync_kills') {{
+          force.emit('error', new Error('ENOENT taskkill'));
+        }} else if (mode === 'exit_nonzero_dead') {{
+          alive = false;
+          force.emit('exit', 1);
+        }} else {{
+          force.emit('exit', 1);
+        }}
+      }}, 5);
+      return force;
+    }},
+  }});
+  return {{ res, sigs, syncCalls }};
+}}
+
+(async () => {{
+  const out = {{
+    errKilled: await runCase('error_still_alive', true),
+    errStillAlive: await runCase('error_still_alive', false),
+    errSyncKills: await runCase('error_sync_kills', false),
+    exitNonzeroAliveKilled: await runCase('exit_nonzero', true),
+    exitNonzeroStillAlive: await runCase('exit_nonzero', false),
+    exitNonzeroAlreadyDead: await runCase('exit_nonzero_dead', true),
+    noEmitterKilled: await runCase('no_emitter', true),
+    noEmitterStillAlive: await runCase('no_emitter', false),
+    throwKilled: await runCase('throw', true),
+    throwStillAlive: await runCase('throw', false),
+  }};
+  console.log(JSON.stringify(out));
+}})();
+"""
+    out = _run_node_json(script)
+    assert out["errKilled"]["res"] == {"stopped": True, "forced": True}
+    assert out["errKilled"]["sigs"] == [{"pid": 90001, "sig": "SIGKILL"}]
+    assert len(out["errKilled"]["syncCalls"]) == 1
+
+    assert out["errStillAlive"]["res"] == {"stopped": False, "forced": True}
+    assert out["errStillAlive"]["sigs"] == [{"pid": 90001, "sig": "SIGKILL"}]
+    assert len(out["errStillAlive"]["syncCalls"]) == 1
+
+    assert out["errSyncKills"]["res"] == {"stopped": True, "forced": True}
+    assert out["errSyncKills"]["sigs"] == [{"pid": 90001, "sig": "SIGKILL"}]
+
+    assert out["exitNonzeroAliveKilled"]["res"] == {"stopped": True, "forced": True}
+    assert out["exitNonzeroAliveKilled"]["sigs"] == [{"pid": 90001, "sig": "SIGKILL"}]
+
+    assert out["exitNonzeroStillAlive"]["res"] == {"stopped": False, "forced": True}
+    assert out["exitNonzeroStillAlive"]["sigs"] == [{"pid": 90001, "sig": "SIGKILL"}]
+
+    assert out["exitNonzeroAlreadyDead"]["res"] == {"stopped": True, "forced": True}
+    assert out["exitNonzeroAlreadyDead"]["sigs"] == []
+
+    assert out["noEmitterKilled"]["res"] == {"stopped": True, "forced": True}
+    assert out["noEmitterKilled"]["sigs"] == [{"pid": 90001, "sig": "SIGKILL"}]
+    assert out["noEmitterStillAlive"]["res"] == {"stopped": False, "forced": True}
+
+    assert out["throwKilled"]["res"] == {"stopped": True, "forced": True}
+    assert out["throwKilled"]["sigs"] == [{"pid": 90001, "sig": "SIGKILL"}]
+    assert out["throwStillAlive"]["res"] == {"stopped": False, "forced": True}
+
+
+def test_is_path_within_dir_and_log_redaction_win_long_path_prefix() -> None:
+    """Windows \\\\?\\ drive and UNC long-path prefixes must normalize for containment & log redaction."""
+    script = f"""
+const m = require({json.dumps(str(MAIN_CJS))});
+const baseDrive = 'C:\\\\Users\\\\researcher\\\\AppData\\\\ProbeLab';
+const longTarget = '\\\\\\\\?\\\\C:\\\\Users\\\\researcher\\\\AppData\\\\ProbeLab\\\\desktop-logs\\\\app.log';
+const longBase = '\\\\\\\\?\\\\c:\\\\users\\\\researcher\\\\appdata\\\\probelab';
+const longOutside = '\\\\\\\\?\\\\D:\\\\Other\\\\secret.log';
+const uncBase = '\\\\\\\\fileserver\\\\share\\\\probelab';
+const uncLongTarget = '\\\\\\\\?\\\\UNC\\\\fileserver\\\\share\\\\probelab\\\\logs\\\\out.log';
+const uncLongOutside = '\\\\\\\\?\\\\UNC\\\\otherhost\\\\share\\\\probelab\\\\logs\\\\out.log';
+
+console.log(JSON.stringify({{
+  longTargetInBase: m.isPathWithinDir(longTarget, baseDrive, {{ platform: 'win32' }}),
+  plainTargetInLongBase: m.isPathWithinDir(baseDrive + '\\\\a.log', longBase, {{ platform: 'win32' }}),
+  longOutside: m.isPathWithinDir(longOutside, baseDrive, {{ platform: 'win32' }}),
+  uncLongInBase: m.isPathWithinDir(uncLongTarget, uncBase, {{ platform: 'win32' }}),
+  uncLongOutside: m.isPathWithinDir(uncLongOutside, uncBase, {{ platform: 'win32' }}),
+  redactedData: m.formatSafeLogPath(longTarget, {{
+    dataDir: baseDrive,
+    homeDir: 'C:\\\\Users\\\\researcher',
+    platform: 'win32',
+  }}),
+  redactedHome: m.formatSafeLogPath('\\\\\\\\?\\\\C:\\\\Users\\\\researcher\\\\notes.txt', {{
+    dataDir: 'D:\\\\ProbeLabData',
+    homeDir: 'C:\\\\Users\\\\researcher',
+    platform: 'win32',
+  }}),
+  revealBlocked: m.isAllowedRevealPath(longTarget, {{
+    allowedDirs: [baseDrive],
+    checkExists: false,
+    platform: 'win32',
+  }}),
+}}));
+"""
+    out = _run_node_json(script)
+    assert out["longTargetInBase"] is True
+    assert out["plainTargetInLongBase"] is True
+    assert out["longOutside"] is False
+    assert out["uncLongInBase"] is True
+    assert out["uncLongOutside"] is False
+    assert out["redactedData"].startswith("<DATA_DIR>")
+    assert "researcher" not in out["redactedData"]
+    assert out["redactedHome"].startswith("<USER_HOME>")
+    assert "researcher" not in out["redactedHome"]
+    assert out["revealBlocked"] is False

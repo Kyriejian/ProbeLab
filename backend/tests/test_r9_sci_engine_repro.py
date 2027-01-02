@@ -626,3 +626,36 @@ def test_09_router_advanced_persistence_repro_and_idor(r9_env) -> None:
     # 6) Non-existent run returns HTTP 404
     r_missing = client.get(f"/api/projects/{proj_a['id']}/analysis-runs/arun_doesnotexist/repro-bundle")
     assert r_missing.status_code == 404
+
+
+def test_10_r_script_fallback_newline_injection_and_csv_formula_hardening() -> None:
+    """Fallback R script comment must strip CR/LF/NUL, and CSV cells must guard leading whitespace/newlines."""
+    r_script = repro_bundle.build_r_script("custom\nsystem('whoami')\r\n\x00stop('pwn')", {}, {})
+    lines = r_script.splitlines()
+    assert lines[0].startswith("# Reproducible R starter script for method: ")
+    assert "custom system('whoami') stop('pwn')" in lines[0]
+    assert "\x00" not in r_script
+    assert not any(ln.lstrip().startswith(("system(", "stop(")) for ln in lines)
+
+    r_empty = repro_bundle.build_r_script("\r\n\x00  ", {}, {})
+    assert r_empty.splitlines()[0] == "# Reproducible R starter script for method: analysis"
+
+    # CSV formula neutralization across newline & extended leading whitespace
+    assert repro_bundle.sanitize_csv_cell("\n=1+1") == "'\n=1+1"
+    assert repro_bundle.sanitize_csv_cell(" \t\r\n\v\f=SUM(A1)") == "' \t\r\n\v\f=SUM(A1)"
+    assert repro_bundle.sanitize_csv_cell(" \t+cmd") == "' \t+cmd"
+    assert repro_bundle.sanitize_csv_cell("\v-1+1") == "'\v-1+1"
+    assert repro_bundle.sanitize_csv_cell("\f@HYPERLINK") == "'\f@HYPERLINK"
+    assert repro_bundle.sanitize_csv_cell(" -3.14") == "' -3.14"
+    assert repro_bundle.sanitize_csv_cell("-3.14\n") == "'-3.14\n"
+    assert repro_bundle.sanitize_csv_cell("-1+1") == "'-1+1"
+    assert repro_bundle.sanitize_csv_cell("-SUM(A1)") == "'-SUM(A1)"
+    assert repro_bundle.sanitize_csv_cell("-inf") == "'-inf"
+    assert repro_bundle.sanitize_csv_cell("-1e999") == "'-1e999"
+
+    # Plain finite negative numbers remain unquoted
+    assert repro_bundle.sanitize_csv_cell(-2.5) == "-2.5"
+    assert repro_bundle.sanitize_csv_cell(-3) == "-3"
+    assert repro_bundle.sanitize_csv_cell("-3.14") == "-3.14"
+    assert repro_bundle.sanitize_csv_cell("-1.2e-3") == "-1.2e-3"
+    assert repro_bundle.sanitize_csv_cell("-0") == "-0"

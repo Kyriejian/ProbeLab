@@ -30,6 +30,7 @@ DEFAULT_MATRIX_COLUMNS = [
 ]
 MODEL_REQUIRED_MSG = "自动抽取多文献结构化对比矩阵需要配置可用大模型，请在「设置 → 模型配置」中配置后重试。当前仍可自由浏览文献库、全文检索与查看原文页码。"
 MAX_PDF_BYTES = 64 * 1024 * 1024
+PDF_PARSE_TIMEOUT_SEC = 60.0
 MATRIX_MAX_CHUNKS_PER_PAPER = 8
 MATRIX_MAX_CHARS_PER_PAPER = 6000
 MATRIX_MAP_CONCURRENCY = 4
@@ -689,7 +690,13 @@ async def ingest_local_pdf(project_id: str, raw: bytes, filename: str = "paper.p
     if len(raw) > MAX_PDF_BYTES:
         raise ValueError("PDF 超过 64 MB 大小限制。")
     pdf_citations_jobs.ensure_r8_schema()
-    pages, pdf_metadata = await asyncio.to_thread(_extract_pdf_pages, raw)
+    try:
+        pages, pdf_metadata = await asyncio.wait_for(
+            asyncio.to_thread(_extract_pdf_pages, raw),
+            timeout=PDF_PARSE_TIMEOUT_SEC,
+        )
+    except asyncio.TimeoutError as exc:
+        raise ValueError("PDF 解析超时，请检查文件是否损坏或页流异常。") from exc
     paper_metadata = _derive_pdf_metadata(pages, pdf_metadata, metadata)
     paper_metadata.update({"source_type": str((metadata or {}).get("source_type") or "upload")})
     paper = storage.upsert_project_paper(project_id, paper_metadata)
