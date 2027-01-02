@@ -138,10 +138,12 @@ class StreamingThinkParser:
 
     _OPEN = "<think>"
     _CLOSE = "</think>"
+    MAX_THINK_DEPTH = 10  # P1: 最大嵌套深度保护
 
     def __init__(self) -> None:
         self.in_think: bool = False
         self._buf: str = ""
+        self._depth: int = 0  # P1: 当前嵌套深度跟踪
 
     @staticmethod
     def _partial_suffix_len(buf_lower: str, tag: str) -> int:
@@ -166,6 +168,14 @@ class StreamingThinkParser:
                     if idx > 0:
                         text_parts.append(self._buf[:idx])
                     self._buf = self._buf[idx + len(self._OPEN) :]
+                    # P1: 检查嵌套深度限制
+                    self._depth += 1
+                    if self._depth > self.MAX_THINK_DEPTH:
+                        # 达到深度限制，将剩余内容作为普通文本处理
+                        text_parts.append(self._buf)
+                        self._buf = ""
+                        self._depth = 0
+                        break
                     self.in_think = True
                     continue
                 keep = self._partial_suffix_len(lower, self._OPEN)
@@ -184,6 +194,7 @@ class StreamingThinkParser:
                         reason_parts.append(self._buf[:idx])
                     self._buf = self._buf[idx + len(self._CLOSE) :]
                     self.in_think = False
+                    self._depth = max(0, self._depth - 1)  # P1: 退出think块时递减深度
                     continue
                 keep = self._partial_suffix_len(lower, self._CLOSE)
                 if keep > 0:
@@ -200,6 +211,7 @@ class StreamingThinkParser:
         """Flush buffered tail at end of stream without leaking unclosed think text into body."""
         rem = self._buf
         self._buf = ""
+        self._depth = 0  # P1: flush 时重置深度
         if not rem:
             return "", ""
         if self.in_think:
@@ -255,6 +267,7 @@ def _openai_endpoint(base_url: str, path: str) -> str:
 
 
 async def list_models(base_url: str, api_key: str, provider_type: str = "openai") -> list[dict[str, Any]]:
+    """Get available models from a provider endpoint."""
     local = is_local_url(base_url)
     if not api_key.strip() and not local:
         raise ValueError("请先配置 API Key 后再获取模型列表。")
@@ -268,7 +281,12 @@ async def list_models(base_url: str, api_key: str, provider_type: str = "openai"
         if api_key.strip():
             headers["Authorization"] = f"Bearer {api_key.strip()}"
 
-    async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+    # P1: list_models 添加显式 timeout=httpx.Timeout(15.0, connect=5.0)
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(15.0, connect=5.0),  # P1: 显式超时设置
+        follow_redirects=True,
+        max_redirects=3,  # P1: SSRF防护 - 限制重定向次数
+    ) as client:
         resp = await client.get(url, headers=headers)
         if resp.status_code >= 400:
             detail = resp.text[:400]

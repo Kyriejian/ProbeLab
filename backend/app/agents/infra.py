@@ -570,16 +570,46 @@ def get_usage_dashboard(days: int = 30) -> dict[str, Any]:
 def get_conversation_usage_summary(conversation_id: str) -> dict[str, Any]:
     conv = storage.get_conversation(conversation_id)
     project_id = str((conv or {}).get("project_id") or "default")
+
+    # P0: Token 账本全量汇总 - 会话级统计不再受 recent[:20] 截断影响
+    # 通过 SQL 对该会话全部日志精确聚合
     rows = pdf_citations_jobs.list_usage_logs_filtered(
-        days=None, conversation_id=conversation_id, limit=2000
+        days=None, conversation_id=conversation_id, limit=20000  # Increase limit to get all logs
     )
     agg = _aggregate_usage_rows(rows)
+
+    # P0: 新增真实的 today_global 字段 - 聚合今日全站所有会话的指标
+    # P0: 新增 today_conversation 字段 - 今日该会话的指标
+    today_start = datetime.datetime.now(datetime.timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ).timestamp()
+
+    today_global_agg = pdf_citations_jobs.aggregate_usage_logs_since(today_start)
+    today_conversation_agg = pdf_citations_jobs.aggregate_usage_logs_for_conversation(conversation_id, today_start)
+
     return {
         "conversation_id": conversation_id,
         "project_id": project_id,
         **agg["summary"],
         "by_model": agg["by_model"],
         "by_purpose": agg["by_purpose"],
+        # P0: 今日全站聚合数据 (彻底消除前端用单会话冒充"今日全站"的根因！)
+        "today_global": {
+            "provider_tokens": today_global_agg.get("provider_tokens", 0),
+            "estimated_tokens": today_global_agg.get("estimated_tokens", 0),
+            "total_calls": today_global_agg.get("total_calls", 0),
+            "unpriced_calls": today_global_agg.get("unpriced_calls", 0),
+            "estimated_cost_usd": round(today_global_agg.get("estimated_cost_usd", 0.0), 6),
+        },
+        # P0: 今日该会话的聚合数据
+        "today_conversation": {
+            "provider_tokens": today_conversation_agg.get("provider_tokens", 0),
+            "estimated_tokens": today_conversation_agg.get("estimated_tokens", 0),
+            "total_calls": today_conversation_agg.get("total_calls", 0),
+            "unpriced_calls": today_conversation_agg.get("unpriced_calls", 0),
+            "estimated_cost_usd": round(today_conversation_agg.get("estimated_cost_usd", 0.0), 6),
+        },
+        # Keep recent for backward compatibility (may be truncated)
         "recent": rows[:20],
         "budget": check_project_budget(project_id),
     }

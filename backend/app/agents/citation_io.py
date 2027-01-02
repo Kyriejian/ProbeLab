@@ -643,6 +643,7 @@ def import_citations_to_project(
     fmt: str = "auto",
     dois: list[str] | None = None,
     screening_stage: str = "included",
+    deduplicate: bool = True,  # P1: 题录导入去重开关 (default True for backward compatibility)
 ) -> dict[str, Any]:
     """Import BibTeX, RIS, or DOI/arXiv identifier lists atomically into a project's library."""
     stage = str(screening_stage or "included").strip().lower()
@@ -743,7 +744,7 @@ def import_citations_to_project(
     duplicate_count = 0
     for cand in candidates:
         saved, action = pdf_citations_jobs.atomic_upsert_project_paper(
-            project_id, cand, skip_if_duplicate=True
+            project_id, cand, skip_if_duplicate=deduplicate  # P1: 使用传入的 deduplicate 参数
         )
         if action == "duplicate":
             duplicate_count += 1

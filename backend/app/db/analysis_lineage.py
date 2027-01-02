@@ -587,14 +587,21 @@ def mark_dependents_stale(
     current_sha256: str = "",
     reason: str = "source_modified",
     project_id: str | None = None,
+    batch_size: int | None = None,  # P1: 批量更新保护避免超大项目 OOM
+    max_updates: int = 10000,  # P1: 默认最大更新数保护
 ) -> int:
-    """Eagerly flag downstream lineage edges as stale when an upstream source mutates."""
+    """Eagerly flag downstream lineage edges as stale when an upstream source mutates.
+
+    P1: 批量更新增加分批/上限保护避免超大项目 OOM。默认 max_updates=10000。
+    """
     sk = str(source_kind or "").strip().lower()
     sid = str(source_id or "").strip()
     if not sk or not sid:
         return 0
     now = _now()
     clean_reason = str(reason or "source_modified").strip()[:160]
+    batch_sz = batch_size if batch_size is not None else 5000  # P1: 默认分批大小
+    max_upd = max(100, min(100000, int(max_updates)))  # P1: 保证在合理范围内
 
     def _op() -> int:
         with immediate_tx() as conn:
@@ -607,15 +614,31 @@ def mark_dependents_stale(
             if current_sha256:
                 clauses.append("(recorded_source_sha256 != ? OR stale = 0)")
                 params.append(str(current_sha256).strip())
-            cur = conn.execute(
-                f"""
-                UPDATE entity_lineage
-                SET stale = 1, reason = ?, updated_at = ?
-                WHERE {' AND '.join(clauses)}
-                """,
-                [clean_reason, now, *params],
-            )
-            return int(cur.rowcount or 0)
+
+            # P1: 批量更新以避免 OOM
+            total_updated = 0
+            offset = 0
+            while total_updated < max_upd:
+                cur = conn.execute(
+                    f"""
+                    UPDATE entity_lineage
+                    SET stale = 1, reason = ?, updated_at = ?
+                    WHERE rowid IN (
+                        SELECT rowid FROM entity_lineage
+                        WHERE {' AND '.join(clauses)}
+                        LIMIT ? OFFSET ?
+                    )
+                    """,
+                    [clean_reason, now, batch_sz, offset, *params],
+                )
+                updated_count = int(cur.rowcount or 0)
+                total_updated += updated_count
+
+                if updated_count < batch_sz:
+                    break
+                offset += batch_sz
+
+            return total_updated
 
     return run_with_busy_retry(_op)
 

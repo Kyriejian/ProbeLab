@@ -822,6 +822,49 @@ def list_usage_logs_filtered(
         return [_usage_row_dict(r) for r in rows]
 
 
+def aggregate_usage_logs_since(since_ts: float) -> dict[str, Any]:
+    """Aggregate usage logs since timestamp for today_global calculation.
+
+    Returns aggregated metrics across ALL conversations for today.
+    """
+    with storage.get_conn() as conn:
+        ensure_r8_schema(conn)
+        rows = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(CASE WHEN usage_estimated = 0 THEN COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0) ELSE 0 END), 0) AS provider_tokens,
+                COALESCE(SUM(CASE WHEN usage_estimated = 1 THEN 1 ELSE 0 END), 0) AS estimated_tokens,
+                COUNT(*) AS total_calls,
+                COALESCE(SUM(CASE WHEN total_tokens = 0 AND prompt_tokens = 0 AND completion_tokens = 0 THEN 1 ELSE 0 END), 0) AS unpriced_calls,
+                COALESCE(SUM(estimated_cost_usd), 0.0) AS estimated_cost_usd
+            FROM usage_logs
+            WHERE created_at >= ?
+            """,
+            (float(since_ts),),
+        ).fetchone()
+        return dict(rows or {})
+
+
+def aggregate_usage_logs_for_conversation(conversation_id: str, since_ts: float) -> dict[str, Any]:
+    """Aggregate usage logs for a specific conversation since timestamp."""
+    with storage.get_conn() as conn:
+        ensure_r8_schema(conn)
+        rows = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(CASE WHEN usage_estimated = 0 THEN COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0) ELSE 0 END), 0) AS provider_tokens,
+                COALESCE(SUM(CASE WHEN usage_estimated = 1 THEN 1 ELSE 0 END), 0) AS estimated_tokens,
+                COUNT(*) AS total_calls,
+                COALESCE(SUM(CASE WHEN total_tokens = 0 AND prompt_tokens = 0 AND completion_tokens = 0 THEN 1 ELSE 0 END), 0) AS unpriced_calls,
+                COALESCE(SUM(estimated_cost_usd), 0.0) AS estimated_cost_usd
+            FROM usage_logs
+            WHERE conversation_id = ? AND created_at >= ?
+            """,
+            (str(conversation_id), float(since_ts)),
+        ).fetchone()
+        return dict(rows or {})
+
+
 def set_project_budget(
     project_id: str,
     *,

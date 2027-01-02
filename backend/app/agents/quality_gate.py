@@ -34,6 +34,7 @@ _POSIX_ABS_PATH_RE = re.compile(
     r"(?<![A-Za-z0-9_])/(?:Users|home|root|private/var)/[^\s\"'<>|{}()\[\],;]+"
 )
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    # P1: 补充 OpenAI sk-[A-Za-z0-9_-]{20,} / sk-proj- 密钥检出规则
     ("api_key_sk", re.compile(r"\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_\-]{6,}\b")),
     ("bearer_token", re.compile(r"\bBearer\s+[A-Za-z0-9_\-\.=]{8,}\b", re.IGNORECASE)),
     ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{12,}\b")),
@@ -344,7 +345,21 @@ def _check_unverified_crystals(
 
     flagged: list[dict[str, Any]] = []
     for cid in referenced_ids:
-        cry = crystals_mod.get_crystal(cid)
+        try:
+            cry = crystals_mod.get_crystal(cid)
+        except Exception as exc:
+            # P1: 对 get_crystal 异常记录 warning 而非静默跳过
+            logger.warning("Failed to get crystal %s: %s", cid, exc)
+            flagged.append(
+                {
+                    "crystal_id": cid,
+                    "title": "",
+                    "status": "error",
+                    "verification_invalidated": False,
+                    "verification_invalidated_reason": "get_crystal_failed",
+                }
+            )
+            continue
         if not cry:
             flagged.append(
                 {

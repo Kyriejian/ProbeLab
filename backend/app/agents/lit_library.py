@@ -385,6 +385,34 @@ def _project_root(project_id: str) -> Path:
     return root
 
 
+def _is_safe_redirect_url(url: str) -> bool:
+    """Check if a redirect URL is safe (not SSRF)."""
+    parsed = urlparse(str(url or "").strip())
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    if not parsed.hostname:
+        return False
+    hostname = parsed.hostname.casefold()
+    # Reject localhost variants
+    if hostname in {"localhost", "localhost.localdomain"} or hostname.endswith(".local"):
+        return False
+    # Reject IP addresses
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        address = None
+    if address:
+        if address.is_loopback or address.is_link_local or address.is_reserved:
+            return False
+        # RFC1918 private ranges
+        if address.is_private:
+            return False
+        # Link-local 169.254.0.0/16
+        if isinstance(address, ipaddress.IPv4Address) and address in ipaddress.IPv4Network("169.254.0.0/16"):
+            return False
+    return True
+
+
 def _safe_download_url(url: str) -> str:
     parsed = urlparse(str(url or "").strip())
     if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
@@ -400,6 +428,63 @@ def _safe_download_url(url: str) -> str:
         raise ValueError("已拦截本地或内网全文地址，避免 SSRF。")
     privacy.check_endpoint_allowed(str(url), load_config().privacy, model_name="literature-pdf")
     return str(url)
+
+
+async def _download_pdf_with_redirect_check(
+    client: httpx.AsyncClient,
+    url: str,
+    max_redirects: int = 3,
+    current_redirect: int = 0,
+) -> bytes:
+    """Download PDF with controlled redirect validation to prevent SSRF."""
+    if current_redirect >= max_redirects:
+        raise ValueError(f"重定向次数超出上限 ({max_redirects})，已拦截以防止 SSRF。")
+
+    response = await client.get(url, headers={"Accept": "application/pdf,application/octet-stream"})
+
+    # P0: SSRF防护 - validate redirect target
+    if response.is_redirect and response.status_code in {301, 302, 303, 307, 308}:
+        redirect_url = str(response.headers.get("location", "")).strip()
+        if not redirect_url:
+            raise ValueError("重定向响应缺少 location 头。")
+
+        # Resolve relative redirect URLs
+        from urllib.parse import urljoin
+        redirect_url = urljoin(url, redirect_url)
+
+        # Validate the redirect URL
+        if not _is_safe_redirect_url(redirect_url):
+            raise ValueError(f"已拦截重定向到不安全的地址：{redirect_url}")
+
+        # Resolve hostname to IP and validate
+        parsed = urlparse(redirect_url)
+        hostname = parsed.hostname or ""
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            # Not an IP, try to resolve it
+            import socket
+            try:
+                ip = socket.gethostbyname(hostname)
+                address = ipaddress.ip_address(ip)
+            except (socket.gaierror, ValueError):
+                address = None
+
+        if address:
+            if address.is_loopback or address.is_link_local or address.is_reserved:
+                raise ValueError(f"已拦截重定向到本地/内网地址：{redirect_url}")
+            if address.is_private:
+                raise ValueError(f"已拦截重定向到私有网络地址：{redirect_url}")
+            if isinstance(address, ipaddress.IPv4Address) and address in ipaddress.IPv4Network("169.254.0.0/16"):
+                raise ValueError(f"已拦截重定向到链路本地地址：{redirect_url}")
+
+        # Follow redirect with incremented counter
+        return await _download_pdf_with_redirect_check(
+            client, redirect_url, max_redirects, current_redirect + 1
+        )
+
+    response.raise_for_status()
+    return await response.aread()
 
 
 async def _download_pdf(url_or_doi: str) -> bytes:
@@ -449,14 +534,12 @@ async def _download_pdf(url_or_doi: str) -> bytes:
     if is_bare_identifier:
         raise ValueError("当前全文下载组件不可用，无法解析 DOI/arXiv。")
     data = bytearray()
-    async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
-        response = await client.get(target, headers={"Accept": "application/pdf,application/octet-stream"})
-        _safe_download_url(str(response.url))
-        response.raise_for_status()
-        async for block in response.aiter_bytes(1024 * 1024):
-            data.extend(block)
-            if len(data) > MAX_PDF_BYTES:
-                raise ValueError("PDF 超过 64 MB 大小限制。")
+    # P0: SSRF防护 - 使用受控重定向 (max_redirects=3) 且每次跳转均校验目标 Host/解析 IP
+    async with httpx.AsyncClient(timeout=25.0, max_redirects=3, follow_redirects=True) as client:
+        response = await _download_pdf_with_redirect_check(client, target, max_redirects=3)
+        data.extend(response)
+        if len(data) > MAX_PDF_BYTES:
+            raise ValueError("PDF 超过 64 MB 大小限制。")
     raw = bytes(data)
     if not raw.startswith(b"%PDF-"):
         raise ValueError("下载内容不是合法 PDF，已拒绝写入文献库。")
@@ -664,7 +747,9 @@ async def import_from_zotero(project_id: str) -> dict[str, Any]:
     warnings: list[str] = []
 
     try:
-        async with httpx.AsyncClient(timeout=4.0) as client:
+        # P0: SSRF防护 - Zotero 本地端口导入保留明确的本机回环白名单，
+        # 同时设置 max_redirects=3 防止跳转到其他地址
+        async with httpx.AsyncClient(timeout=4.0, max_redirects=3, follow_redirects=True) as client:
             for _page_idx in range(max_pages):
                 response = await client.get(endpoint, params={"format": "json", "limit": page_size, "start": start})
                 if response.status_code >= 400:

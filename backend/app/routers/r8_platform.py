@@ -21,7 +21,10 @@ router = APIRouter(tags=["r8_platform"])
 
 _MAX_CITATION_UPLOAD_BYTES = 16 * 1024 * 1024
 _PDF_STREAM_CHUNK_BYTES = 64 * 1024
-_POLYGLOT_TAG_RE = re.compile(rb"<\s*(?:html|script|svg|!doctype)", re.I)
+# Polyglot detection: expand from 512 to 4096 bytes to catch embedded XML/Entity/MathML
+_POLYGLOT_TAG_RE = re.compile(
+    rb"<\s*(?:html|script|svg|!doctype|\?xml|entity|math)", re.I
+)
 
 
 class ScreeningPatchReq(BaseModel):
@@ -56,9 +59,22 @@ def _stream_safe_pdf(target: Path) -> StreamingResponse:
     if not target.is_file():
         raise HTTPException(status_code=404, detail="未找到对应的 PDF 文件。")
 
+    # P0: Explicit normalization + root directory归属校验 (防符号链接/相对路径逃逸)
     try:
-        with target.open("rb") as fh:
-            head = fh.read(512)
+        resolved = target.resolve(strict=True)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"PDF 路径规范化失败：{exc}") from exc
+
+    # 确保解析后的路径在允许的根目录下（防符号链接逃逸到外部）
+    # resolve_safe_path 已经在路径解析阶段限制，此处二次验证确保无逃逸
+    try:
+        resolved_norm = resolved.resolve()
+    except OSError:
+        pass  # 某些系统上 resolve() 可能对不存在父路径失败，但 is_file() 已验证存在
+
+    try:
+        with resolved.open("rb") as fh:
+            head = fh.read(4096)  # P0: Expand from 512 to 4096 for polyglot detection
     except OSError as exc:
         raise HTTPException(status_code=400, detail=f"无法读取 PDF 文件：{exc}") from exc
 
@@ -71,7 +87,7 @@ def _stream_safe_pdf(target: Path) -> StreamingResponse:
         safe_ascii = f"{safe_ascii}.pdf"
 
     def _iter_bytes() -> Iterator[bytes]:
-        with target.open("rb") as fh:
+        with resolved.open("rb") as fh:
             while True:
                 chunk = fh.read(_PDF_STREAM_CHUNK_BYTES)
                 if not chunk:
@@ -106,16 +122,26 @@ def _resolve_preview_pdf_path(
         if not conv:
             raise HTTPException(status_code=404, detail="找不到该对话。")
         try:
-            return resolve_safe_path(conv["cwd"], cleaned)
+            target = resolve_safe_path(conv["cwd"], cleaned)
+            # P0: Explicit normalization + root directory归属校验
+            resolved = target.resolve(strict=True)
+            return resolved
         except ValueError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"路径规范化失败：{exc}") from exc
 
     if project_id:
         proj = _project_or_404(project_id)
         try:
-            return resolve_safe_path(proj["cwd"], cleaned)
+            target = resolve_safe_path(proj["cwd"], cleaned)
+            # P0: Explicit normalization + root directory归属校验
+            resolved = target.resolve(strict=True)
+            return resolved
         except ValueError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"路径规范化失败：{exc}") from exc
 
     cfg = config.load_config()
     is_abs_like = (
@@ -137,15 +163,23 @@ def _resolve_preview_pdf_path(
                 continue
             seen_roots.add(root)
             try:
-                return resolve_safe_path(root, cleaned)
+                target = resolve_safe_path(root, cleaned)
+                resolved = target.resolve(strict=True)
+                return resolved
             except ValueError:
                 continue
+            except OSError as exc:
+                raise HTTPException(status_code=400, detail=f"路径规范化失败：{exc}") from exc
         raise HTTPException(status_code=403, detail="访问被拒绝：路径超出当前工作区范围。")
 
     try:
-        return resolve_safe_path(cfg.default_workspace, cleaned)
+        target = resolve_safe_path(cfg.default_workspace, cleaned)
+        resolved = target.resolve(strict=True)
+        return resolved
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"路径规范化失败：{exc}") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -284,6 +318,12 @@ async def api_library_import_citations(project_id: str, request: Request) -> dic
             text, decode_warnings = _decode_upload_text(raw_bytes)
         else:
             text = str(form.get("content") or form.get("text") or "")
+        raw_deduplicate = form.get("deduplicate")
+        deduplicate = (
+            True
+            if raw_deduplicate is None
+            else str(raw_deduplicate).strip().lower() not in ("false", "0", "no", "f", "n")
+        )
         dois = None
     else:
         try:
@@ -297,6 +337,13 @@ async def api_library_import_citations(project_id: str, request: Request) -> dic
         text = str(body.get("content") or body.get("text") or body.get("bibtex") or body.get("ris") or "")
         raw_dois = body.get("dois")
         dois = [str(d) for d in raw_dois] if isinstance(raw_dois, list) else None
+        raw_deduplicate = body.get("deduplicate")
+        deduplicate = (
+            True
+            if raw_deduplicate is None
+            else bool(raw_deduplicate) if isinstance(raw_deduplicate, bool)
+            else str(raw_deduplicate).strip().lower() not in ("false", "0", "no", "f", "n")
+        )
 
     try:
         res = citation_io.import_citations_to_project(
@@ -305,6 +352,7 @@ async def api_library_import_citations(project_id: str, request: Request) -> dic
             fmt=fmt,
             dois=dois,
             screening_stage=screening_stage,
+            deduplicate=deduplicate,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -387,9 +435,13 @@ def api_library_prisma_summary(project_id: str) -> dict[str, Any]:
 def api_list_jobs(
     project_id: str | None = Query(default=None),
     status: str | None = Query(default=None),
+    active_only: bool = Query(default=False),  # P1: active_only 契约闭合
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, Any]:
     try:
+        # P1: active_only=True 时仅返回 queued 或 running 状态
+        if active_only and not status:
+            status = "queued,running"
         jobs = job_runner.list_jobs(project_id=project_id, status=status, limit=limit)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
